@@ -25,7 +25,7 @@ provides=(ryfile)
 conflicts=(ryfile ryfile-git)
 options=(!strip !debug)
 source=("$_pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/$_pkgname-$pkgver-x86_64-linux.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('5070d496fabe887a1e18990b745ffbdf701e9c25e5800f25482748df67a787eb')
 
 package() {
   cd "$_pkgname-$pkgver-x86_64-linux"
