@@ -17,6 +17,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 pub const ROW_H: f32 = 26.0;
+
+/// (selection size, load generation, entries) → (selected items, bytes)
+type SelCache = ((usize, u64, usize), (usize, u64));
 const SEARCH_LIMIT: usize = 100_000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +101,10 @@ pub struct Pane {
     restore_cursor: Option<PathBuf>,
     pub free: Option<(u64, u64)>,
     keep_old: bool,
+    sel_cache: std::cell::Cell<Option<SelCache>>,
+    watched: Option<PathBuf>,
+    load_took: Duration,
+    rubber_base: HashSet<PathBuf>,
     rubber_rect: Option<Rect>,
     /// set by the rename box: Some(true) commit, Some(false) cancel
     pub rename_commit: Option<bool>,
@@ -137,6 +144,10 @@ impl Pane {
             restore_cursor: None,
             free: None,
             keep_old: false,
+            sel_cache: std::cell::Cell::new(None),
+            watched: None,
+            load_took: Duration::ZERO,
+            rubber_base: HashSet::new(),
             rubber_rect: None,
             rename_commit: None,
         }
@@ -227,6 +238,8 @@ impl Pane {
     // ---- loading ----
 
     pub fn reload(&mut self, ctx: &egui::Context) {
+        // the first batch of the new load replaces what is shown (no flash of an empty list)
+        self.keep_old = true;
         self.generation += 1;
         let generation = self.generation;
         let (tx, rx) = channel();
@@ -260,12 +273,20 @@ impl Pane {
     }
 
     fn watch(&mut self, ctx: &egui::Context) {
-        self.watcher = None;
         let path = match &self.loc {
             Loc::Dir(p) if self.search.is_none() && !self.flat => p.clone(),
             Loc::Trash => crate::trash::home_trash().join("files"),
-            _ => return,
+            _ => {
+                self.watcher = None;
+                self.watched = None;
+                return;
+            }
         };
+        if self.watcher.is_some() && self.watched.as_ref() == Some(&path) {
+            return;
+        }
+        self.watcher = None;
+        self.watched = Some(path.clone());
         let dirty = self.dirty.clone();
         let c = ctx.clone();
         let w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -285,7 +306,10 @@ impl Pane {
 
     /// Takes in what the loader sent; reloads when the folder changed.
     pub fn poll(&mut self, cfg: &Config, ctx: &egui::Context) {
-        if self.dirty.load(Ordering::SeqCst) && !self.loading && self.last_load.elapsed() > Duration::from_millis(150) {
+        // a folder that keeps changing (a copy into it) is read again at most every other
+        // load time: a big folder is not re-read in a loop
+        let wait = Duration::from_millis(150).max(self.load_took * 2);
+        if self.dirty.load(Ordering::SeqCst) && !self.loading && self.last_load.elapsed() > wait {
             // keep the cursor on the same item across the reload
             self.restore_cursor = self.cursor_entry().map(|e| e.path.clone());
             self.reload_keep(ctx);
@@ -306,6 +330,7 @@ impl Pane {
                 }
                 if done {
                     self.loading = false;
+                    self.load_took = self.last_load.elapsed();
                 }
                 changed = true;
             }
@@ -326,6 +351,7 @@ impl Pane {
     /// Filters, sorts and hides; keeps the selection and cursor where they were.
     pub fn refresh(&mut self, cfg: &Config) {
         let cur = self.restore_cursor.take().or_else(|| self.cursor_entry().map(|e| e.path.clone()));
+        self.anchor = None;
         fsx::sort(&mut self.entries, self.sort, self.ascending, cfg.folders_first);
         if cfg.hidden_last {
             self.entries.sort_by_key(|e| e.hidden());
@@ -386,6 +412,29 @@ impl Pane {
     pub fn target_entries(&self) -> Vec<Entry> {
         let t: HashSet<PathBuf> = self.targets().into_iter().collect();
         self.visible.iter().map(|&i| &self.entries[i]).filter(|e| t.contains(&e.path)).cloned().collect()
+    }
+
+    /// How many selected items and the bytes of the selected files, cached until the
+    /// selection or the listing changes.
+    pub fn selection_summary(&self) -> (usize, u64) {
+        let key = (self.selected.len(), self.generation, self.entries.len());
+        if let Some((k, v)) = self.sel_cache.get()
+            && k == key
+        {
+            return v;
+        }
+        let mut n = 0;
+        let mut bytes = 0;
+        for e in &self.entries {
+            if self.selected.contains(&e.path) {
+                n += 1;
+                if !e.is_dir_like() {
+                    bytes += e.size;
+                }
+            }
+        }
+        self.sel_cache.set(Some((key, (n, bytes))));
+        (n, bytes)
     }
 
     pub fn select_all(&mut self) {
@@ -543,6 +592,10 @@ impl Pane {
     /// The list or the grid; returns what the app has to act on.
     pub fn draw_body(&mut self, ui: &mut egui::Ui, dc: &mut DrawCtx) -> Vec<Event> {
         let mut events = Vec::new();
+        // during a rubber band the selection is the one before it plus what the band covers
+        if self.rubber.is_some() && self.rubber_rect.is_some() {
+            self.selected = self.rubber_base.clone();
+        }
         let full = ui.available_rect_before_wrap();
         // the whole body: a drop target, a click on empty space, the context menu of the folder
         let bg = ui.interact(full, ui.scope_id().with("pane-bg"), Sense::click_and_drag());
@@ -584,6 +637,7 @@ impl Pane {
             if !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
                 self.selected.clear();
             }
+            self.rubber_base = self.selected.clone();
         }
         if let (Some(start), Some(now)) = (self.rubber, ui.input(|i| i.pointer.interact_pos()))
             && bg.dragged()
@@ -644,7 +698,7 @@ impl Pane {
             self.cursor = vis;
             events.push(Event::Context(Some(path.clone())));
         }
-        if resp.drag_started() {
+        if resp.drag_started() && self.loc != Loc::Trash {
             if !self.selected.contains(&path) {
                 self.selected.clear();
                 self.selected.insert(path.clone());
@@ -936,8 +990,8 @@ impl Pane {
                 state.store(ui.ctx(), id);
             }
         }
-        if resp.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.rename_commit = Some(false);
+        if resp.lost_focus() {
+            self.rename_commit = Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
         }
     }
 

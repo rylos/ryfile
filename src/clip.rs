@@ -74,6 +74,6 @@ pub fn files() -> Option<(Vec<PathBuf>, bool)> {
     if types.contains("application/x-kde-cutselection") {
         cut = read("application/x-kde-cutselection").map(|v| v.trim() == "1").unwrap_or(cut);
     }
-    let paths: Vec<PathBuf> = list.iter().filter_map(|u| u.trim().strip_prefix("file://").map(|p| PathBuf::from(crate::fsx::percent_decode(p)))).collect();
+    let paths: Vec<PathBuf> = list.iter().filter_map(|u| u.trim().strip_prefix("file://").map(crate::fsx::percent_decode_path)).collect();
     (!paths.is_empty()).then_some((paths, cut))
 }

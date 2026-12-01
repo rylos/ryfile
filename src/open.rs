@@ -106,6 +106,7 @@ fn parse_desktop(path: &Path, id: &str) -> Option<(App, Vec<String>)> {
     let mut in_entry = false;
     let (mut name, mut exec, mut icon, mut mimes) = (None, None, String::new(), Vec::new());
     let mut hidden = false;
+    let mut hidden_deleted = false;
     let mut terminal = false;
     let lang = std::env::var("LANG").unwrap_or_default();
     let short = lang.split(['_', '.']).next().unwrap_or("").to_string();
@@ -126,14 +127,19 @@ fn parse_desktop(path: &Path, id: &str) -> Option<(App, Vec<String>)> {
             "Exec" => exec = Some(v.to_string()),
             "Icon" => icon = v.to_string(),
             "MimeType" => mimes = v.split(';').filter(|s| !s.is_empty()).map(String::from).collect(),
-            "NoDisplay" | "Hidden" => hidden |= v == "true",
+            "NoDisplay" => hidden |= v == "true",
+            "Hidden" => hidden_deleted |= v == "true",
             "Terminal" => terminal = v == "true",
             "Type" if v != "Application" => return None,
             _ if !short.is_empty() && k == format!("Name[{short}]") => local_name = Some(v.to_string()),
             _ => {}
         }
     }
-    let _ = hidden; // NoDisplay apps still open files (for example image viewers launched only that way)
+    // Hidden=true means deleted; NoDisplay apps still open files, so they stay
+    if hidden_deleted {
+        return None;
+    }
+    let _ = hidden;
     Some((App { id: id.to_string(), name: local_name.or(name)?, exec: exec?, icon, terminal }, mimes))
 }
 
@@ -154,7 +160,8 @@ fn app_db() -> &'static AppDb {
                 let Ok(rd) = std::fs::read_dir(&d) else { continue };
                 for e in rd.flatten() {
                     let p = e.path();
-                    if p.is_dir() {
+                    // not through links: a loop in applications/ would never end
+                    if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                         stack.push(p);
                         continue;
                     }
@@ -279,15 +286,13 @@ pub fn launch(app: &App, files: &[PathBuf]) -> Result<(), String> {
     let mut multi_one_by_one = false;
     for w in &words {
         match w.as_str() {
-            "%f" => {
+            "%f" | "%u" => {
                 used = true;
                 multi_one_by_one = files.len() > 1;
-                argv.push(paths.first().cloned().unwrap_or_default());
-            }
-            "%u" => {
-                used = true;
-                multi_one_by_one = files.len() > 1;
-                argv.push(uris.first().cloned().unwrap_or_default());
+                let v = if w == "%f" { paths.first() } else { uris.first() };
+                if let Some(v) = v {
+                    argv.push(v.clone());
+                }
             }
             "%F" => {
                 used = true;
@@ -297,7 +302,22 @@ pub fn launch(app: &App, files: &[PathBuf]) -> Result<(), String> {
                 used = true;
                 argv.extend(uris.iter().cloned());
             }
-            "%i" | "%c" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
+            "%c" => argv.push(app.name.clone()),
+            "%i" if !app.icon.is_empty() => {
+                argv.push("--icon".into());
+                argv.push(app.icon.clone());
+            }
+            "%i" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
+            // a code inside a word: --file=%f
+            _ if w.contains("%f") || w.contains("%u") => {
+                used = true;
+                multi_one_by_one = files.len() > 1;
+                argv.push(
+                    w.replace("%f", paths.first().map(String::as_str).unwrap_or(""))
+                        .replace("%u", uris.first().map(String::as_str).unwrap_or(""))
+                        .replace("%%", "%"),
+                );
+            }
             _ => argv.push(w.replace("%%", "%")),
         }
     }

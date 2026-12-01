@@ -47,7 +47,8 @@ impl Space {
             let deadline = Instant::now() + BUDGET;
             let partial = Arc::new(AtomicBool::new(false));
             let node = scan_dir(&r, dev, &seen, &s, &c, deadline, &partial, 0);
-            let _ = tx.send((node, partial.load(Ordering::SeqCst)));
+            // folded here, not on the interface thread
+            let _ = tx.send((fold(node), partial.load(Ordering::SeqCst)));
             ctx2.request_repaint();
         });
         Space { root, tree: None, rx: Some(rx), scanned, cancel, partial: false, focus: Vec::new(), open: true, started: Instant::now() }
@@ -57,7 +58,7 @@ impl Space {
         if let Some(rx) = &self.rx
             && let Ok((node, partial)) = rx.try_recv()
         {
-            self.tree = Some(fold(node));
+            self.tree = Some(node);
             self.partial = partial;
             self.rx = None;
         }
@@ -205,7 +206,7 @@ impl Space {
             return action;
         }
         let Some(tree) = &self.tree else { return action };
-        let node = find(tree, &self.focus).clone();
+        let node = find(tree, &self.focus);
         ui.horizontal(|ui| {
             if ui.add_enabled(!self.focus.is_empty(), egui::Button::new("⬆ Up")).clicked() {
                 self.focus.pop();

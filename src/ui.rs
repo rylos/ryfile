@@ -190,11 +190,11 @@ impl App {
                 let p = self.pane();
                 let free = p.free;
                 let total = p.visible.len();
-                let sel: Vec<&fsx::Entry> = p.visible.iter().map(|&i| &p.entries[i]).filter(|e| p.selected.contains(&e.path)).collect();
                 let mut text = plural(total, "item", "items");
-                if !sel.is_empty() {
-                    let bytes: u64 = sel.iter().filter(|e| !e.is_dir_like()).map(|e| e.size).sum();
-                    text = format!("{} selected of {text} · {}", sel.len(), fsx::human(bytes));
+                // only with a selection: a walk over 100k entries per frame otherwise
+                if !p.selected.is_empty() {
+                    let (n, bytes) = p.selection_summary();
+                    text = format!("{n} selected of {text} · {}", fsx::human(bytes));
                 }
                 if p.loading {
                     ui.spinner();
@@ -229,7 +229,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut events = Vec::new();
         // path bar
-        egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+        let bar = egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let p = &mut self.tabs[tab].panes[side];
@@ -319,6 +319,9 @@ impl App {
                             r.request_focus();
                             p.filter_focus = false;
                         }
+                        if r.gained_focus() || r.clicked() {
+                            events.push(Event::Focus);
+                        }
                         if r.changed() {
                             let cfg = self.cfg.clone();
                             p.refresh(&cfg);
@@ -334,13 +337,16 @@ impl App {
                 });
             });
         });
+        // any click in the path bar (filter, view buttons) makes this pane the focused one
+        if ui.input(|i| i.pointer.any_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| bar.response.rect.contains(p)) {
+            events.push(Event::Focus);
+        }
         let line = ui.available_rect_before_wrap();
         ui.painter().line_segment(
             [line.left_top(), line.right_top()],
             Stroke::new(1.0, if focused && self.tabs[tab].panes.len() > 1 { pal.accent.gamma_multiply(0.6) } else { pal.border }),
         );
-        let cut = self.cut_set.clone();
-        let mut dc = DrawCtx { cfg: &self.cfg, pal: &self.pal, thumbs: &mut self.thumbs, focused, cut: &cut };
+        let mut dc = DrawCtx { cfg: &self.cfg, pal: &self.pal, thumbs: &mut self.thumbs, focused, cut: &self.cut_set };
         let pane = &mut self.tabs[tab].panes[side];
         if pane.view == ViewMode::Grid {
             let cols = pane.grid_columns(ui.available_width(), dc.cfg);

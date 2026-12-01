@@ -12,31 +12,84 @@ pub fn home_trash() -> PathBuf {
 }
 
 /// Mount points from /proc/self/mountinfo, longest first.
+/// Mount points from /proc/self/mountinfo, longest first.
 pub fn mount_points() -> Vec<PathBuf> {
+    mounts(false)
+}
+
+/// File systems whose mount must never be touched just to look for a trash: automounts
+/// (a stat would mount them) and network shares (a stat can hang on a lost server).
+fn remote_or_pseudo(fstype: &str) -> bool {
+    matches!(
+        fstype,
+        "autofs"
+            | "proc"
+            | "sysfs"
+            | "devtmpfs"
+            | "devpts"
+            | "cgroup"
+            | "cgroup2"
+            | "securityfs"
+            | "debugfs"
+            | "tracefs"
+            | "configfs"
+            | "bpf"
+            | "pstore"
+            | "fusectl"
+            | "mqueue"
+            | "hugetlbfs"
+            | "efivarfs"
+            | "binfmt_misc"
+            | "nsfs"
+            | "rpc_pipefs"
+            | "cifs"
+            | "smb3"
+            | "nfs"
+            | "nfs4"
+            | "9p"
+            | "davfs"
+    ) || fstype.starts_with("fuse.sshfs")
+        || fstype.starts_with("fuse.rclone")
+        || fstype.starts_with("fuse.gvfs")
+}
+
+fn mounts(local_only: bool) -> Vec<PathBuf> {
     let text = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    let mut v: Vec<PathBuf> = text.lines().filter_map(|l| l.split(' ').nth(4)).map(|m| PathBuf::from(unescape_mount(m))).collect();
+    let mut v: Vec<PathBuf> = text
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            let sep = f.iter().position(|x| *x == "-")?;
+            let fstype = f.get(sep + 1).copied().unwrap_or("");
+            if local_only && remote_or_pseudo(fstype) {
+                return None;
+            }
+            f.get(4).map(|m| unescape_mount(m))
+        })
+        .collect();
     v.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
+    v.sort();
     v.dedup();
+    v.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
     v
 }
 
-pub fn unescape_mount(s: &str) -> String {
-    let mut out = String::new();
+/// mountinfo escapes spaces and other bytes as \\ooo; names need not be UTF-8.
+pub fn unescape_mount(s: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
     let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'\\'
-            && i + 3 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 4], 8)
-        {
-            out.push(v as char);
+        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c)) {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
             i += 4;
             continue;
         }
-        out.push(b[i] as char);
+        out.push(b[i]);
         i += 1;
     }
-    out
+    PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
 fn topdir_of(path: &Path) -> PathBuf {
@@ -100,18 +153,22 @@ fn now_iso() -> String {
 pub fn trash(path: &Path) -> Result<PathBuf, String> {
     let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
     let trash = trash_for(&abs).map_err(|e| format!("No trash for this place: {}", fsx::describe(&e)))?;
-    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("Cannot trash the root")?;
+    let name_os = abs.file_name().ok_or("Cannot trash the root")?.to_os_string();
+    let name = name_os.to_string_lossy().into_owned();
     let in_home = trash == home_trash();
     let top = topdir_of(abs.parent().unwrap_or(Path::new("/")));
     let key_path = if in_home { abs.clone() } else { abs.strip_prefix(&top).map(Path::to_path_buf).unwrap_or(abs.clone()) };
     for n in 1.. {
-        let cand = if n == 1 {
-            name.clone()
+        // the original name when free (bytes kept, UTF-8 or not), "name.2.ext" after
+        let cand: std::ffi::OsString = if n == 1 {
+            name_os.clone()
         } else {
             let (stem, ext) = fsx::split_ext(&name);
-            format!("{stem}.{n}{ext}")
+            format!("{stem}.{n}{ext}").into()
         };
-        let info = trash.join("info").join(format!("{cand}.trashinfo"));
+        let mut info_name = cand.clone();
+        info_name.push(".trashinfo");
+        let info = trash.join("info").join(info_name);
         let f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&info);
         let mut f = match f {
             Ok(f) => f,
@@ -151,7 +208,7 @@ fn bump_size_cache(trash: &Path) {
 pub fn all_trashes() -> Vec<(PathBuf, PathBuf)> {
     let mut v = vec![(home_trash(), PathBuf::from("/"))];
     let uid = fsx::my_uid();
-    for m in mount_points() {
+    for m in mounts(true) {
         for t in [m.join(format!(".Trash-{uid}")), m.join(".Trash").join(uid.to_string())] {
             if t.join("files").is_dir() && t != home_trash() {
                 v.push((t, m.clone()));
@@ -161,13 +218,13 @@ pub fn all_trashes() -> Vec<(PathBuf, PathBuf)> {
     v
 }
 
-fn parse_info(path: &Path) -> Option<(String, String)> {
+fn parse_info(path: &Path) -> Option<(PathBuf, String)> {
     let text = fs::read_to_string(path).ok()?;
     let mut p = None;
     let mut d = String::new();
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("Path=") {
-            p = Some(fsx::percent_decode(v));
+            p = Some(fsx::percent_decode_path(v));
         } else if let Some(v) = line.strip_prefix("DeletionDate=") {
             d = v.replace('T', " ");
         }
@@ -182,9 +239,11 @@ pub fn list() -> Vec<Entry> {
         let Ok(rd) = fs::read_dir(trash.join("files")) else { continue };
         for item in rd.flatten() {
             let name = item.file_name().to_string_lossy().into_owned();
-            let info_file = trash.join("info").join(format!("{name}.trashinfo"));
+            let mut info_name = item.file_name();
+            info_name.push(".trashinfo");
+            let info_file = trash.join("info").join(info_name);
             let Some((orig, deleted)) = parse_info(&info_file) else { continue };
-            let original = if Path::new(&orig).is_absolute() { PathBuf::from(&orig) } else { top.join(&orig) };
+            let original = if orig.is_absolute() { orig } else { top.join(&orig) };
             let Ok(meta) = fs::symlink_metadata(item.path()) else { continue };
             let shown = original.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name.clone());
             let mut e = Entry::from_meta(item.path(), shown, &meta);
@@ -271,6 +330,11 @@ pub fn remove_tree(p: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mountinfo_names() {
+        assert_eq!(unescape_mount("/run/media/u/M\\303\\272sica\\040x"), PathBuf::from("/run/media/u/Música x"));
+    }
 
     #[test]
     fn trash_and_restore() {

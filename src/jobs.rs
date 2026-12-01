@@ -404,6 +404,7 @@ impl Ctx<'_> {
         let answer = match self.policy {
             Some(a) => a,
             None => {
+                *self.job.answer.lock().unwrap() = None;
                 {
                     let mut p = self.p();
                     p.status = Status::Waiting;
@@ -545,8 +546,10 @@ fn transfer(cx: &mut Ctx) -> R<()> {
     let spec = cx.job.spec.clone();
     let moving = spec.op == Op::Move;
     // a folder into itself is refused before anything starts
+    let dest_real = fs::canonicalize(&spec.dest).unwrap_or_else(|_| spec.dest.clone());
     for s in &spec.sources {
-        if spec.dest.starts_with(s) && spec.dest != s.parent().map(Path::to_path_buf).unwrap_or_default() {
+        let real = fs::canonicalize(s).unwrap_or_else(|_| s.clone());
+        if (spec.dest.starts_with(s) || dest_real.starts_with(&real)) && fs::symlink_metadata(s).map(|m| m.is_dir()).unwrap_or(false) {
             cx.error(s, "Cannot copy or move a folder into itself".into());
             return Ok(());
         }
@@ -632,10 +635,10 @@ fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
         None => cx.skip_bytes(size.0, size.1),
         Some(target) => {
             if target == dst {
-                if let Some(m) = &dm
-                    && m.is_dir()
-                {
-                    let _ = crate::trash::remove_tree(dst);
+                // a folder replaced, or a folder over a file: the old one to the trash first
+                if (dm.as_ref().is_some_and(|m| m.is_dir()) || sm.is_dir()) && !clear_target(cx, src, dst) {
+                    cx.skip_bytes(size.0, size.1);
+                    return Ok(());
                 }
                 match fs::rename(src, &target) {
                     Ok(()) => {
@@ -662,6 +665,24 @@ fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
         }
     }
     Ok(())
+}
+
+/// Makes room for an overwrite that replaces a folder (or puts a folder over a file):
+/// the old item goes to the trash, never deleted for good, and never when it holds the
+/// source itself.
+fn clear_target(cx: &mut Ctx, src: &Path, dst: &Path) -> bool {
+    let (s, d) = (fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf()), fs::canonicalize(dst).unwrap_or_else(|_| dst.to_path_buf()));
+    if s.starts_with(&d) {
+        cx.error(src, "Cannot overwrite a folder that contains the item itself".into());
+        return false;
+    }
+    match crate::trash::trash(dst) {
+        Ok(_) => true,
+        Err(e) => {
+            cx.error(dst, format!("The existing item could not be moved to the trash: {e}"));
+            false
+        }
+    }
 }
 
 fn tree_size(p: &Path, m: &fs::Metadata) -> (u64, u64) {
@@ -705,8 +726,7 @@ fn copy_tree(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
                     return Ok(false);
                 }
                 Some(t) if t == dst => {
-                    if let Err(e) = fs::remove_file(dst) {
-                        cx.error(dst, fsx::describe(&e));
+                    if !clear_target(cx, src, dst) {
                         return Ok(false);
                     }
                     false
@@ -742,6 +762,7 @@ fn copy_tree(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
         cx.p().done_files += 1;
         return Ok(all);
     }
+    let existed_before = fs::symlink_metadata(dst).is_ok();
     let target = match fs::symlink_metadata(dst) {
         Ok(dm) if dm.is_dir() && !ft.is_dir() => match cx.resolve(src, dst, sm)? {
             None => {
@@ -749,8 +770,8 @@ fn copy_tree(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
                 return Ok(false);
             }
             Some(t) if t == dst => {
-                if let Err(e) = crate::trash::remove_tree(dst) {
-                    cx.error(dst, fsx::describe(&e));
+                if !clear_target(cx, src, dst) {
+                    cx.skip_bytes(sm.len(), 1);
                     return Ok(false);
                 }
                 t
@@ -781,7 +802,7 @@ fn copy_tree(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
         }
         let mut p = cx.p();
         p.done_files += 1;
-        if top {
+        if top && !(existed_before && target == dst) {
             p.created.push(target);
         }
         return Ok(true);
@@ -792,19 +813,21 @@ fn copy_tree(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
         return Ok(false);
     }
     let ok = copy_file(cx, src, &target, sm)?;
-    if ok && top {
+    if ok && top && !(existed_before && target == dst) {
         cx.p().created.push(target);
     }
     Ok(ok)
 }
 
 fn part_name(dst: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let name = dst.file_name().unwrap_or_default().to_string_lossy();
-    let mut n = format!(".{name}.ryfile-part");
-    if n.len() > 250 {
-        n = format!(".ryfile-part-{}", std::process::id());
+    let mut p = format!(".{name}.ryfile-part-{n}");
+    if p.len() > 250 {
+        p = format!(".ryfile-part-{}-{n}", std::process::id());
     }
-    dst.with_file_name(n)
+    dst.with_file_name(p)
 }
 
 fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool> {
@@ -851,6 +874,15 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
     }
     let _ = output.set_permissions(fs::Permissions::from_mode(sm.mode() & 0o7777));
     set_file_times(&output, sm);
+    // a move deletes the original next: the copy must be on disk first
+    if cx.job.spec.op == Op::Move
+        && let Err(e) = output.sync_all()
+    {
+        drop(output);
+        let _ = fs::remove_file(&part);
+        cx.error(dst, fsx::describe(&e));
+        return Ok(false);
+    }
     drop(output);
     if cx.job.spec.verify {
         cx.p().status = Status::Verifying;
@@ -1172,63 +1204,86 @@ fn extract(cx: &mut Ctx, into_folder: bool) -> R<()> {
         let name = a.file_name().unwrap_or_default().to_string_lossy().into_owned();
         cx.p().current = name.clone();
         let size = fs::metadata(a).map(|m| m.len()).unwrap_or(0);
-        let target = if into_folder {
-            let stem = fsx::split_ext(&name).0.to_string();
-            let t = fsx::unique_name(&spec.dest, &stem);
-            if let Err(e) = fs::create_dir_all(&t) {
-                cx.error(&t, fsx::describe(&e));
-                continue;
-            }
-            t
-        } else {
-            spec.dest.clone()
-        };
-        let mut cmd = extract_command(a, &target);
+        // always into a hidden folder first: the extractor never overwrites anything
+        let staging = part_name(&spec.dest.join(&name));
+        if let Err(e) = fs::create_dir(&staging) {
+            cx.error(a, fsx::describe(&e));
+            continue;
+        }
+        let mut cmd = extract_command(a, &staging);
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
+                let _ = fs::remove_dir(&staging);
                 cx.error(a, format!("Cannot start the extractor: {}", fsx::describe(&e)));
                 continue;
             }
         };
-        loop {
+        // stderr read as it comes: a full pipe would stop the extractor
+        let err_reader = child.stderr.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut err = String::new();
+                let _ = s.read_to_string(&mut err);
+                err
+            })
+        });
+        let ok = loop {
             match child.try_wait() {
-                Ok(Some(status)) => {
-                    if status.success() {
-                        if into_folder {
-                            let mut p = cx.p();
-                            p.created.push(target.clone());
-                            p.result_path = Some(target.clone());
-                        }
-                    } else {
-                        let mut err = String::new();
-                        if let Some(mut s) = child.stderr.take() {
-                            let _ = s.read_to_string(&mut err);
-                        }
-                        let msg = err.lines().last().unwrap_or("the extractor failed").trim().to_string();
-                        let msg = if msg.to_lowercase().contains("passw") { "The archive is protected by a password".into() } else { msg };
-                        cx.error(a, msg);
-                    }
-                    break;
-                }
+                Ok(Some(status)) => break status.success(),
                 Ok(None) => {
                     if cx.job.cancel.load(Ordering::SeqCst) {
                         let _ = child.kill();
                         let _ = child.wait();
-                        if into_folder {
-                            let _ = crate::trash::remove_tree(&target);
-                        }
+                        let _ = crate::trash::remove_tree(&staging);
                         return Err(Stop::Cancelled);
                     }
                     std::thread::sleep(Duration::from_millis(100));
                     cx.sample(false);
                 }
                 Err(e) => {
+                    let _ = child.kill();
                     cx.error(a, fsx::describe(&e));
-                    break;
+                    break false;
                 }
             }
+        };
+        let err = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+        if !ok {
+            let _ = crate::trash::remove_tree(&staging);
+            let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the extractor failed").trim().to_string();
+            let msg = if msg.to_lowercase().contains("passw") || msg.to_lowercase().contains("encrypt") {
+                "The archive is protected by a password".into()
+            } else {
+                msg
+            };
+            cx.error(a, msg);
+        } else if into_folder {
+            let stem = fsx::split_ext(&name).0.to_string();
+            let target = fsx::unique_name(&spec.dest, &stem);
+            match fsx::rename_noreplace(&staging, &target) {
+                Ok(()) => {
+                    let mut p = cx.p();
+                    p.created.push(target.clone());
+                    p.result_path = Some(target);
+                }
+                Err(e) => {
+                    let _ = crate::trash::remove_tree(&staging);
+                    cx.error(a, fsx::describe(&e));
+                }
+            }
+        } else {
+            // here: each item moved out; a name already taken keeps both
+            let items: Vec<PathBuf> = fs::read_dir(&staging).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+            for it in items {
+                let n = it.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let target = fsx::unique_name(&spec.dest, &n);
+                match fsx::rename_noreplace(&it, &target) {
+                    Ok(()) => cx.p().created.push(target),
+                    Err(e) => cx.error(&it, fsx::describe(&e)),
+                }
+            }
+            let _ = fs::remove_dir(&staging);
         }
         let mut p = cx.p();
         p.done_bytes += size;
@@ -1251,6 +1306,49 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("job did not finish");
+    }
+
+    /// Overwriting a folder that holds the source itself must never delete the source.
+    #[test]
+    fn overwrite_never_eats_the_source() {
+        let base = std::env::temp_dir().join(format!("ryfile-ow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("foo")).unwrap();
+        fs::write(base.join("foo/foo"), b"precious").unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        for op in [Op::Copy, Op::Move] {
+            let p = wait(&m.start(Spec { op, sources: vec![base.join("foo/foo")], dest: base.clone(), verify: false, policy: Conflict::Overwrite }, 0));
+            assert!(!p.errors.is_empty());
+            assert_eq!(fs::read(base.join("foo/foo")).unwrap(), b"precious");
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Extracting next to existing files keeps both, never overwrites.
+    #[test]
+    fn extract_here_keeps_both() {
+        if !crate::open::has("bsdtar") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("ryfile-ex-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(base.join("src/a.txt"), b"new").unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        let p = wait(&m.start(
+            Spec { op: Op::Compress { name: "x.zip".into() }, sources: vec![base.join("src/a.txt")], dest: base.clone(), verify: false, policy: Conflict::Ask },
+            0,
+        ));
+        assert_eq!(p.status, Status::Done);
+        fs::write(base.join("a.txt"), b"old").unwrap();
+        let p = wait(&m.start(
+            Spec { op: Op::Extract { into_folder: false }, sources: vec![base.join("x.zip")], dest: base.clone(), verify: false, policy: Conflict::Ask },
+            0,
+        ));
+        assert_eq!(p.status, Status::Done, "{:?}", p.errors);
+        assert_eq!(fs::read(base.join("a.txt")).unwrap(), b"old");
+        assert_eq!(fs::read(base.join("a (2).txt")).unwrap(), b"new");
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

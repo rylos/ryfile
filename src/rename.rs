@@ -62,8 +62,9 @@ impl BatchRename {
                     let chars: Vec<char> = stem.chars().collect();
                     let a: usize = a.parse().unwrap_or(1).max(1);
                     let b: usize = if b.is_empty() { chars.len() } else { b.parse().unwrap_or(chars.len()) };
-                    if a <= chars.len() {
-                        out.extend(&chars[a - 1..b.min(chars.len())]);
+                    let b = b.min(chars.len());
+                    if a <= b {
+                        out.extend(&chars[a - 1..b]);
                     }
                 }
                 other => {
@@ -149,19 +150,25 @@ impl BatchRename {
         }
         // phase 2: parking names to the new ones
         let mut done = Vec::new();
-        let mut err = None;
+        let mut errors = Vec::new();
         for (orig, park, to) in parked {
-            match fsx::rename_noreplace(&park, &to) {
-                Ok(()) => done.push((orig, to)),
-                Err(e) => {
-                    let _ = std::fs::rename(&park, &orig);
-                    err = Some(fsx::describe(&e));
+            if let Err(e) = fsx::rename_noreplace(&park, &to) {
+                // back to the old name only when nobody took it meanwhile; else it stays parked
+                let name = orig.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                match fsx::rename_noreplace(&park, &orig) {
+                    Ok(()) => errors.push(format!("{name}: {}", fsx::describe(&e))),
+                    Err(_) => errors.push(format!("{name}: {} — left as {}", fsx::describe(&e), park.file_name().unwrap_or_default().to_string_lossy())),
                 }
+                continue;
             }
+            done.push((orig, to));
         }
-        match err {
-            Some(e) if done.is_empty() => Err(e),
-            _ => Ok(done),
+        if errors.is_empty() {
+            Ok(done)
+        } else if done.is_empty() {
+            Err(errors.join("; "))
+        } else {
+            Err(format!("Renamed {}, but: {}", done.len(), errors.join("; ")))
         }
     }
 }
@@ -183,6 +190,9 @@ mod tests {
         assert_eq!(r.new_name(0), "photo_01.txt");
         r.mask = "[N1-1]x.[E]".into();
         assert_eq!(r.new_name(1), "bx.txt");
+        // a backwards range is empty, never a panic
+        r.mask = "[N3-1]-[N9-12].[E]".into();
+        assert_eq!(r.new_name(0), "-.txt");
         // swap a and b through the parking names
         r.mask = "[N].[E]".into();
         r.find = "a".into();

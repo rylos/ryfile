@@ -84,11 +84,11 @@ impl App {
                     ui.label("Everything in the trash is deleted for good, on every drive.");
                     ui.horizontal(|ui| {
                         if ui.add(egui::Button::new(RichText::new("Empty").color(pal.crit)).stroke(egui::Stroke::new(1.0, pal.crit))).clicked() {
-                            match crate::trash::empty() {
-                                Ok(()) => self.toast("The trash is empty", false),
-                                Err(e) => self.toast(e, true),
-                            }
-                            self.reload_all();
+                            self.toast("Emptying the trash…", false);
+                            self.in_background(|| match crate::trash::empty() {
+                                Ok(()) => vec![crate::app::BgDone::Toast("The trash is empty".into(), false), crate::app::BgDone::Reload],
+                                Err(e) => vec![crate::app::BgDone::Toast(e, true), crate::app::BgDone::Reload],
+                            });
                             done = Done::Close;
                         }
                         if ui.button("Cancel").clicked() {
@@ -174,12 +174,15 @@ impl App {
                         }
                     });
                 }
-                Dialog::OpenWith { files, apps, all, filter } => {
+                Dialog::OpenWith { files, apps, all, filter, apps_all } => {
                     ui.heading("Open with");
                     let mime = files.first().map(|f| crate::open::mime_of(f, false)).unwrap_or_default();
                     ui.label(RichText::new(&mime).color(pal.subtle));
                     ui.add(egui::TextEdit::singleline(filter).hint_text("Filter the applications"));
-                    let list: Vec<crate::open::App> = if *all { crate::open::all_apps() } else { apps.clone() };
+                    if *all && apps_all.is_empty() {
+                        *apps_all = crate::open::all_apps();
+                    }
+                    let list: &Vec<crate::open::App> = if *all { apps_all } else { apps };
                     let f = filter.to_lowercase();
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for a in list.iter().filter(|a| f.is_empty() || a.name.to_lowercase().contains(&f)) {
@@ -271,7 +274,12 @@ impl App {
                 }
             }
         });
-        if modal.should_close() {
+        // a click on the shade closes only the dialogs without anything typed in them
+        let typed = matches!(
+            dialog,
+            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. }
+        );
+        if modal.should_close() && !typed {
             done = Done::Close;
         }
         if let Done::Keep = done {

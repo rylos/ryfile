@@ -51,7 +51,7 @@ pub enum Dialog {
     Compress { paths: Vec<PathBuf>, dir: PathBuf, name: String, fresh: bool },
     SelectPattern { add: bool, pattern: String, fresh: bool },
     BatchRename(crate::rename::BatchRename),
-    OpenWith { files: Vec<PathBuf>, apps: Vec<crate::open::App>, all: bool, filter: String },
+    OpenWith { files: Vec<PathBuf>, apps: Vec<crate::open::App>, all: bool, filter: String, apps_all: Vec<crate::open::App> },
     DropMenu { target: PathBuf, paths: Vec<PathBuf> },
     CopyTo { op: Op, paths: Vec<PathBuf>, dest: String, verify: bool, fresh: bool },
 }
@@ -97,13 +97,39 @@ pub struct App {
     pub bookmarks: Vec<(PathBuf, String)>,
     pub user_dirs: Vec<(String, PathBuf)>,
     pub trash_empty: bool,
-    pub side_at: Instant,
     pub ctx: egui::Context,
     pub last_title: String,
     pub split_ratio: f32,
     pub pending_tab: bool,
     pub pending_clip: Option<ClipAct>,
     pub auto_opened: HashSet<u64>,
+    pub confirm_quit: bool,
+    pub quitting: bool,
+    /// paths of an external clipboard offer already pasted (cut) or cancelled
+    pub spent_clip: Option<Vec<PathBuf>>,
+    pub pane_rects: Vec<(usize, egui::Rect)>,
+    pub side_rx: Option<std::sync::mpsc::Receiver<SideInfo>>,
+    pub side_busy: bool,
+    pub bg_rx: std::sync::mpsc::Receiver<BgDone>,
+    pub bg_tx: std::sync::mpsc::Sender<BgDone>,
+    pub fav_ok: std::collections::HashMap<PathBuf, bool>,
+    pub usage: std::collections::HashMap<PathBuf, (u64, u64)>,
+}
+
+/// What the sidebar shows, read off the interface thread.
+pub struct SideInfo {
+    pub devices: Vec<crate::devices::Device>,
+    pub usage: std::collections::HashMap<PathBuf, (u64, u64)>,
+    pub bookmarks: Vec<(PathBuf, String)>,
+    pub fav_ok: std::collections::HashMap<PathBuf, bool>,
+    pub trash_empty: bool,
+}
+
+/// A slow action finished on its thread.
+pub enum BgDone {
+    Toast(String, bool),
+    Navigate(PathBuf),
+    Reload,
 }
 
 pub enum ClipAct {
@@ -116,6 +142,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, start: Vec<PathBuf>) -> Self {
         let ctx = cc.egui_ctx.clone();
         let cfg = Config::load();
+        let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         crate::setup_fonts(&ctx);
         let pal = if cfg.theme == ThemeChoice::Dark { theme::DARK } else { theme::LIGHT };
         let mut app = App {
@@ -141,18 +168,27 @@ impl App {
             job_window: None,
             limit: 0,
             info: Default::default(),
-            devices: crate::devices::list(),
-            devices_at: Instant::now(),
+            devices: Vec::new(),
+            devices_at: Instant::now() - Duration::from_secs(60),
             bookmarks: crate::config::gtk_bookmarks(),
             user_dirs: crate::config::user_dirs(),
-            trash_empty: crate::trash::is_empty(),
-            side_at: Instant::now(),
+            trash_empty: true,
             ctx: ctx.clone(),
             last_title: String::new(),
             split_ratio: 0.5,
             pending_tab: false,
             pending_clip: None,
             auto_opened: HashSet::new(),
+            confirm_quit: false,
+            quitting: false,
+            spent_clip: None,
+            pane_rects: Vec::new(),
+            side_rx: None,
+            side_busy: false,
+            bg_rx,
+            bg_tx,
+            fav_ok: Default::default(),
+            usage: Default::default(),
             cfg,
         };
         app.limit = app.cfg.speed_limit;
@@ -322,7 +358,7 @@ impl App {
         let mime = crate::open::mime_of(first, first.is_dir());
         let apps = crate::open::apps_for(&mime);
         let all = apps.is_empty();
-        self.dialog = Dialog::OpenWith { files, apps, all, filter: String::new() };
+        self.dialog = Dialog::OpenWith { files, apps, all, filter: String::new(), apps_all: Vec::new() };
     }
 
     pub fn terminal_here(&mut self) {
@@ -372,21 +408,22 @@ impl App {
         let mut clip = self.clip.clone();
         if let Some((paths, cut)) = crate::clip::files() {
             let ours = clip.as_ref().map(|c| c.paths == paths).unwrap_or(false);
-            if !ours {
+            // a cut already pasted, or one cancelled with Esc, is not pasted again
+            let spent = self.spent_clip.as_ref() == Some(&paths);
+            if !ours && !spent {
                 clip = Some(Clip { paths, cut });
             }
         }
+        // X11 file managers put the files on the clipboard as file:// URIs in the text;
+        // a plain path copied from a terminal is text, not files
         if let Some(t) = text {
-            let paths: Vec<PathBuf> = t
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(fsx::expand_tilde)
-                .filter(|p| p.is_absolute() && p.exists())
-                .collect();
-            let ours = clip.as_ref().map(|c| c.paths == paths).unwrap_or(false);
-            if !paths.is_empty() && !ours && !t.lines().any(|l| !l.trim().is_empty() && !fsx::expand_tilde(l).exists()) {
-                clip = Some(Clip { paths, cut: false });
+            let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+            if !lines.is_empty() && lines.iter().all(|l| l.starts_with("file://")) {
+                let paths: Vec<PathBuf> = lines.iter().map(|l| fsx::expand_tilde(l)).filter(|p| p.exists()).collect();
+                let ours = clip.as_ref().map(|c| c.paths == paths).unwrap_or(false);
+                if paths.len() == lines.len() && !ours && self.spent_clip.as_ref() != Some(&paths) {
+                    clip = Some(Clip { paths, cut: false });
+                }
             }
         }
         let Some(c) = clip else {
@@ -396,6 +433,7 @@ impl App {
         let op = if c.cut { Op::Move } else { Op::Copy };
         self.start_job(Spec { op, sources: c.paths.clone(), dest, verify, policy: self.cfg.conflict });
         if c.cut {
+            self.spent_clip = Some(c.paths.clone());
             self.clip = None;
             self.cut_set.clear();
         }
@@ -672,6 +710,92 @@ impl App {
         self.reload_all();
     }
 
+    /// Drives, their usage, bookmarks and the trash, read every few seconds on a thread:
+    /// lsblk, statvfs on a network mount or a stat on an automount never stall the window.
+    fn side_refresh(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.side_rx
+            && let Ok(info) = rx.try_recv()
+        {
+            self.devices = info.devices;
+            self.usage = info.usage;
+            self.bookmarks = info.bookmarks;
+            self.fav_ok = info.fav_ok;
+            self.trash_empty = info.trash_empty;
+            self.side_rx = None;
+            self.side_busy = false;
+        }
+        if self.side_busy || self.devices_at.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        self.devices_at = Instant::now();
+        self.side_busy = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.side_rx = Some(rx);
+        let favorites = self.cfg.favorites.clone();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let devices = crate::devices::list();
+            let mut usage = std::collections::HashMap::new();
+            for d in &devices {
+                if let Some(m) = &d.mount
+                    && !d.network
+                    && let Some(u) = fsx::space(m)
+                {
+                    usage.insert(m.clone(), u);
+                }
+            }
+            let bookmarks = crate::config::gtk_bookmarks();
+            let fav_ok = favorites.iter().chain(bookmarks.iter().map(|(p, _)| p)).map(|p| (p.clone(), p.is_dir())).collect();
+            let info = SideInfo { devices, usage, bookmarks, fav_ok, trash_empty: crate::trash::is_empty() };
+            if tx.send(info).is_ok() {
+                c.request_repaint();
+            }
+        });
+    }
+
+    /// Runs `f` on a thread; what it returns comes back to the interface.
+    pub fn in_background(&self, f: impl FnOnce() -> Vec<BgDone> + Send + 'static) {
+        let tx = self.bg_tx.clone();
+        let c = self.ctx.clone();
+        std::thread::spawn(move || {
+            for d in f() {
+                let _ = tx.send(d);
+            }
+            c.request_repaint();
+        });
+    }
+
+    /// Closing the window while transfers run asks first.
+    fn quit_guard(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.jobs.jobs.iter().any(|j| !j.prog.lock().unwrap().status.finished()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_quit = true;
+        }
+        if !self.confirm_quit {
+            return;
+        }
+        let n = self.jobs.jobs.iter().filter(|j| !j.prog.lock().unwrap().status.finished()).count();
+        if n == 0 {
+            self.confirm_quit = false;
+            return;
+        }
+        let pal = self.pal;
+        egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
+            ui.heading("Transfers are running");
+            ui.label(format!("{} will be cancelled if ryfile closes now.", plural(n, "transfer", "transfers")));
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(egui::RichText::new("Quit and cancel").color(pal.crit))).clicked() {
+                    self.quitting = true;
+                    self.confirm_quit = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if ui.button("Keep running").clicked() {
+                    self.confirm_quit = false;
+                }
+            });
+        });
+    }
+
     pub fn reload_all(&mut self) {
         let ctx = self.ctx.clone();
         for t in &mut self.tabs {
@@ -679,7 +803,7 @@ impl App {
                 p.reload(&ctx);
             }
         }
-        self.trash_empty = crate::trash::is_empty();
+        self.devices_at = Instant::now() - Duration::from_secs(60);
     }
 
     pub fn toggle_hidden(&mut self) {
@@ -706,7 +830,9 @@ impl App {
                 continue;
             }
             let p = j.snapshot();
-            if p.conflict.is_some() && self.job_window.is_none() {
+            // a question waits: its window comes forward, unless another question is shown
+            let shown_asks = self.job_window.and_then(|w| self.jobs.jobs.iter().find(|x| x.id == w)).is_some_and(|x| x.prog.lock().unwrap().conflict.is_some());
+            if p.conflict.is_some() && self.job_window != Some(j.id) && !shown_asks {
                 self.job_window = Some(j.id);
             }
             let big = matches!(j.spec.op, Op::Copy | Op::Move | Op::Compress { .. } | Op::Extract { .. });
@@ -721,7 +847,8 @@ impl App {
             self.handled_jobs.insert(id);
             match &spec.op {
                 Op::Move if !p.moved.is_empty() => self.undo.push(Undo::Moved(p.moved.clone())),
-                Op::Move | Op::Copy | Op::Compress { .. } | Op::Extract { .. } if !p.created.is_empty() => self.undo.push(Undo::Created(p.created.clone())),
+                // a move to another drive deleted the originals: not undoable
+                Op::Copy | Op::Compress { .. } | Op::Extract { .. } if !p.created.is_empty() => self.undo.push(Undo::Created(p.created.clone())),
                 Op::Trash if !p.trashed.is_empty() => self.undo.push(Undo::Trashed(p.trashed.clone())),
                 _ => {}
             }
@@ -758,7 +885,7 @@ impl App {
                 _ => {}
             }
             if matches!(spec.op, Op::Trash | Op::Delete) {
-                self.trash_empty = crate::trash::is_empty();
+                self.devices_at = Instant::now() - Duration::from_secs(60);
             }
             // folders that the watcher does not see (another tab's, the trash)
             if self.pane().loc == Loc::Trash {
@@ -777,16 +904,39 @@ impl App {
         let cs = Modifiers::COMMAND | Modifiers::SHIFT;
         let alt = Modifiers::ALT;
         let none = Modifiers::NONE;
-        let k = |m: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(m, key));
+        // exact modifiers: egui's consume_key ignores an extra Shift or Alt, so Shift+Down
+        // would otherwise be taken by the plain Down
+        let k = |m: Modifiers, key: Key| {
+            ctx.input_mut(|i| {
+                let hit = i
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, modifiers, .. } if *kk == key && modifiers.matches_exact(m)));
+                hit && i.consume_key(m, key)
+            })
+        };
+        // clipboard actions and Tab caught before egui: used now or dropped, never later
+        let clip_act = self.pending_clip.take();
+        let tab_pressed = std::mem::take(&mut self.pending_tab);
 
-        if !matches!(self.dialog, Dialog::None) || self.space.is_some() || self.settings_open {
+        if self.ctx_menu.is_some() {
+            if k(none, Key::Escape) {
+                self.ctx_menu = None;
+            }
+            return;
+        }
+        if !matches!(self.dialog, Dialog::None) || self.space.is_some() || self.settings_open || self.confirm_quit {
             if k(none, Key::Escape) {
                 self.dialog = Dialog::None;
                 if let Some(s) = &self.space {
                     s.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
                 self.space = None;
-                self.settings_open = false;
+                if self.settings_open {
+                    self.settings_open = false;
+                    self.cfg.save();
+                }
+                self.confirm_quit = false;
             }
             return;
         }
@@ -944,7 +1094,7 @@ impl App {
             p.cursor = 0;
             return;
         }
-        match self.pending_clip.take() {
+        match clip_act {
             Some(ClipAct::Copy) => self.set_clip(false),
             Some(ClipAct::Cut) => self.set_clip(true),
             Some(ClipAct::Paste(text)) => self.paste_text(None, false, Some(text)),
@@ -979,7 +1129,7 @@ impl App {
         {
             self.toggle_favorite(d);
         }
-        if k(ctrl, Key::R) || k(none, Key::F5) && self.tab().panes.len() == 1 {
+        if k(ctrl, Key::R) || (self.tab().panes.len() == 1 && ctx.input(|i| i.modifiers.is_none()) && k(none, Key::F5)) {
             let ctx2 = ctx.clone();
             self.pane_mut().reload(&ctx2);
         }
@@ -1025,7 +1175,7 @@ impl App {
         if k(cs, Key::D) {
             self.select_differences();
         }
-        if std::mem::take(&mut self.pending_tab) && self.tab().panes.len() == 2 {
+        if tab_pressed && self.tab().panes.len() == 2 {
             let t = self.tab_mut();
             t.focus = 1 - t.focus;
         }
@@ -1037,7 +1187,16 @@ impl App {
             let c = ctx.clone();
             self.pane_mut().go_forward(&c);
         }
-        if k(alt, Key::ArrowUp) || k(none, Key::Backspace) {
+        if self.pane().filter_open && !self.pane().filter.is_empty() && k(none, Key::Backspace) {
+            // the filter is not focused but shown: Backspace edits it
+            let cfg = self.cfg.clone();
+            let p = self.pane_mut();
+            p.filter.pop();
+            if p.filter.is_empty() {
+                p.filter_open = false;
+            }
+            p.refresh(&cfg);
+        } else if k(alt, Key::ArrowUp) || k(none, Key::Backspace) {
             let c = ctx.clone();
             self.pane_mut().go_up(&c);
         }
@@ -1079,7 +1238,11 @@ impl App {
             } else {
                 p.selected.clear();
             }
-            self.clip = None;
+            if let Some(c) = self.clip.take()
+                && c.cut
+            {
+                self.spent_clip = Some(c.paths);
+            }
             self.cut_set.clear();
         }
         let ev_plus = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "+")));
@@ -1096,7 +1259,8 @@ impl App {
         // cursor movement
         let grid_cols =
             if self.pane().view == ViewMode::Grid { ctx.memory(|m| m.data.get_temp::<usize>(egui::Id::unique("grid-cols"))).unwrap_or(1) as isize } else { 1 };
-        let page = ((ctx.content_rect().height() - 120.0) / crate::pane::ROW_H).max(1.0) as isize;
+        let row_h = if self.pane().view == ViewMode::Grid { self.cfg.grid_size + 52.0 } else { crate::pane::ROW_H };
+        let page = ((ctx.content_rect().height() - 120.0) / row_h).max(1.0) as isize * grid_cols.max(1);
         let p = self.pane_mut();
         let c = p.cursor as isize;
         let n = p.visible.len() as isize;
@@ -1154,16 +1318,18 @@ impl App {
         if t.panes.len() != 2 {
             return;
         }
+        // what the panes show: hidden or filtered items are not picked
         let names = |p: &Pane| -> std::collections::HashMap<String, (i64, u64, bool)> {
-            p.entries.iter().map(|e| (e.name.clone(), (e.mtime, e.size, e.is_dir_like()))).collect()
+            p.visible.iter().map(|&i| &p.entries[i]).map(|e| (e.name.clone(), (e.mtime, e.size, e.is_dir_like()))).collect()
         };
         let (a, b) = (names(&t.panes[0]), names(&t.panes[1]));
         for (i, other) in [(0usize, &b), (1usize, &a)] {
             let p = &mut t.panes[i];
             p.selected.clear();
             let picks: Vec<PathBuf> = p
-                .entries
+                .visible
                 .iter()
+                .map(|&i| &p.entries[i])
                 .filter(|e| match other.get(&e.name) {
                     None => true,
                     Some((m, s, d)) => !*d && !e.is_dir_like() && (e.mtime > *m + 2 || (e.mtime - *m).abs() <= 2 && e.size != *s),
@@ -1201,6 +1367,12 @@ impl App {
                     self.open_path(&p);
                 }
                 Event::Preview(p) => {
+                    // the preview walks the list it was opened from
+                    self.tabs[tab].focus = side;
+                    let pane = &mut self.tabs[tab].panes[side];
+                    if let Some(i) = pane.visible.iter().position(|&i| pane.entries[i].path == p) {
+                        pane.cursor = i;
+                    }
                     self.preview = Some(Preview::open(p, self.pal.dark, &self.ctx));
                 }
                 Event::Context(target) => {
@@ -1218,10 +1390,17 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        if let Some(dir) = self.pane().dir().map(Path::to_path_buf) {
-            let mods = ctx.input(|i| i.modifiers);
-            let op = if mods.shift { Op::Move } else { Op::Copy };
-            self.start_job(Spec { op, sources: dropped, dest: dir, verify: false, policy: self.cfg.conflict });
+        // the pane under the pointer, not the focused one
+        let pos = ctx.input(|i| i.pointer.hover_pos());
+        let side = pos.and_then(|p| self.pane_rects.iter().find(|(_, r)| r.contains(p)).map(|(s, _)| *s)).unwrap_or(self.tab().focus);
+        let side = side.min(self.tab().panes.len() - 1);
+        match self.tab().panes[side].dir().map(Path::to_path_buf) {
+            Some(dir) => {
+                let mods = ctx.input(|i| i.modifiers);
+                let op = if mods.shift { Op::Move } else { Op::Copy };
+                self.start_job(Spec { op, sources: dropped, dest: dir, verify: false, policy: self.cfg.conflict });
+            }
+            None => self.toast("Drop the files on a folder, not on the trash", true),
         }
     }
 }
@@ -1248,14 +1427,16 @@ impl eframe::App for App {
         }
         self.info.poll();
         self.check_jobs();
-        if self.devices_at.elapsed() > Duration::from_secs(3) {
-            self.devices = crate::devices::list();
-            self.devices_at = Instant::now();
-        }
-        if self.side_at.elapsed() > Duration::from_secs(5) {
-            self.bookmarks = crate::config::gtk_bookmarks();
-            self.trash_empty = crate::trash::is_empty();
-            self.side_at = Instant::now();
+        self.side_refresh(&ctx);
+        while let Ok(done) = self.bg_rx.try_recv() {
+            match done {
+                BgDone::Toast(t, e) => self.toast(t, e),
+                BgDone::Navigate(p) => self.navigate(Loc::Dir(p)),
+                BgDone::Reload => {
+                    self.reload_all();
+                    self.devices_at = Instant::now() - Duration::from_secs(60);
+                }
+            }
         }
         self.external_drops(&ctx);
         self.keys(&ctx);
@@ -1291,6 +1472,10 @@ impl eframe::App for App {
                         egui::Rect::from_min_max(egui::pos2(rect.left() + w + 1.0, rect.top()), rect.max)
                     }
                 };
+                if side == 0 {
+                    self.pane_rects.clear();
+                }
+                self.pane_rects.push((side, r));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("pane", cur, side)).layout(egui::Layout::top_down(egui::Align::Min)));
                 child.set_clip_rect(r);
                 let focused = self.tabs[cur].focus == side;
@@ -1324,13 +1509,25 @@ impl eframe::App for App {
         self.draw_settings(&ctx);
         self.draw_keys(&ctx);
         self.draw_toasts(&ctx);
-        if let Some(c) = self.pane().rename_commit {
-            self.finish_rename(c);
+        // a rename box left in another pane is confirmed too
+        for t in 0..self.tabs.len() {
+            for s in 0..self.tabs[t].panes.len() {
+                if let Some(c) = self.tabs[t].panes[s].rename_commit {
+                    let (ct, cf) = (self.cur, self.tabs[t].focus);
+                    self.cur = t;
+                    self.tabs[t].focus = s;
+                    self.finish_rename(c);
+                    self.cur = ct;
+                    self.tabs[t].focus = cf;
+                }
+            }
         }
+        self.quit_guard(&ctx);
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if ctx.egui_wants_keyboard_input() {
+        // dialogs and text fields keep Tab and the clipboard keys for themselves
+        if ctx.egui_wants_keyboard_input() || !matches!(self.dialog, Dialog::None) || self.settings_open || self.confirm_quit || self.ctx_menu.is_some() {
             return;
         }
         // egui-winit turns Ctrl+C/X/V into clipboard events: outside a text field they
@@ -1356,6 +1553,10 @@ impl eframe::App for App {
             }
             _ => true,
         });
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::from(self.pal.surface).to_array()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

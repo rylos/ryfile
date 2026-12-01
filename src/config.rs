@@ -140,7 +140,10 @@ impl Config {
         let path = config_dir().join("config.toml");
         match std::fs::read_to_string(&path) {
             Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-                eprintln!("ryfile: {}: {e}; using the defaults", path.display());
+                // kept aside, so that the next save does not throw away favorites and tabs
+                let bad = path.with_extension("toml.bad");
+                eprintln!("ryfile: {}: {e}; using the defaults, the file is kept as {}", path.display(), bad.display());
+                let _ = std::fs::rename(&path, &bad);
                 Config::default()
             }),
             Err(_) => Config::default(),
@@ -170,7 +173,7 @@ pub fn gtk_bookmarks() -> Vec<(PathBuf, String)> {
                 None => (l, None),
             };
             let rest = uri.strip_prefix("file://")?;
-            let p = PathBuf::from(crate::fsx::percent_decode(rest));
+            let p = crate::fsx::percent_decode_path(rest);
             let label = label.unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()));
             Some((p, label))
         })

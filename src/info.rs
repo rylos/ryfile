@@ -19,6 +19,7 @@ pub struct InfoState {
     sums_rx: Option<Receiver<(String, String)>>,
     pub sums_busy: bool,
     pub mime: String,
+    pub sel_key: u64,
 }
 
 impl InfoState {
@@ -90,7 +91,10 @@ impl InfoState {
                     }
                 }
                 if last.elapsed().as_millis() > 200 {
-                    let _ = tx.send((bytes, files, false));
+                    if tx.send((bytes, files, false)).is_err() {
+                        // nobody waits for it any more: another item is shown
+                        return;
+                    }
                     c.request_repaint();
                     last = std::time::Instant::now();
                 }
@@ -126,7 +130,14 @@ impl InfoState {
                 let n = match f.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => n,
-                    Err(_) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        // a file read halfway has no checksum
+                        let _ = tx.send(("error".into(), fsx::describe(&e)));
+                        let _ = tx.send(("done".into(), String::new()));
+                        c.request_repaint();
+                        return;
+                    }
                 };
                 s256.update(&buf[..n]);
                 s1.update(&buf[..n]);
@@ -150,8 +161,19 @@ impl App {
         let pal = self.pal;
         let ctx = ui.ctx().clone();
         let p = self.pane();
-        let sel = p.target_entries();
-        let entry = if sel.len() <= 1 { p.cursor_entry().cloned() } else { None };
+        let multi = p.selected.len() > 1;
+        let (sel_n, sel_bytes) = if multi { p.selection_summary() } else { (0, 0) };
+        let sel_key: u64 = if multi {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let mut v: Vec<&PathBuf> = p.selected.iter().collect();
+            v.sort();
+            v.hash(&mut h);
+            h.finish()
+        } else {
+            0
+        };
+        let entry = if !multi { p.cursor_entry().cloned() } else { None };
         egui::Panel::right("info")
             .resizable(true)
             .default_size(280.0)
@@ -160,20 +182,20 @@ impl App {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    if sel.len() > 1 {
-                        ui.label(RichText::new(format!("{} items selected", sel.len())).strong().size(15.0));
-                        let files = sel.iter().filter(|e| !e.is_dir_like()).count();
-                        let bytes: u64 = sel.iter().filter(|e| !e.is_dir_like()).map(|e| e.size).sum();
-                        ui.label(format!("{files} files · {}", fsx::human(bytes)));
+                    if multi {
+                        ui.label(RichText::new(format!("{sel_n} items selected")).strong().size(15.0));
+                        ui.label(format!("Files: {}", fsx::human(sel_bytes)));
                         ui.add_space(6.0);
                         match self.info.dir_size {
-                            Some((b, f, done)) if self.info.path.is_none() => {
+                            // the total belongs to this very selection
+                            Some((b, f, done)) if self.info.path.is_none() && self.info.sel_key == sel_key => {
                                 ui.label(format!("In total: {} in {} files{}", fsx::human(b), fsx::human_count(f), if done { "" } else { "…" }));
                             }
                             _ => {
                                 if ui.button("Calculate the total size").clicked() {
                                     self.info.path = None;
-                                    let paths: Vec<PathBuf> = sel.iter().map(|e| e.path.clone()).collect();
+                                    self.info.sel_key = sel_key;
+                                    let paths: Vec<PathBuf> = self.pane().targets();
                                     self.info.compute_size(paths, &ctx);
                                 }
                             }
@@ -190,7 +212,8 @@ impl App {
                     let color = if self.cfg.colors { pal.tint(tint) } else { pal.text };
                     ui.vertical_centered(|ui| {
                         let mut shown = false;
-                        if crate::thumbs::can_thumb(&e.name)
+                        if self.cfg.thumbnails
+                            && crate::thumbs::can_thumb(&e.name)
                             && let Some(tex) = self.thumbs.get(&e.path, e.mtime)
                         {
                             let s = tex.resolution_vec2();

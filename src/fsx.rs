@@ -171,6 +171,7 @@ pub enum SortKey {
 }
 
 /// Natural order: "file2" before "file10", case folded.
+#[cfg(test)]
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut ai, mut bi) = (a.chars().peekable(), b.chars().peekable());
     loop {
@@ -222,22 +223,64 @@ fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
-pub fn sort(entries: &mut [Entry], key: SortKey, ascending: bool, folders_first: bool) {
-    entries.sort_by(|a, b| {
+/// Natural order of two names already folded (lowercase, no accents), without allocating.
+fn natural_folded(a: &str, b: &str) -> Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let si = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let sj = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let na = a[si..i].trim_start_matches('0');
+            let nb = b[sj..j].trim_start_matches('0');
+            let o = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
+            if o != Ordering::Equal {
+                return o;
+            }
+            continue;
+        }
+        // byte order of UTF-8 is code point order
+        let o = ab[i].cmp(&bb[j]);
+        if o != Ordering::Equal {
+            return o;
+        }
+        i += 1;
+        j += 1;
+    }
+    (ab.len() - i).cmp(&(bb.len() - j))
+}
+
+pub fn sort(entries: &mut Vec<Entry>, key: SortKey, ascending: bool, folders_first: bool) {
+    // the keys once per entry, not once per comparison: 100k names sort in a few ms
+    let keys: Vec<(bool, String, String)> =
+        entries.iter().map(|e| (e.is_dir_like(), e.name.chars().map(fold).collect(), if key == SortKey::Kind { e.ext() } else { String::new() })).collect();
+    let mut idx: Vec<usize> = (0..entries.len()).collect();
+    idx.sort_by(|&x, &y| {
+        let (a, b) = (&entries[x], &entries[y]);
+        let (ka, kb) = (&keys[x], &keys[y]);
         if folders_first {
-            let o = b.is_dir_like().cmp(&a.is_dir_like());
+            let o = kb.0.cmp(&ka.0);
             if o != Ordering::Equal {
                 return o;
             }
         }
+        let name = || natural_folded(&ka.1, &kb.1).then_with(|| a.name.cmp(&b.name));
         let o = match key {
-            SortKey::Name => natural_cmp(&a.name, &b.name),
-            SortKey::Size => a.size.cmp(&b.size).then_with(|| natural_cmp(&a.name, &b.name)),
-            SortKey::Modified => a.mtime.cmp(&b.mtime).then_with(|| natural_cmp(&a.name, &b.name)),
-            SortKey::Kind => a.ext().cmp(&b.ext()).then_with(|| natural_cmp(&a.name, &b.name)),
+            SortKey::Name => name(),
+            SortKey::Size => a.size.cmp(&b.size).then_with(name),
+            SortKey::Modified => a.mtime.cmp(&b.mtime).then_with(name),
+            SortKey::Kind => ka.2.cmp(&kb.2).then_with(name),
         };
         if ascending { o } else { o.reverse() }
     });
+    let mut old: Vec<Option<Entry>> = std::mem::take(entries).into_iter().map(Some).collect();
+    *entries = idx.into_iter().map(|i| old[i].take().expect("each index once")).collect();
 }
 
 // ---- formats ----
@@ -543,29 +586,37 @@ pub fn expand_tilde(text: &str) -> PathBuf {
         return home().join(rest);
     }
     if let Some(rest) = t.strip_prefix("file://") {
-        return PathBuf::from(percent_decode(rest));
+        return percent_decode_path(rest);
     }
     PathBuf::from(t)
 }
 
-pub fn percent_decode(s: &str) -> String {
+/// The bytes of a percent-encoded path: names need not be UTF-8.
+pub fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
-        {
-            out.push(v);
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            let hex = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]));
             i += 3;
             continue;
         }
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+#[cfg(test)]
+pub fn percent_decode(s: &str) -> String {
+    String::from_utf8_lossy(&percent_decode_bytes(s)).into_owned()
+}
+
+pub fn percent_decode_path(s: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(percent_decode_bytes(s)))
 }
 
 pub fn file_uri(path: &Path) -> String {
@@ -619,14 +670,15 @@ pub fn fuzzy_score(query: &str, name: &str) -> Option<i32> {
     if query.is_empty() {
         return Some(0);
     }
-    let q: Vec<char> = query.to_lowercase().chars().collect();
+    // characters compared one by one, each folded on its own: lowercasing the whole name
+    // can change its length ("İ" becomes two characters)
+    let q: Vec<char> = query.chars().map(fold).collect();
     let n: Vec<char> = name.chars().collect();
-    let nl: Vec<char> = name.to_lowercase().chars().collect();
     let mut score = 0;
     let mut qi = 0;
     let mut prev_match = false;
-    for (i, c) in nl.iter().enumerate() {
-        if qi < q.len() && *c == q[qi] {
+    for (i, &c) in n.iter().enumerate() {
+        if qi < q.len() && fold(c) == q[qi] {
             score += 1;
             if prev_match {
                 score += 5;
@@ -635,7 +687,7 @@ pub fn fuzzy_score(query: &str, name: &str) -> Option<i32> {
                 score += 8;
             } else {
                 let p = n[i - 1];
-                if !p.is_alphanumeric() || (p.is_lowercase() && n[i].is_uppercase()) {
+                if !p.is_alphanumeric() || (p.is_lowercase() && c.is_uppercase()) {
                     score += 4;
                 }
             }
@@ -645,15 +697,15 @@ pub fn fuzzy_score(query: &str, name: &str) -> Option<i32> {
             prev_match = false;
         }
     }
-    if qi == q.len() {
-        // shorter names first among equals; substring bonus
-        if nl.iter().collect::<String>().contains(&q.iter().collect::<String>()) {
-            score += 10;
-        }
-        Some(score * 100 - n.len() as i32)
-    } else {
-        None
+    if qi < q.len() {
+        return None;
     }
+    let folded: String = n.iter().map(|&c| fold(c)).collect();
+    let qs: String = q.iter().collect();
+    if folded.contains(&qs) {
+        score += 10;
+    }
+    Some(score * 100 - n.len() as i32)
 }
 
 #[cfg(test)]
@@ -665,6 +717,17 @@ mod tests {
         assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
         assert_eq!(natural_cmp("File", "file"), Ordering::Less);
         assert_eq!(natural_cmp("àbc", "abd"), Ordering::Less);
+        let mk = |n: &str| {
+            Entry::read(Path::new("/")).map(|mut e| {
+                e.name = n.into();
+                e.kind = Kind::File;
+                e
+            })
+        };
+        let mut v: Vec<Entry> = ["file10", "File2", "file1", "àlpha", "beta"].iter().map(|n| mk(n).unwrap()).collect();
+        sort(&mut v, SortKey::Name, true, true);
+        let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["àlpha", "beta", "file1", "File2", "file10"]);
     }
 
     #[test]
@@ -698,6 +761,8 @@ mod tests {
         assert!(fuzzy_score("dwn", "Downloads").is_some());
         assert!(fuzzy_score("xyz", "Downloads").is_none());
         assert!(fuzzy_score("doc", "Documents").unwrap() > fuzzy_score("doc", "my_old_code").unwrap_or(i32::MIN));
+        assert!(fuzzy_score("a", "İa").is_some());
+        assert!(fuzzy_score("è", "Perché").is_some());
     }
 }
 

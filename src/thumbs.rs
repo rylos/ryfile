@@ -5,14 +5,15 @@
 use crate::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 const SIZE: u32 = 256;
 const WORKERS: usize = 3;
-const MAX_CACHED: usize = 3000;
+/// 256×256 RGBA textures: 600 of them are at most ~150 MB of video memory
+const MAX_CACHED: usize = 600;
 
 pub enum State {
     Loading,
@@ -145,6 +146,15 @@ impl Thumbs {
     }
 }
 
+/// The Thumb::MTime key of a cached thumbnail.
+fn thumb_mtime(p: &Path) -> Option<i64> {
+    let f = std::fs::File::open(p).ok()?;
+    let dec = png::Decoder::new(std::io::BufReader::new(f));
+    let reader = dec.read_info().ok()?;
+    let info = reader.info();
+    info.uncompressed_latin1_text.iter().find(|t| t.keyword == "Thumb::MTime").and_then(|t| t.text.trim().parse().ok())
+}
+
 fn load_png(p: &Path) -> Option<ColorImage> {
     let img = image::open(p).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
@@ -153,8 +163,8 @@ fn load_png(p: &Path) -> Option<ColorImage> {
 
 fn make(path: &Path, mtime: i64) -> Option<ColorImage> {
     let cached = cache_file(path);
-    if let Ok(m) = std::fs::metadata(&cached)
-        && m.mtime() >= mtime
+    // valid when its Thumb::MTime is the file's (a file replaced by an older one too)
+    if thumb_mtime(&cached).is_some_and(|t| t == mtime)
         && let Some(img) = load_png(&cached)
     {
         return Some(img);
@@ -190,7 +200,8 @@ fn image_thumb(path: &Path, mtime: i64, cached: &Path) -> Option<ColorImage> {
         let _ = std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     }
     let tmp = cached.with_extension(format!("ryfile-{}.tmp", std::process::id()));
-    if let Ok(file) = std::fs::File::create(&tmp) {
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp);
+    if let Ok(file) = file {
         let w = std::io::BufWriter::new(file);
         let mut enc = png::Encoder::new(w, t.width(), t.height());
         enc.set_color(png::ColorType::Rgba);

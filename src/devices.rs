@@ -56,7 +56,7 @@ pub fn list() -> Vec<Device> {
     for line in text.lines() {
         let fields: Vec<&str> = line.split(' ').collect();
         let Some(sep) = fields.iter().position(|f| *f == "-") else { continue };
-        let mount = PathBuf::from(crate::trash::unescape_mount(fields.get(4).unwrap_or(&"")));
+        let mount = crate::trash::unescape_mount(fields.get(4).unwrap_or(&""));
         let fstype = fields.get(sep + 1).copied().unwrap_or("").to_string();
         let source = fields.get(sep + 2).copied().unwrap_or("").to_string();
         if PSEUDO.contains(&fstype.as_str()) {
@@ -136,7 +136,11 @@ pub fn mount(dev: &str) -> Result<PathBuf, String> {
         return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
     }
     // "Mounted /dev/sdb1 at /run/media/marco/LABEL"
-    text.trim().rsplit_once(" at ").map(|(_, p)| PathBuf::from(p.trim_end_matches('.'))).ok_or(text)
+    // "Mounted /dev/sdb1 at /run/media/marco/LABEL" (older udisks add a final period)
+    let line = text.trim();
+    line.split_once(" at ")
+        .map(|(_, p)| PathBuf::from(p.strip_suffix('.').filter(|q| !std::path::Path::new(p).exists() && std::path::Path::new(q).exists()).unwrap_or(p)))
+        .ok_or(text.clone())
 }
 
 pub fn unmount(dev: &str, power_off: bool) -> Result<(), String> {

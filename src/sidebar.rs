@@ -54,7 +54,7 @@ impl App {
                         section(ui, "Favorites", &pal);
                         for (p, label, ours) in favs {
                             let g = crate::icons::folder_glyph(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                            let exists = p.is_dir();
+                            let exists = self.fav_ok.get(&p).copied().unwrap_or(true);
                             let extra = if ours { Some(Click::RemoveFavorite(p.clone())) } else { None };
                             item(ui, if exists { g } else { G_STAR }, &label, exists.then(|| Loc::Dir(p.clone())), &current, &pal, &mut clicks, None, extra);
                         }
@@ -71,7 +71,7 @@ impl App {
                             } else {
                                 G_DRIVE
                             };
-                            let usage = d.mount.as_ref().and_then(|m| fsx::space(m));
+                            let usage = d.mount.as_ref().and_then(|m| self.usage.get(m).copied());
                             match (&d.mount, &d.dev) {
                                 (Some(m), dev) => {
                                     let eject = if d.removable { dev.clone().map(|x| Click::Unmount(x, true)) } else { None };
@@ -96,13 +96,13 @@ impl App {
             match c {
                 Click::Go(l) => self.navigate(l),
                 Click::NewTab(l) => self.add_tab(l, None),
-                Click::Mount(dev) => match crate::devices::mount(&dev) {
-                    Ok(p) => {
-                        self.devices = crate::devices::list();
-                        self.navigate(Loc::Dir(p));
-                    }
-                    Err(e) => self.toast(format!("Cannot mount {dev}: {e}"), true),
-                },
+                Click::Mount(dev) => {
+                    self.toast(format!("Mounting {dev}…"), false);
+                    self.in_background(move || match crate::devices::mount(&dev) {
+                        Ok(p) => vec![crate::app::BgDone::Reload, crate::app::BgDone::Navigate(p)],
+                        Err(e) => vec![crate::app::BgDone::Toast(format!("Cannot mount {dev}: {e}"), true)],
+                    });
+                }
                 Click::Unmount(dev, power) => {
                     // leave the drive first, or it stays busy
                     if let Some(m) = self.devices.iter().find(|d| d.dev.as_deref() == Some(&dev)).and_then(|d| d.mount.clone()) {
@@ -114,13 +114,10 @@ impl App {
                             }
                         }
                     }
-                    match crate::devices::unmount(&dev, power) {
-                        Ok(()) => {
-                            self.toast("The drive can be removed safely", false);
-                            self.devices = crate::devices::list();
-                        }
-                        Err(e) => self.toast(e, true),
-                    }
+                    self.in_background(move || match crate::devices::unmount(&dev, power) {
+                        Ok(()) => vec![crate::app::BgDone::Toast("The drive can be removed safely".into(), false), crate::app::BgDone::Reload],
+                        Err(e) => vec![crate::app::BgDone::Toast(e, true)],
+                    });
                 }
                 Click::RemoveFavorite(p) => self.toggle_favorite(p),
                 Click::EmptyTrash => self.dialog = crate::app::Dialog::ConfirmEmptyTrash,

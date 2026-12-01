@@ -44,7 +44,7 @@ the trash, bookmarks, thumbnails and clipboard with the file managers you alread
 | **Window on screen** | **~0.4 s** from launch, GPU context included |
 | **Own memory** | **~20 MB** idle (anonymous memory; ~78 MB resident with the GL driver mapped) |
 | **CPU when idle** | **0**: it draws only when something changes |
-| **Big folders** | **100,000 files** read, stat'ed and sorted in natural order in **122 ms**; the list draws only the visible rows |
+| **Big folders** | **100,000 files** read, stat'ed and sorted in natural order in **~130 ms**; the list draws only the visible rows |
 | **Copies** | a reflink first (instant on btrfs, XFS, bcachefs), then `copy_file_range` in the kernel |
 | **Download** | one **13 MB** binary, linked only to the C library |
 
