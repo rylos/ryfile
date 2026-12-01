@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=ryfile
+GenericName=File Manager
+GenericName[it]=Gestore di file
+Comment=Browse and manage your files: tabs, dual pane, fast transfers
+Comment[it]=Sfoglia e gestisci i file: schede, doppio pannello, trasferimenti veloci
+Exec=ryfile %U
+Icon=ryfile
+Terminal=false
+StartupWMClass=ryfile
+Categories=System;FileTools;FileManager;Utility;Core;
+MimeType=inode/directory;
+Keywords=files;folders;file manager;explorer;browser;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New window
+Name[it]=Nuova finestra
+Exec=ryfile

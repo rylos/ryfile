@@ -1,0 +1,286 @@
+//! The info panel (Ctrl+I): what the item under the cursor is, its size (a folder's
+//! on request), dates, permissions, owner, MIME type, media data and checksums.
+
+use crate::app::App;
+use crate::egui::{self, RichText, Vec2};
+use crate::fsx::{self, Entry};
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+
+#[derive(Default)]
+pub struct InfoState {
+    pub path: Option<PathBuf>,
+    pub facts: Option<crate::media::Facts>,
+    facts_rx: Option<Receiver<crate::media::Facts>>,
+    pub dir_size: Option<(u64, u64, bool)>,
+    size_rx: Option<Receiver<(u64, u64, bool)>>,
+    pub sums: Vec<(String, String)>,
+    sums_rx: Option<Receiver<(String, String)>>,
+    pub sums_busy: bool,
+    pub mime: String,
+}
+
+impl InfoState {
+    pub fn poll(&mut self) {
+        if let Some(rx) = &self.facts_rx
+            && let Ok(f) = rx.try_recv()
+        {
+            self.facts = Some(f);
+            self.facts_rx = None;
+        }
+        if let Some(rx) = &self.size_rx {
+            while let Ok(s) = rx.try_recv() {
+                self.dir_size = Some(s);
+                if s.2 {
+                    self.size_rx = None;
+                    break;
+                }
+            }
+        }
+        if let Some(rx) = &self.sums_rx {
+            while let Ok(s) = rx.try_recv() {
+                if s.0 == "done" {
+                    self.sums_busy = false;
+                } else {
+                    self.sums.push(s);
+                }
+            }
+        }
+    }
+
+    fn select(&mut self, e: &Entry, ctx: &egui::Context) {
+        if self.path.as_ref() == Some(&e.path) {
+            return;
+        }
+        *self = InfoState { path: Some(e.path.clone()), ..Default::default() };
+        self.mime = crate::open::mime_of(&e.path, e.is_dir_like());
+        if !e.is_dir_like() && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
+            let (tx, rx) = channel();
+            let p = e.path.clone();
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::media::describe(&p));
+                c.request_repaint();
+            });
+            self.facts_rx = Some(rx);
+        }
+    }
+
+    pub fn compute_size(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let mut bytes = 0u64;
+            let mut files = 0u64;
+            let mut seen = std::collections::HashSet::new();
+            let mut stack = paths;
+            let mut last = std::time::Instant::now();
+            while let Some(p) = stack.pop() {
+                let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+                use std::os::unix::fs::MetadataExt;
+                if m.is_dir() {
+                    if let Ok(rd) = std::fs::read_dir(&p) {
+                        stack.extend(rd.flatten().map(|e| e.path()));
+                    }
+                } else {
+                    files += 1;
+                    if m.nlink() <= 1 || seen.insert((m.dev(), m.ino())) {
+                        bytes += m.len();
+                    }
+                }
+                if last.elapsed().as_millis() > 200 {
+                    let _ = tx.send((bytes, files, false));
+                    c.request_repaint();
+                    last = std::time::Instant::now();
+                }
+            }
+            let _ = tx.send((bytes, files, true));
+            c.request_repaint();
+        });
+        self.size_rx = Some(rx);
+        self.dir_size = Some((0, 0, false));
+    }
+
+    pub fn compute_sums(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        self.sums.clear();
+        self.sums_busy = true;
+        std::thread::spawn(move || {
+            use sha1::Digest as _;
+            let mut f = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = tx.send(("error".into(), fsx::describe(&e)));
+                    let _ = tx.send(("done".into(), String::new()));
+                    return;
+                }
+            };
+            let mut s256 = sha2::Sha256::new();
+            let mut s1 = sha1::Sha1::new();
+            let mut m5 = md5::Md5::new();
+            let mut x = xxhash_rust::xxh3::Xxh3::new();
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = match f.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(_) => break,
+                };
+                s256.update(&buf[..n]);
+                s1.update(&buf[..n]);
+                m5.update(&buf[..n]);
+                x.update(&buf[..n]);
+            }
+            let hex = |b: &[u8]| b.iter().map(|v| format!("{v:02x}")).collect::<String>();
+            let _ = tx.send(("SHA-256".into(), hex(&s256.finalize())));
+            let _ = tx.send(("SHA-1".into(), hex(&s1.finalize())));
+            let _ = tx.send(("MD5".into(), hex(&m5.finalize())));
+            let _ = tx.send(("XXH128".into(), format!("{:032x}", x.digest128())));
+            let _ = tx.send(("done".into(), String::new()));
+            c.request_repaint();
+        });
+        self.sums_rx = Some(rx);
+    }
+}
+
+impl App {
+    pub fn draw_info(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let ctx = ui.ctx().clone();
+        let p = self.pane();
+        let sel = p.target_entries();
+        let entry = if sel.len() <= 1 { p.cursor_entry().cloned() } else { None };
+        egui::Panel::right("info")
+            .resizable(true)
+            .default_size(280.0)
+            .size_range(200.0..=500.0)
+            .frame(egui::Frame::NONE.fill(pal.surface_nav).inner_margin(egui::Margin::same(10)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    if sel.len() > 1 {
+                        ui.label(RichText::new(format!("{} items selected", sel.len())).strong().size(15.0));
+                        let files = sel.iter().filter(|e| !e.is_dir_like()).count();
+                        let bytes: u64 = sel.iter().filter(|e| !e.is_dir_like()).map(|e| e.size).sum();
+                        ui.label(format!("{files} files · {}", fsx::human(bytes)));
+                        ui.add_space(6.0);
+                        match self.info.dir_size {
+                            Some((b, f, done)) if self.info.path.is_none() => {
+                                ui.label(format!("In total: {} in {} files{}", fsx::human(b), fsx::human_count(f), if done { "" } else { "…" }));
+                            }
+                            _ => {
+                                if ui.button("Calculate the total size").clicked() {
+                                    self.info.path = None;
+                                    let paths: Vec<PathBuf> = sel.iter().map(|e| e.path.clone()).collect();
+                                    self.info.compute_size(paths, &ctx);
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    let Some(e) = entry else {
+                        ui.label(RichText::new("Nothing selected").color(pal.subtle));
+                        return;
+                    };
+                    self.info.select(&e, &ctx);
+                    // a large icon or the thumbnail
+                    let tint = crate::icons::tint(&e);
+                    let color = if self.cfg.colors { pal.tint(tint) } else { pal.text };
+                    ui.vertical_centered(|ui| {
+                        let mut shown = false;
+                        if crate::thumbs::can_thumb(&e.name)
+                            && let Some(tex) = self.thumbs.get(&e.path, e.mtime)
+                        {
+                            let s = tex.resolution_vec2();
+                            let k = (ui.available_width().min(240.0) / s.x).min(180.0 / s.y);
+                            ui.image((tex.id(), s * k));
+                            shown = true;
+                        }
+                        if !shown {
+                            ui.label(crate::ui::icon_text(crate::icons::glyph(&e), 64.0, color));
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(&e.name).strong().size(14.5).color(color));
+                        ui.label(RichText::new(crate::icons::kind_label(&e)).color(pal.subtle));
+                    });
+                    ui.add_space(8.0);
+                    let mut rows: Vec<(String, String)> = Vec::new();
+                    if e.is_dir_like() {
+                        if let Some((b, f, done)) = self.info.dir_size {
+                            rows.push(("Size".into(), format!("{} · {} files{}", fsx::human(b), fsx::human_count(f), if done { "" } else { "…" })))
+                        }
+                    } else {
+                        rows.push(("Size".into(), format!("{} ({} bytes)", fsx::human(e.size), fsx::human_count(e.size))));
+                    }
+                    if let Some(t) = &e.trash {
+                        rows.push(("Deleted".into(), t.deleted.clone()));
+                        rows.push(("From".into(), t.original.display().to_string()));
+                    }
+                    rows.push(("Modified".into(), fsx::iso_date(e.mtime)));
+                    if let Ok(m) = std::fs::symlink_metadata(&e.path) {
+                        use std::os::unix::fs::MetadataExt;
+                        rows.push(("Accessed".into(), fsx::iso_date(m.atime())));
+                        if let Ok(c) = m.created()
+                            && let Ok(d) = c.duration_since(std::time::UNIX_EPOCH)
+                        {
+                            rows.push(("Created".into(), fsx::iso_date(d.as_secs() as i64)));
+                        }
+                    }
+                    rows.push(("Permissions".into(), format!("{}  {:04o}", fsx::mode_string(e.kind, e.mode), e.mode & 0o7777)));
+                    rows.push(("Owner".into(), format!("{} : {}", fsx::user_name(e.uid), fsx::group_name(e.gid))));
+                    if let Some(t) = &e.link_target {
+                        rows.push(("Link to".into(), t.clone()));
+                    }
+                    rows.push(("Type".into(), self.info.mime.clone()));
+                    if let Some(facts) = &self.info.facts {
+                        rows.extend(facts.iter().cloned());
+                    }
+                    egui::Grid::new("info-grid").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+                        for (k, v) in rows {
+                            ui.label(RichText::new(k).color(pal.subtle).size(12.0));
+                            ui.add(egui::Label::new(RichText::new(v).size(12.5)).wrap());
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if e.is_dir_like() && self.info.dir_size.is_none() && ui.button("Calculate size").clicked() {
+                            self.info.compute_size(vec![e.path.clone()], &ctx);
+                        }
+                        if ui.button("Copy path").clicked() {
+                            ctx.copy_text(e.path.display().to_string());
+                        }
+                        if !e.is_dir_like()
+                            && e.kind == fsx::Kind::File
+                            && !self.info.sums_busy
+                            && self.info.sums.is_empty()
+                            && ui.button("Checksums").clicked()
+                        {
+                            self.info.compute_sums(e.path.clone(), &ctx);
+                        }
+                    });
+                    ui.add(egui::Label::new(RichText::new(fsx::tilde(&e.path)).size(11.5).color(pal.subtle)).wrap());
+                    if self.info.sums_busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Reading the file…");
+                        });
+                    }
+                    for (algo, sum) in self.info.sums.clone() {
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&algo).color(pal.subtle).size(11.5));
+                            if ui.small_button("copy").clicked() {
+                                ctx.copy_text(sum.clone());
+                                self.toast(format!("{algo} copied"), false);
+                            }
+                        });
+                        ui.add(egui::Label::new(RichText::new(&sum).monospace().size(11.0)).wrap());
+                    }
+                    let _ = Vec2::ZERO;
+                });
+            });
+    }
+}

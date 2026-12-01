@@ -1,0 +1,79 @@
+//! The system clipboard for files on Wayland: what ryfile copies or cuts pastes in
+//! Dolphin, Nautilus, Thunar and the rest, and the other way round
+//! (text/uri-list, x-special/gnome-copied-files, application/x-kde-cutselection).
+
+use std::io::Read;
+use std::path::PathBuf;
+
+pub fn wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+/// Offers the files on the clipboard (a thread serves them until someone copies else).
+pub fn offer(paths: &[PathBuf], cut: bool) {
+    if !wayland() || paths.is_empty() {
+        return;
+    }
+    use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
+    let uris: Vec<String> = paths.iter().map(|p| crate::fsx::file_uri(p)).collect();
+    let uri_list = uris.join("\r\n") + "\r\n";
+    let gnome = format!("{}\n{}", if cut { "cut" } else { "copy" }, uris.join("\n"));
+    let text = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
+    let mut sources = vec![
+        MimeSource { source: Source::Bytes(uri_list.into_bytes().into()), mime_type: MimeType::Specific("text/uri-list".into()) },
+        MimeSource { source: Source::Bytes(gnome.into_bytes().into()), mime_type: MimeType::Specific("x-special/gnome-copied-files".into()) },
+        MimeSource { source: Source::Bytes(text.into_bytes().into()), mime_type: MimeType::Text },
+    ];
+    if cut {
+        sources.push(MimeSource { source: Source::Bytes(b"1".to_vec().into()), mime_type: MimeType::Specific("application/x-kde-cutselection".into()) });
+    }
+    std::thread::spawn(move || {
+        let _ = Options::new().copy_multi(sources);
+    });
+}
+
+pub fn offer_text(text: String) {
+    if !wayland() {
+        return;
+    }
+    use wl_clipboard_rs::copy::{MimeType, Options, Source};
+    std::thread::spawn(move || {
+        let _ = Options::new().copy(Source::Bytes(text.into_bytes().into()), MimeType::Text);
+    });
+}
+
+fn read(mime: &str) -> Option<String> {
+    use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
+    let (mut pipe, got) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Specific(mime)).ok()?;
+    if got != mime {
+        return None;
+    }
+    let mut s = String::new();
+    pipe.read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// Files another application put on the clipboard: the paths and whether they were cut.
+pub fn files() -> Option<(Vec<PathBuf>, bool)> {
+    if !wayland() {
+        return None;
+    }
+    use wl_clipboard_rs::paste::{ClipboardType, Seat, get_mime_types};
+    let types = get_mime_types(ClipboardType::Regular, Seat::Unspecified).ok()?;
+    let (list, mut cut) = if types.contains("x-special/gnome-copied-files") {
+        let s = read("x-special/gnome-copied-files")?;
+        let mut lines = s.lines();
+        let cut = lines.next() == Some("cut");
+        (lines.map(String::from).collect::<Vec<_>>(), cut)
+    } else if types.contains("text/uri-list") {
+        let s = read("text/uri-list")?;
+        (s.lines().filter(|l| !l.starts_with('#')).map(String::from).collect(), false)
+    } else {
+        return None;
+    };
+    if types.contains("application/x-kde-cutselection") {
+        cut = read("application/x-kde-cutselection").map(|v| v.trim() == "1").unwrap_or(cut);
+    }
+    let paths: Vec<PathBuf> = list.iter().filter_map(|u| u.trim().strip_prefix("file://").map(|p| PathBuf::from(crate::fsx::percent_decode(p)))).collect();
+    (!paths.is_empty()).then_some((paths, cut))
+}

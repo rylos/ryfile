@@ -1,0 +1,36 @@
+name: aur
+
+# Builds the two Arch packages as an AUR user would (makepkg as an unprivileged user),
+# installs them and runs the binary.
+on:
+  push:
+    branches: [main]
+    paths: ["packaging/arch-git/**", "packaging/arch-bin/**", ".github/workflows/aur.yml"]
+  workflow_dispatch:
+
+jobs:
+  makepkg:
+    name: "makepkg ${{ matrix.pkg }}"
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: [arch-git, arch-bin]
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git namcap
+      - uses: actions/checkout@v5
+      - name: "build as an unprivileged user"
+        run: |
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          cp -r packaging/${{ matrix.pkg }} /home/builder/pkg
+          chown -R builder: /home/builder/pkg
+          cd /home/builder/pkg
+          sudo -u builder makepkg -s --noconfirm
+      - name: "install and run"
+        run: |
+          pacman -U --noconfirm /home/builder/pkg/*.pkg.tar.zst
+          ryfile --version
+          test -f /usr/share/applications/ryfile.desktop
+          namcap /home/builder/pkg/*.pkg.tar.zst || true

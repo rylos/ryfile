@@ -1,0 +1,40 @@
+name: release
+
+# A tag v* builds the prebuilt binary (Ubuntu 22.04: glibc 2.35, so it runs on every
+# current distribution), publishes it with SHA256SUMS and the changelog section.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: "check the tag matches Cargo.toml"
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "v$v" = "$GITHUB_REF_NAME"
+      - run: sudo apt-get update && sudo apt-get install -y libarchive-tools
+      - run: cargo test --release
+      - run: cargo build --release --locked
+      - name: "package"
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          d=ryfile-$v-x86_64-linux
+          mkdir -p dist/$d
+          cp target/release/ryfile data/ryfile.desktop data/ryfile.svg assets/ryfile.png LICENSE README.md CHANGELOG.md dist/$d/
+          tar -C dist -czf dist/$d.tar.gz $d
+          cd dist && sha256sum $d.tar.gz > SHA256SUMS
+      - name: "publish"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          awk -v v="$v" '$0 ~ "^## "v"( |$)" {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --title "ryfile $v" --notes-file notes.md \
+            dist/ryfile-$v-x86_64-linux.tar.gz dist/SHA256SUMS

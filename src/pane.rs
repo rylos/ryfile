@@ -1,0 +1,1052 @@
+//! One pane: a folder (or the trash, a flat view, a search) with its history,
+//! selection and cursor; read on a background thread and kept live with inotify.
+//! Drawn as the eza-style list or as a grid of thumbnails.
+
+use crate::config::{Config, ViewMode};
+use crate::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use crate::fsx::{self, Entry, SortKey};
+use crate::icons;
+use crate::theme::Palette;
+use crate::thumbs::Thumbs;
+use notify::Watcher;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+pub const ROW_H: f32 = 26.0;
+const SEARCH_LIMIT: usize = 100_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Loc {
+    Dir(PathBuf),
+    Trash,
+}
+
+impl Loc {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Loc::Dir(p) => Some(p),
+            Loc::Trash => None,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        match self {
+            Loc::Dir(p) if p == &fsx::home() => "Home".into(),
+            Loc::Dir(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
+            Loc::Trash => "Trash".into(),
+        }
+    }
+}
+
+/// What is being dragged inside ryfile.
+#[derive(Clone, Debug)]
+pub struct DragPayload {
+    pub paths: Vec<PathBuf>,
+}
+
+pub enum Event {
+    Open(PathBuf),
+    Context(Option<PathBuf>),
+    Drop { target: PathBuf, paths: Vec<PathBuf> },
+    Focus,
+    Preview(PathBuf),
+}
+
+enum LoadMsg {
+    Batch { generation: u64, entries: Vec<Entry>, done: bool, error: Option<String> },
+}
+
+pub struct RenameEdit {
+    pub path: PathBuf,
+    pub text: String,
+    pub fresh: bool,
+}
+
+pub struct Pane {
+    pub loc: Loc,
+    back: Vec<Loc>,
+    fwd: Vec<Loc>,
+    pub entries: Vec<Entry>,
+    pub visible: Vec<usize>,
+    pub selected: HashSet<PathBuf>,
+    pub cursor: usize,
+    anchor: Option<usize>,
+    pub filter: String,
+    pub filter_open: bool,
+    pub filter_focus: bool,
+    pub search: Option<String>,
+    pub flat: bool,
+    pub view: ViewMode,
+    pub sort: SortKey,
+    pub ascending: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    generation: u64,
+    rx: Option<Receiver<LoadMsg>>,
+    watcher: Option<notify::RecommendedWatcher>,
+    dirty: Arc<AtomicBool>,
+    last_load: Instant,
+    pub scroll_to_cursor: bool,
+    pub rename: Option<RenameEdit>,
+    pub path_edit: Option<String>,
+    pub select_after: Option<Vec<PathBuf>>,
+    rubber: Option<Pos2>,
+    restore_cursor: Option<PathBuf>,
+    pub free: Option<(u64, u64)>,
+    keep_old: bool,
+    rubber_rect: Option<Rect>,
+    /// set by the rename box: Some(true) commit, Some(false) cancel
+    pub rename_commit: Option<bool>,
+}
+
+impl Pane {
+    pub fn new(loc: Loc, cfg: &Config) -> Self {
+        Pane {
+            loc,
+            back: Vec::new(),
+            fwd: Vec::new(),
+            entries: Vec::new(),
+            visible: Vec::new(),
+            selected: HashSet::new(),
+            cursor: 0,
+            anchor: None,
+            filter: String::new(),
+            filter_open: false,
+            filter_focus: false,
+            search: None,
+            flat: false,
+            view: cfg.view,
+            sort: cfg.sort,
+            ascending: cfg.ascending,
+            loading: false,
+            error: None,
+            generation: 0,
+            rx: None,
+            watcher: None,
+            dirty: Arc::new(AtomicBool::new(false)),
+            last_load: Instant::now(),
+            scroll_to_cursor: false,
+            rename: None,
+            path_edit: None,
+            select_after: None,
+            rubber: None,
+            restore_cursor: None,
+            free: None,
+            keep_old: false,
+            rubber_rect: None,
+            rename_commit: None,
+        }
+    }
+
+    pub fn dir(&self) -> Option<&Path> {
+        self.loc.path()
+    }
+
+    pub fn title(&self) -> String {
+        if let Some(q) = &self.search {
+            return format!("Search: {q}");
+        }
+        self.loc.title()
+    }
+
+    // ---- navigation ----
+
+    pub fn go(&mut self, loc: Loc, ctx: &egui::Context) {
+        if loc == self.loc && self.search.is_none() && !self.flat {
+            self.reload(ctx);
+            return;
+        }
+        let old = std::mem::replace(&mut self.loc, loc);
+        self.back.push(old.clone());
+        self.fwd.clear();
+        self.entered(Some(old), ctx);
+    }
+
+    fn entered(&mut self, from: Option<Loc>, ctx: &egui::Context) {
+        self.selected.clear();
+        self.filter.clear();
+        self.filter_open = false;
+        self.search = None;
+        self.flat = false;
+        self.cursor = 0;
+        self.anchor = None;
+        self.rename = None;
+        self.path_edit = None;
+        // coming back up: the folder we were in gets the cursor
+        self.restore_cursor = match (from, &self.loc) {
+            (Some(Loc::Dir(old)), Loc::Dir(new)) if old.parent() == Some(new.as_path()) => Some(old),
+            _ => None,
+        };
+        self.entries.clear();
+        self.visible.clear();
+        self.reload(ctx);
+    }
+
+    pub fn go_back(&mut self, ctx: &egui::Context) {
+        if let Some(l) = self.back.pop() {
+            let old = std::mem::replace(&mut self.loc, l);
+            self.fwd.push(old.clone());
+            self.entered(Some(old), ctx);
+        }
+    }
+
+    pub fn go_forward(&mut self, ctx: &egui::Context) {
+        if let Some(l) = self.fwd.pop() {
+            let old = std::mem::replace(&mut self.loc, l);
+            self.back.push(old.clone());
+            self.entered(Some(old), ctx);
+        }
+    }
+
+    pub fn go_up(&mut self, ctx: &egui::Context) {
+        if self.search.is_some() || self.flat {
+            self.search = None;
+            self.flat = false;
+            self.reload(ctx);
+            return;
+        }
+        if let Loc::Dir(p) = &self.loc
+            && let Some(parent) = p.parent()
+        {
+            let parent = parent.to_path_buf();
+            self.go(Loc::Dir(parent), ctx);
+        }
+    }
+
+    pub fn can_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+    pub fn can_forward(&self) -> bool {
+        !self.fwd.is_empty()
+    }
+
+    // ---- loading ----
+
+    pub fn reload(&mut self, ctx: &egui::Context) {
+        self.generation += 1;
+        let generation = self.generation;
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        self.loading = true;
+        self.error = None;
+        self.last_load = Instant::now();
+        self.dirty.store(false, Ordering::SeqCst);
+        let loc = self.loc.clone();
+        let search = self.search.clone();
+        let flat = self.flat;
+        let c = ctx.clone();
+        self.watch(ctx);
+        if let Some(d) = self.dir() {
+            self.free = fsx::space(d);
+        }
+        std::thread::spawn(move || {
+            match (&loc, search, flat) {
+                (Loc::Trash, _, _) => {
+                    let _ = tx.send(LoadMsg::Batch { generation, entries: crate::trash::list(), done: true, error: None });
+                }
+                (Loc::Dir(d), Some(q), _) => walk(d, Some(&q), generation, &tx, &c),
+                (Loc::Dir(d), None, true) => walk(d, None, generation, &tx, &c),
+                (Loc::Dir(d), None, false) => {
+                    let l = fsx::list(d);
+                    let _ = tx.send(LoadMsg::Batch { generation, entries: l.entries, done: true, error: l.error });
+                }
+            }
+            c.request_repaint();
+        });
+    }
+
+    fn watch(&mut self, ctx: &egui::Context) {
+        self.watcher = None;
+        let path = match &self.loc {
+            Loc::Dir(p) if self.search.is_none() && !self.flat => p.clone(),
+            Loc::Trash => crate::trash::home_trash().join("files"),
+            _ => return,
+        };
+        let dirty = self.dirty.clone();
+        let c = ctx.clone();
+        let w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res
+                && !matches!(ev.kind, notify::EventKind::Access(_))
+            {
+                dirty.store(true, Ordering::SeqCst);
+                c.request_repaint_after(Duration::from_millis(120));
+            }
+        });
+        if let Ok(mut w) = w
+            && w.watch(&path, notify::RecursiveMode::NonRecursive).is_ok()
+        {
+            self.watcher = Some(w);
+        }
+    }
+
+    /// Takes in what the loader sent; reloads when the folder changed.
+    pub fn poll(&mut self, cfg: &Config, ctx: &egui::Context) {
+        if self.dirty.load(Ordering::SeqCst) && !self.loading && self.last_load.elapsed() > Duration::from_millis(150) {
+            // keep the cursor on the same item across the reload
+            self.restore_cursor = self.cursor_entry().map(|e| e.path.clone());
+            self.reload_keep(ctx);
+        }
+        let mut changed = false;
+        if let Some(rx) = &self.rx {
+            while let Ok(LoadMsg::Batch { generation, entries, done, error }) = rx.try_recv() {
+                if generation != self.generation {
+                    continue;
+                }
+                if self.keep_old {
+                    self.entries.clear();
+                    self.keep_old = false;
+                }
+                self.entries.extend(entries);
+                if error.is_some() {
+                    self.error = error;
+                }
+                if done {
+                    self.loading = false;
+                }
+                changed = true;
+            }
+        }
+        if !self.loading {
+            self.rx = None;
+        }
+        if changed {
+            self.refresh(cfg);
+        }
+    }
+
+    fn reload_keep(&mut self, ctx: &egui::Context) {
+        self.keep_old = true;
+        self.reload(ctx);
+    }
+
+    /// Filters, sorts and hides; keeps the selection and cursor where they were.
+    pub fn refresh(&mut self, cfg: &Config) {
+        let cur = self.restore_cursor.take().or_else(|| self.cursor_entry().map(|e| e.path.clone()));
+        fsx::sort(&mut self.entries, self.sort, self.ascending, cfg.folders_first);
+        if cfg.hidden_last {
+            self.entries.sort_by_key(|e| e.hidden());
+        }
+        let in_search = self.search.is_some() || self.flat || self.loc == Loc::Trash;
+        let filter = self.filter.trim().to_string();
+        self.visible = (0..self.entries.len())
+            .filter(|&i| {
+                let e = &self.entries[i];
+                (cfg.show_hidden || in_search || !e.hidden()) && (filter.is_empty() || fsx::fuzzy_score(&filter, &e.name).is_some())
+            })
+            .collect();
+        let names: HashSet<&PathBuf> = self.entries.iter().map(|e| &e.path).collect();
+        self.selected.retain(|p| names.contains(p));
+        if let Some(sel) = self.select_after.take() {
+            let present: Vec<PathBuf> = sel.into_iter().filter(|p| names.contains(p)).collect();
+            if present.is_empty() {
+                // the new items may come with a later reload
+            } else {
+                self.selected = present.iter().cloned().collect();
+                if let Some(i) = self.visible.iter().position(|&i| self.entries[i].path == present[0]) {
+                    self.cursor = i;
+                    self.scroll_to_cursor = true;
+                }
+                return;
+            }
+        }
+        if let Some(c) = cur
+            && let Some(i) = self.visible.iter().position(|&i| self.entries[i].path == c)
+        {
+            self.cursor = i;
+            self.scroll_to_cursor = true;
+            return;
+        }
+        self.cursor = self.cursor.min(self.visible.len().saturating_sub(1));
+    }
+
+    pub fn cursor_entry(&self) -> Option<&Entry> {
+        self.visible.get(self.cursor).map(|&i| &self.entries[i])
+    }
+
+    pub fn entry_at(&self, vis: usize) -> Option<&Entry> {
+        self.visible.get(vis).map(|&i| &self.entries[i])
+    }
+
+    /// What an action applies to: the selection, or the item under the cursor.
+    pub fn targets(&self) -> Vec<PathBuf> {
+        if !self.selected.is_empty() {
+            let mut v: Vec<PathBuf> = self.visible.iter().map(|&i| &self.entries[i].path).filter(|p| self.selected.contains(*p)).cloned().collect();
+            if v.is_empty() {
+                v = self.selected.iter().cloned().collect();
+            }
+            return v;
+        }
+        self.cursor_entry().map(|e| vec![e.path.clone()]).unwrap_or_default()
+    }
+
+    pub fn target_entries(&self) -> Vec<Entry> {
+        let t: HashSet<PathBuf> = self.targets().into_iter().collect();
+        self.visible.iter().map(|&i| &self.entries[i]).filter(|e| t.contains(&e.path)).cloned().collect()
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = self.visible.iter().map(|&i| self.entries[i].path.clone()).collect();
+    }
+
+    pub fn invert_selection(&mut self) {
+        let all: HashSet<PathBuf> = self.visible.iter().map(|&i| self.entries[i].path.clone()).collect();
+        self.selected = all.difference(&self.selected).cloned().collect();
+    }
+
+    pub fn select_pattern(&mut self, pattern: &str, add: bool) {
+        let pats: Vec<&str> = pattern.split(';').map(str::trim).filter(|s| !s.is_empty()).collect();
+        for &i in &self.visible {
+            let e = &self.entries[i];
+            if pats.iter().any(|p| fsx::glob_match(p, &e.name)) {
+                if add {
+                    self.selected.insert(e.path.clone());
+                } else {
+                    self.selected.remove(&e.path);
+                }
+            }
+        }
+    }
+
+    pub fn move_cursor(&mut self, to: isize, extend: bool) {
+        if self.visible.is_empty() {
+            return;
+        }
+        let to = to.clamp(0, self.visible.len() as isize - 1) as usize;
+        if extend {
+            let a = *self.anchor.get_or_insert(self.cursor);
+            self.selected.clear();
+            let (lo, hi) = (a.min(to), a.max(to));
+            for v in lo..=hi {
+                self.selected.insert(self.entries[self.visible[v]].path.clone());
+            }
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = to;
+        self.scroll_to_cursor = true;
+    }
+
+    pub fn toggle_cursor(&mut self) {
+        if let Some(e) = self.cursor_entry() {
+            let p = e.path.clone();
+            if !self.selected.remove(&p) {
+                self.selected.insert(p);
+            }
+        }
+    }
+
+    pub fn set_search(&mut self, q: Option<String>, ctx: &egui::Context) {
+        self.search = q.filter(|s| !s.trim().is_empty());
+        self.flat = false;
+        self.filter.clear();
+        self.filter_open = false;
+        self.entries.clear();
+        self.visible.clear();
+        self.selected.clear();
+        self.cursor = 0;
+        self.reload(ctx);
+    }
+
+    pub fn set_flat(&mut self, flat: bool, ctx: &egui::Context) {
+        self.flat = flat;
+        self.search = None;
+        self.entries.clear();
+        self.visible.clear();
+        self.selected.clear();
+        self.cursor = 0;
+        self.reload(ctx);
+    }
+
+    pub fn grid_columns(&self, width: f32, cfg: &Config) -> usize {
+        ((width / (cfg.grid_size + 16.0)).floor() as usize).max(1)
+    }
+}
+
+/// Every file under `root` (flat view), or the names that match `query` (search).
+fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc::Sender<LoadMsg>, ctx: &egui::Context) {
+    let started = Instant::now();
+    let mut last_send = Instant::now();
+    let mut batch = Vec::new();
+    let mut total = 0usize;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for item in rd.flatten() {
+            let Ok(meta) = item.metadata() else { continue };
+            let name = item.file_name().to_string_lossy().into_owned();
+            let path = item.path();
+            if meta.is_dir() {
+                // pseudo and huge system trees stay out of a search
+                if !matches!(name.as_str(), ".git" | "node_modules" | ".cache" | "proc" | "sys") || query.is_some() && name != "proc" && name != "sys" {
+                    stack.push(path.clone());
+                }
+            }
+            let hit = match query {
+                Some(q) => fsx::query_matches(q, &name),
+                None => !meta.is_dir(),
+            };
+            if hit {
+                let mut e = Entry::from_meta(path, name, &meta);
+                let rel = dir.strip_prefix(root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+                e.rel = Some(if rel.is_empty() { ".".into() } else { rel });
+                batch.push(e);
+                total += 1;
+                if total >= SEARCH_LIMIT {
+                    let _ = tx.send(LoadMsg::Batch {
+                        generation,
+                        entries: std::mem::take(&mut batch),
+                        done: true,
+                        error: Some(format!("Stopped at {SEARCH_LIMIT} results")),
+                    });
+                    return;
+                }
+            }
+            if last_send.elapsed() > Duration::from_millis(250) && !batch.is_empty() {
+                if tx.send(LoadMsg::Batch { generation, entries: std::mem::take(&mut batch), done: false, error: None }).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+                last_send = Instant::now();
+            }
+        }
+        if started.elapsed() > Duration::from_secs(120) {
+            let _ = tx.send(LoadMsg::Batch { generation, entries: std::mem::take(&mut batch), done: true, error: Some("Stopped after two minutes".into()) });
+            return;
+        }
+    }
+    let _ = tx.send(LoadMsg::Batch { generation, entries: batch, done: true, error: None });
+}
+
+// ---- drawing ----
+
+pub struct DrawCtx<'a> {
+    pub cfg: &'a Config,
+    pub pal: &'a Palette,
+    pub thumbs: &'a mut Thumbs,
+    pub focused: bool,
+    pub cut: &'a HashSet<PathBuf>,
+}
+
+fn icon_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+pub fn mono(size: f32) -> FontId {
+    FontId::monospace(size)
+}
+
+impl Pane {
+    /// The list or the grid; returns what the app has to act on.
+    pub fn draw_body(&mut self, ui: &mut egui::Ui, dc: &mut DrawCtx) -> Vec<Event> {
+        let mut events = Vec::new();
+        let full = ui.available_rect_before_wrap();
+        // the whole body: a drop target, a click on empty space, the context menu of the folder
+        let bg = ui.interact(full, ui.scope_id().with("pane-bg"), Sense::click_and_drag());
+        if bg.clicked() || bg.secondary_clicked() || bg.drag_started() {
+            events.push(Event::Focus);
+        }
+        if self.loading && self.visible.is_empty() {
+            ui.painter().text(full.center(), Align2::CENTER_CENTER, "Loading…", FontId::proportional(14.0), dc.pal.subtle);
+        } else if let Some(err) = &self.error {
+            if self.visible.is_empty() {
+                ui.painter().text(full.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), dc.pal.crit);
+            }
+        } else if self.visible.is_empty() {
+            let msg = if !self.filter.is_empty() {
+                "Nothing matches the filter"
+            } else if self.search.is_some() {
+                "No results"
+            } else {
+                "Empty folder"
+            };
+            ui.painter().text(full.center(), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), dc.pal.subtle);
+        }
+        match self.view {
+            ViewMode::List => self.draw_list(ui, dc, &mut events),
+            ViewMode::Grid => self.draw_grid(ui, dc, &mut events),
+        }
+        // empty space below the items
+        let clicked_empty = bg.clicked() && !events.iter().any(|e| matches!(e, Event::Open(_) | Event::Context(_)));
+        if clicked_empty && !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
+            self.selected.clear();
+        }
+        if bg.secondary_clicked() {
+            self.selected.clear();
+            events.push(Event::Context(None));
+        }
+        // rubber band selection
+        if bg.drag_started() {
+            self.rubber = bg.interact_pointer_pos();
+            if !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
+                self.selected.clear();
+            }
+        }
+        if let (Some(start), Some(now)) = (self.rubber, ui.input(|i| i.pointer.interact_pos()))
+            && bg.dragged()
+        {
+            let r = Rect::from_two_pos(start, now);
+            ui.painter().rect(r, CornerRadius::same(2), dc.pal.accent.gamma_multiply(0.12), Stroke::new(1.0, dc.pal.accent), StrokeKind::Inside);
+            self.rubber_rect = Some(r);
+        }
+        if bg.drag_stopped() {
+            self.rubber = None;
+            self.rubber_rect = None;
+        }
+        if let Some(dir) = self.dir()
+            && let Some(p) = bg.dnd_release_payload::<DragPayload>()
+        {
+            events.push(Event::Drop { target: dir.to_path_buf(), paths: p.paths.clone() });
+        }
+        events
+    }
+
+    fn row_interact(&mut self, ui: &mut egui::Ui, resp: &egui::Response, vis: usize, events: &mut Vec<Event>, dc: &DrawCtx) {
+        let Some(e) = self.entry_at(vis) else { return };
+        let path = e.path.clone();
+        let dir_like = e.is_dir_like();
+        let mods = ui.input(|i| i.modifiers);
+        if resp.clicked() {
+            events.push(Event::Focus);
+            if mods.ctrl {
+                if !self.selected.remove(&path) {
+                    self.selected.insert(path.clone());
+                }
+                self.cursor = vis;
+                self.anchor = Some(vis);
+            } else if mods.shift {
+                self.move_cursor(vis as isize, true);
+            } else {
+                self.selected.clear();
+                self.selected.insert(path.clone());
+                self.cursor = vis;
+                self.anchor = Some(vis);
+                if dc.cfg.single_click && dir_like {
+                    events.push(Event::Open(path.clone()));
+                }
+            }
+        }
+        if resp.double_clicked() && !(dc.cfg.single_click && dir_like) {
+            events.push(Event::Open(path.clone()));
+        }
+        if resp.middle_clicked() {
+            events.push(Event::Preview(path.clone()));
+        }
+        if resp.secondary_clicked() {
+            events.push(Event::Focus);
+            if !self.selected.contains(&path) {
+                self.selected.clear();
+                self.selected.insert(path.clone());
+            }
+            self.cursor = vis;
+            events.push(Event::Context(Some(path.clone())));
+        }
+        if resp.drag_started() {
+            if !self.selected.contains(&path) {
+                self.selected.clear();
+                self.selected.insert(path.clone());
+                self.cursor = vis;
+            }
+            resp.dnd_set_drag_payload(DragPayload { paths: self.targets() });
+        }
+        if dir_like
+            && let Some(p) = resp.dnd_release_payload::<DragPayload>()
+            && !p.paths.contains(&path)
+        {
+            events.push(Event::Drop { target: path.clone(), paths: p.paths.clone() });
+        }
+        if let Some(r) = self.rubber_rect
+            && r.intersects(resp.rect)
+        {
+            self.selected.insert(path);
+        }
+    }
+
+    fn columns(&self, cfg: &Config, width: f32) -> Vec<(Col, f32)> {
+        let mut v = self.all_columns(cfg);
+        // a narrow pane keeps the name readable: columns go, the least useful first
+        let need = |v: &Vec<(Col, f32)>| v.iter().map(|(_, w)| w + 10.0).sum::<f32>() + 40.0;
+        for drop in [Col::Owner, Col::Kind, Col::Perms, Col::Modified, Col::Size] {
+            if width - need(&v) >= (width * 0.4).max(150.0) {
+                break;
+            }
+            v.retain(|(c, _)| *c != drop);
+        }
+        v
+    }
+
+    fn all_columns(&self, cfg: &Config) -> Vec<(Col, f32)> {
+        let mut v = Vec::new();
+        if cfg.col_perms {
+            v.push((Col::Perms, 92.0));
+        }
+        if cfg.col_owner {
+            v.push((Col::Owner, 84.0));
+        }
+        if cfg.col_size {
+            v.push((Col::Size, 66.0));
+        }
+        if cfg.col_kind {
+            v.push((Col::Kind, 130.0));
+        }
+        if cfg.col_modified {
+            let trash = self.loc == Loc::Trash;
+            v.push((Col::Modified, if cfg.full_dates || trash { 150.0 } else { 116.0 }));
+        }
+        v
+    }
+
+    fn draw_header(&mut self, ui: &mut egui::Ui, dc: &DrawCtx, cols: &[(Col, f32)]) -> bool {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+        let p = ui.painter();
+        p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, dc.pal.border));
+        let mut changed = false;
+        let mut x = rect.right() - 8.0;
+        let mut cells: Vec<(Rect, &str, Option<SortKey>, Align2)> = Vec::new();
+        for (c, w) in cols.iter().rev() {
+            let r = Rect::from_min_max(Pos2::new(x - w, rect.top()), Pos2::new(x, rect.bottom()));
+            let (label, key, align) = match c {
+                Col::Perms => ("Permissions", None, Align2::LEFT_CENTER),
+                Col::Owner => ("Owner", None, Align2::LEFT_CENTER),
+                Col::Size => ("Size", Some(SortKey::Size), Align2::RIGHT_CENTER),
+                Col::Kind => ("Kind", Some(SortKey::Kind), Align2::LEFT_CENTER),
+                Col::Modified => ("Modified", Some(SortKey::Modified), Align2::LEFT_CENTER),
+            };
+            cells.push((r, label, key, align));
+            x -= w + 10.0;
+        }
+        let name_r = Rect::from_min_max(Pos2::new(rect.left() + 8.0, rect.top()), Pos2::new(x, rect.bottom()));
+        cells.push((name_r, "Name", Some(SortKey::Name), Align2::LEFT_CENTER));
+        for (r, label, key, align) in cells {
+            let resp = ui.interact(r, ui.scope_id().with(("hdr", label)), Sense::click());
+            let active = key == Some(self.sort);
+            let color = if active {
+                dc.pal.accent
+            } else if resp.hovered() && key.is_some() {
+                dc.pal.text
+            } else {
+                dc.pal.subtle
+            };
+            let pos = if align == Align2::RIGHT_CENTER { r.right_center() } else { r.left_center() };
+            let tr = ui.painter().text(pos, align, label, FontId::proportional(12.0), color);
+            if active {
+                let arrow = if self.ascending { "\u{f005d}" } else { "\u{f0045}" };
+                let ax = if align == Align2::RIGHT_CENTER { tr.left() - 8.0 } else { tr.right() + 8.0 };
+                ui.painter().text(Pos2::new(ax, r.center().y), Align2::CENTER_CENTER, arrow, icon_font(11.0), color);
+            }
+            if resp.clicked()
+                && let Some(k) = key
+            {
+                if self.sort == k {
+                    self.ascending = !self.ascending;
+                } else {
+                    self.sort = k;
+                    self.ascending = k == SortKey::Name || k == SortKey::Kind;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn draw_list(&mut self, ui: &mut egui::Ui, dc: &mut DrawCtx, events: &mut Vec<Event>) {
+        let cols = self.columns(dc.cfg, ui.available_width());
+        if self.draw_header(ui, dc, &cols) {
+            self.refresh(dc.cfg);
+        }
+        let n = self.visible.len();
+        let row_h = ROW_H;
+        let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("list");
+        if self.scroll_to_cursor {
+            let spacing = ui.spacing().item_spacing.y;
+            let target = self.cursor as f32 * (row_h + spacing);
+            let view_h = ui.available_height() - 4.0;
+            let cur = ui.ctx().memory(|m| m.data.get_temp::<f32>(ui.scope_id().with("list-off"))).unwrap_or(0.0);
+            let off = if target < cur {
+                target
+            } else if target + row_h > cur + view_h {
+                target + row_h - view_h + 2.0
+            } else {
+                cur
+            };
+            sa = sa.vertical_scroll_offset(off.max(0.0));
+            self.scroll_to_cursor = false;
+        }
+        let out = sa.show_rows(ui, row_h, n, |ui, range| {
+            let width = ui.available_width();
+            for vis in range {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click_and_drag());
+                self.paint_row(ui, rect, &resp, vis, dc, &cols);
+                self.row_interact(ui, &resp, vis, events, dc);
+            }
+        });
+        ui.ctx().memory_mut(|m| m.data.insert_temp(ui.scope_id().with("list-off"), out.state.clamped_offset().y));
+    }
+
+    fn paint_row(&mut self, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response, vis: usize, dc: &mut DrawCtx, cols: &[(Col, f32)]) {
+        let Some(&idx) = self.visible.get(vis) else { return };
+        let pal = dc.pal;
+        let cfg = dc.cfg;
+        let e = &self.entries[idx];
+        let selected = self.selected.contains(&e.path);
+        let painter = ui.painter_at(rect);
+        let drop_hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
+        let bg = if drop_hover {
+            pal.accent.gamma_multiply(0.35)
+        } else if selected {
+            pal.sel
+        } else if resp.hovered() {
+            pal.surface_hover
+        } else if vis % 2 == 1 {
+            pal.striped
+        } else {
+            Color32::TRANSPARENT
+        };
+        painter.rect_filled(rect.shrink2(Vec2::new(2.0, 0.0)), CornerRadius::same(4), bg);
+        if vis == self.cursor && dc.focused {
+            painter.rect_stroke(rect.shrink2(Vec2::new(2.5, 0.5)), CornerRadius::same(4), Stroke::new(1.0, pal.accent.gamma_multiply(0.8)), StrokeKind::Inside);
+        }
+        let cut = dc.cut.contains(&e.path);
+        let tint = icons::tint(e);
+        let mut color = if cfg.colors { pal.tint(tint) } else { pal.text };
+        if cut {
+            color = color.gamma_multiply(0.45);
+        }
+        let mut x = rect.left() + 10.0;
+        let cy = rect.center().y;
+        if cfg.icons {
+            painter.text(Pos2::new(x + 8.0, cy), Align2::CENTER_CENTER, icons::glyph(e), icon_font(15.0), color);
+            x += 24.0;
+        }
+        // the columns, from the right
+        let mut right = rect.right() - 8.0;
+        let mut col_rects = Vec::new();
+        for (c, w) in cols.iter().rev() {
+            col_rects.push((*c, Rect::from_min_max(Pos2::new(right - w, rect.top()), Pos2::new(right, rect.bottom()))));
+            right -= w + 10.0;
+        }
+        let name_max = right - x;
+        let renaming = self.rename.as_ref().is_some_and(|r| r.path == e.path);
+        if !renaming {
+            // the name and what follows it never run into the columns
+            let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(right - 6.0, rect.max.y)).intersect(painter.clip_rect()));
+            let mut name = e.name.clone();
+            let font = FontId::proportional(13.5);
+            let mut galley = painter.layout_no_wrap(name.clone(), font.clone(), color);
+            if galley.size().x > name_max && name_max > 30.0 {
+                // ellipsis in the middle keeps the extension visible
+                let chars: Vec<char> = name.chars().collect();
+                let mut keep = chars.len();
+                while keep > 4 && galley.size().x > name_max {
+                    keep -= 2;
+                    let head: String = chars[..keep / 2].iter().collect();
+                    let tail: String = chars[chars.len() - keep / 2..].iter().collect();
+                    name = format!("{head}…{tail}");
+                    galley = painter.layout_no_wrap(name.clone(), font.clone(), color);
+                }
+            }
+            let gw = galley.size().x;
+            painter.galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, color);
+            if tint.bold() && cfg.colors {
+                // a faux bold: the same text again, half a pixel to the right
+                let g2 = painter.layout_no_wrap(name, font, color);
+                painter.galley(Pos2::new(x + 0.6, cy - g2.size().y / 2.0), g2, color);
+            }
+            let mut tail_x = x + gw + 8.0;
+            if let Some(t) = &e.link_target
+                && tail_x < right - 40.0
+            {
+                let txt = format!("→ {t}");
+                painter.text(
+                    Pos2::new(tail_x, cy),
+                    Align2::LEFT_CENTER,
+                    txt,
+                    FontId::proportional(12.0),
+                    if e.broken { pal.t_red } else { pal.t_cyan.gamma_multiply(0.8) },
+                );
+                tail_x = right;
+            }
+            if let Some(rel) = &e.rel
+                && tail_x < right - 40.0
+            {
+                painter.text(Pos2::new(tail_x, cy), Align2::LEFT_CENTER, rel, FontId::proportional(12.0), pal.subtle);
+            }
+        }
+        let small = mono(12.5);
+        for (c, r) in col_rects {
+            match c {
+                Col::Perms => {
+                    let s = fsx::mode_string(e.kind, e.mode);
+                    let mut px = r.left();
+                    for (i, ch) in s.chars().enumerate() {
+                        let col = if cfg.colors { pal.perm_color(i, ch) } else { pal.muted };
+                        let g = painter.layout_no_wrap(ch.to_string(), small.clone(), col);
+                        let w = g.size().x;
+                        painter.galley(Pos2::new(px, cy - g.size().y / 2.0), g, col);
+                        px += w;
+                    }
+                }
+                Col::Owner => {
+                    let col = if e.uid == fsx::my_uid() { pal.t_yellow } else { pal.subtle };
+                    painter.text(r.left_center(), Align2::LEFT_CENTER, fsx::user_name(e.uid), small.clone(), col);
+                }
+                Col::Size => {
+                    if e.is_dir_like() {
+                        painter.text(r.right_center(), Align2::RIGHT_CENTER, "-", small.clone(), pal.t_gray);
+                    } else {
+                        let (s, unit) = fsx::size_parts(e.size, cfg.binary_sizes);
+                        let col = if cfg.colors { pal.size_color(unit) } else { pal.muted };
+                        painter.text(r.right_center(), Align2::RIGHT_CENTER, s, small.clone(), col);
+                    }
+                }
+                Col::Kind => {
+                    painter.text(r.left_center(), Align2::LEFT_CENTER, icons::kind_label(e), FontId::proportional(12.0), pal.subtle);
+                }
+                Col::Modified => {
+                    let text = match &e.trash {
+                        Some(t) => t.deleted.get(..16).unwrap_or(&t.deleted).to_string(),
+                        None => fsx::eza_date(e.mtime, cfg.full_dates),
+                    };
+                    painter.text(r.left_center(), Align2::LEFT_CENTER, text, small.clone(), if cfg.colors { pal.t_blue } else { pal.muted });
+                }
+            }
+        }
+        if renaming {
+            let r = Rect::from_min_max(Pos2::new(x - 2.0, rect.top() + 1.0), Pos2::new(right, rect.bottom() - 1.0));
+            self.rename_box(ui, r);
+        }
+    }
+
+    fn rename_box(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let Some(edit) = &mut self.rename else { return };
+        let id = egui::Id::unique(("rename", &edit.path));
+        let resp = ui.put(r, egui::TextEdit::singleline(&mut edit.text).id(id).font(FontId::proportional(13.5)).margin(Vec2::new(4.0, 2.0)));
+        if edit.fresh {
+            edit.fresh = false;
+            resp.request_focus();
+            // the name without its extension is selected, as every file manager does
+            let stem = fsx::split_ext(&edit.text).0.chars().count();
+            let is_dir = edit.path.is_dir();
+            let end = if is_dir { edit.text.chars().count() } else { stem };
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end))));
+                state.store(ui.ctx(), id);
+            }
+        }
+        if resp.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.rename_commit = Some(false);
+        }
+    }
+
+    fn draw_grid(&mut self, ui: &mut egui::Ui, dc: &mut DrawCtx, events: &mut Vec<Event>) {
+        let width = ui.available_width();
+        let cols = self.grid_columns(width, dc.cfg);
+        let tile_w = width / cols as f32;
+        let tile_h = dc.cfg.grid_size + 52.0;
+        let n = self.visible.len();
+        let rows = n.div_ceil(cols);
+        let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("grid");
+        if self.scroll_to_cursor {
+            let spacing = ui.spacing().item_spacing.y;
+            let row = self.cursor / cols;
+            let target = row as f32 * (tile_h + spacing);
+            let view_h = ui.available_height();
+            let cur = ui.ctx().memory(|m| m.data.get_temp::<f32>(ui.scope_id().with("grid-off"))).unwrap_or(0.0);
+            let off = if target < cur {
+                target
+            } else if target + tile_h > cur + view_h {
+                target + tile_h - view_h + 2.0
+            } else {
+                cur
+            };
+            sa = sa.vertical_scroll_offset(off.max(0.0));
+            self.scroll_to_cursor = false;
+        }
+        let out = sa.show_rows(ui, tile_h, rows, |ui, range| {
+            for row in range {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for c in 0..cols {
+                        let vis = row * cols + c;
+                        if vis >= n {
+                            break;
+                        }
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click_and_drag());
+                        self.paint_tile(ui, rect, &resp, vis, dc);
+                        self.row_interact(ui, &resp, vis, events, dc);
+                    }
+                });
+            }
+        });
+        ui.ctx().memory_mut(|m| m.data.insert_temp(ui.scope_id().with("grid-off"), out.state.clamped_offset().y));
+    }
+
+    fn paint_tile(&mut self, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response, vis: usize, dc: &mut DrawCtx) {
+        let Some(&idx) = self.visible.get(vis) else { return };
+        let pal = dc.pal;
+        let e = self.entries[idx].clone();
+        let selected = self.selected.contains(&e.path);
+        let painter = ui.painter_at(rect);
+        let inner = rect.shrink(4.0);
+        let drop_hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
+        let bg = if drop_hover {
+            pal.accent.gamma_multiply(0.35)
+        } else if selected {
+            pal.sel
+        } else if resp.hovered() {
+            pal.surface_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        painter.rect_filled(inner, CornerRadius::same(8), bg);
+        if vis == self.cursor && dc.focused {
+            painter.rect_stroke(inner, CornerRadius::same(8), Stroke::new(1.0, pal.accent), StrokeKind::Inside);
+        }
+        let size = dc.cfg.grid_size;
+        let img_rect = Rect::from_center_size(Pos2::new(inner.center().x, inner.top() + 6.0 + size / 2.0), Vec2::splat(size));
+        let tint = icons::tint(&e);
+        let mut color = if dc.cfg.colors { pal.tint(tint) } else { pal.text };
+        if dc.cut.contains(&e.path) {
+            color = color.gamma_multiply(0.45);
+        }
+        let mut drawn = false;
+        if dc.cfg.thumbnails
+            && e.kind != fsx::Kind::Dir
+            && crate::thumbs::can_thumb(&e.name)
+            && let Some(tex) = dc.thumbs.get(&e.path, e.mtime)
+        {
+            let ts = tex.resolution_vec2();
+            let scale = (size / ts.x).min(size / ts.y);
+            let r = Rect::from_center_size(img_rect.center(), ts * scale);
+            painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            drawn = true;
+        }
+        if !drawn {
+            painter.text(img_rect.center(), Align2::CENTER_CENTER, icons::glyph(&e), icon_font(size * 0.55), color);
+        }
+        let renaming = self.rename.as_ref().is_some_and(|r| r.path == e.path);
+        let label_rect = Rect::from_min_max(Pos2::new(inner.left() + 4.0, img_rect.bottom() + 4.0), Pos2::new(inner.right() - 4.0, inner.bottom()));
+        if renaming {
+            self.rename_box(ui, Rect::from_min_size(label_rect.min, Vec2::new(label_rect.width(), 22.0)));
+        } else {
+            let mut job = egui::text::LayoutJob::simple(e.name.clone(), FontId::proportional(12.5), color, label_rect.width());
+            job.wrap.max_rows = 2;
+            job.wrap.break_anywhere = true;
+            job.halign = egui::Align::Center;
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            painter.galley(Pos2::new(label_rect.center().x, label_rect.top()), galley, color);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Col {
+    Perms,
+    Owner,
+    Size,
+    Kind,
+    Modified,
+}

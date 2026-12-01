@@ -1,0 +1,165 @@
+<h1 align="center">ryfile</h1>
+
+<h3 align="center">A fast file manager for the Linux desktop, in pure Rust.</h3>
+
+<p align="center">
+Tabs, dual pane, eza icons and colours, a transfer window that shows its work.<br>
+One 13 MB binary, about 20 MB of its own memory, zero CPU when idle.
+</p>
+
+<p align="center">
+  <a href="https://github.com/rylos/ryfile/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/rylos/ryfile?include_prereleases&label=release"></a>
+  <a href="https://aur.archlinux.org/packages/ryfile-bin"><img alt="AUR ryfile-bin" src="https://img.shields.io/aur/version/ryfile-bin?label=AUR%20-bin"></a>
+  <a href="https://aur.archlinux.org/packages/ryfile-git"><img alt="AUR ryfile-git" src="https://img.shields.io/aur/version/ryfile-git?label=AUR%20-git"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-orange">
+  <img alt="Wayland and X11" src="https://img.shields.io/badge/Wayland%20%2B%20X11-any%20desktop-333">
+  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-blue">
+</p>
+
+<p align="center">
+  <a href="#install"><b>Install</b></a> ·
+  <a href="#features"><b>Features</b></a> ·
+  <a href="#keyboard"><b>Keyboard</b></a> ·
+  <a href="#building"><b>Building</b></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/main.png" alt="ryfile: the eza-style list with the info panel" width="100%">
+</p>
+
+ryfile is the file manager of [rynas](https://github.com/rylos/rynas), brought from the
+browser to the desktop: the same eza-style list, the same transfer engine with its speed chart,
+pause, limit and conflicts, the same trash, archives and space analysis, drawn natively with
+egui. It works on Hyprland, Sway, niri, KDE Plasma, GNOME and any X11 desktop, and it shares
+the trash, bookmarks, thumbnails and clipboard with the file managers you already have.
+
+> [!NOTE]
+> **Beta.** Every feature listed here works and is tested; expect rough edges until 1.0.
+
+## Light, measured
+
+| | |
+|---|---|
+| **Window on screen** | **~0.4 s** from launch, GPU context included |
+| **Own memory** | **~20 MB** idle (anonymous memory; ~78 MB resident with the GL driver mapped) |
+| **CPU when idle** | **0**: it draws only when something changes |
+| **Big folders** | **100,000 files** read, stat'ed and sorted in natural order in **122 ms**; the list draws only the visible rows |
+| **Copies** | a reflink first (instant on btrfs, XFS, bcachefs), then `copy_file_range` in the kernel |
+| **Download** | one **13 MB** binary, linked only to the C library |
+
+<sub>Measured on ryfile 0.1.0: Ryzen 7 1800X, NVMe with btrfs, Hyprland on an RTX 2060 SUPER.
+Own memory is the anonymous memory in `smaps_rollup`, after the window settled; the rest of the
+resident size is program code and the graphics driver mapped from disk.</sub>
+
+## Why ryfile
+
+- **Fast by construction.** Rust from top to bottom, folders read on a background thread,
+  lists virtualized, thumbnails decoded by a pool of workers, newest request first.
+- **It shows its work.** Every copy and move has a window with the current file, both progress
+  bars, speed, average, peak, ETA and a live speed chart; pause it, cap its speed, answer
+  conflicts with both files side by side, verify the copy with xxh3.
+- **Looks like `ll`.** The icons and colours of [eza](https://github.com/eza-community/eza):
+  permissions, sizes and dates coloured the way your terminal shows them.
+- **Keyboard first, mouse friendly.** Type to filter, F5/F6 between panes, F2 renames,
+  `+` selects by pattern, Ctrl+Z undoes; drag and drop, rubber band and context menus as well.
+- **A good neighbour.** The freedesktop trash, the GTK bookmarks, the shared thumbnail cache,
+  `mimeapps.list` and the Wayland clipboard: copy in ryfile, paste in Dolphin or Nautilus, and
+  the other way round.
+- **Yours.** No account, no telemetry, no daemon. Free software under the AGPL.
+
+## Features
+
+| | |
+|---|---|
+| **Browse** | tabs, dual pane, list and grid with thumbnails, breadcrumbs or a typed path, history, hidden files, natural sort |
+| **Find** | fuzzy filter as you type, search in the subfolders (substring or glob), flat view of every file below a folder |
+| **Transfers** | copy and move with reflink and `copy_file_range`, conflicts (ask, overwrite, skip, keep both, newer), pause, speed limit, xxh3 verification, two at a time and a queue |
+| **Trash** | the freedesktop trash on every drive: move, browse, restore, delete, empty |
+| **Rename** | in place, or many at once with a mask (`[N] [E] [C] [D] [T] [P] [N2-5]`), find and replace, case, live preview; swaps and chains work |
+| **Archives** | compress to zip (streaming writer, zip64), extract zip, 7z, rar, tar.\*, iso and more through libarchive, unrar or 7-Zip |
+| **Preview** | Space opens photos (zoom, pan, EXIF orientation), text and code with syntax colours, the facts of anything else |
+| **Info** | size (folders on request), dates, permissions, owner, MIME type, EXIF, video and audio codecs, SHA-256 / SHA-1 / MD5 / XXH128 |
+| **Space** | concentric rings of what takes room, hard links counted once, other mounts and read-only snapshots left out |
+| **Desktop** | open with the default or any application, terminal here, mount and eject drives, network mounts, desktop notifications |
+| **Undo** | renames, new folders, moves, copies (to the trash) and deletions (restored from the trash) |
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/dual-pane.png" alt="Dual pane with the thumbnail grid"><br><sub><b>Dual pane</b>: grid with thumbnails on one side, the list on the other</sub></td>
+    <td width="50%"><img src="docs/screenshots/transfer.png" alt="The transfer window"><br><sub><b>Transfers</b>: speed chart, ETA, pause and speed limit</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/preview.png" alt="Quick preview of source code"><br><sub><b>Quick preview</b>: Space, with syntax colours</sub></td>
+    <td width="50%"><img src="docs/screenshots/space.png" alt="Space analysis"><br><sub><b>Space analysis</b>: what fills a folder, at a glance</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots from a demo home folder.</sub>
+
+## Install
+
+**Arch Linux and derivatives**, from the AUR:
+
+```sh
+yay -S ryfile-bin    # the prebuilt release
+yay -S ryfile-git    # built from the latest commit
+```
+
+**Any distribution**: each [release](https://github.com/rylos/ryfile/releases/latest) has a
+tarball with the binary, the desktop file and the icon, and its `SHA256SUMS`:
+
+```sh
+tar xf ryfile-<version>-x86_64-linux.tar.gz
+cd ryfile-<version>-x86_64-linux
+sudo install -Dm755 ryfile /usr/local/bin/ryfile
+sudo install -Dm644 ryfile.desktop /usr/local/share/applications/ryfile.desktop
+sudo install -Dm644 ryfile.svg /usr/local/share/icons/hicolor/scalable/apps/ryfile.svg
+```
+
+Optional helpers, used when present: `udisks2` (mount and eject), `ffmpegthumbnailer` (video
+thumbnails), `ffmpeg` (codecs in the info panel), `unrar` and `7zip` (more archives),
+`libnotify` (notifications). `bsdtar` from libarchive extracts everything else.
+
+To make it the default file manager:
+
+```sh
+xdg-mime default ryfile.desktop inode/directory
+```
+
+## Keyboard
+
+| | |
+|---|---|
+| <kbd>Enter</kbd> · <kbd>Backspace</kbd> · <kbd>Alt</kbd> <kbd>←</kbd> <kbd>→</kbd> | open · parent folder · back and forward |
+| type letters · <kbd>Ctrl</kbd> <kbd>F</kbd> | fuzzy filter; <kbd>Enter</kbd> in the filter searches the subfolders |
+| <kbd>Space</kbd> | quick preview |
+| <kbd>Ctrl</kbd> <kbd>T</kbd> · <kbd>Ctrl</kbd> <kbd>W</kbd> · <kbd>F3</kbd> · <kbd>Tab</kbd> | new tab · close tab · dual pane · the other pane |
+| <kbd>Ctrl</kbd> <kbd>C</kbd> <kbd>X</kbd> <kbd>V</kbd> · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> | copy, cut, paste · paste with verification |
+| <kbd>F5</kbd> · <kbd>F6</kbd> (<kbd>Shift</kbd> to verify) | copy · move to the other pane |
+| <kbd>F2</kbd> · <kbd>F7</kbd> · <kbd>Del</kbd> · <kbd>Shift</kbd> <kbd>Del</kbd> | rename (batch with several items) · new folder · trash · delete |
+| <kbd>+</kbd> · <kbd>-</kbd> · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> | select / deselect by pattern · select the differences between panes |
+| <kbd>Ctrl</kbd> <kbd>Z</kbd> · <kbd>Ctrl</kbd> <kbd>H</kbd> · <kbd>Ctrl</kbd> <kbd>I</kbd> · <kbd>F4</kbd> | undo · hidden files · info panel · terminal here |
+
+<kbd>F1</kbd> shows them all. Drag and drop moves on the same drive and copies to another;
+<kbd>Ctrl</kbd> copies, <kbd>Shift</kbd> moves, <kbd>Alt</kbd> asks.
+
+## Building
+
+Rust 1.90 or newer:
+
+```sh
+git clone https://github.com/rylos/ryfile
+cd ryfile
+cargo build --release
+./packaging/install.sh "" /usr/local     # as root
+```
+
+The settings live in `~/.config/ryfile/config.toml`; the tabs of the last session come back at
+the next start.
+
+## License
+
+ryfile is **free software** under the [GNU AGPL v3.0 or later](LICENSE), like rynas, which it
+shares code with. The file icons and colours come from [eza](https://github.com/eza-community/eza)
+(MIT) and the [Symbols Nerd Font](https://github.com/ryanoasis/nerd-fonts) (MIT).

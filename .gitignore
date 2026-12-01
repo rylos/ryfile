@@ -1,0 +1,9 @@
+/target
+*.swp
+/dist
+*.pkg.tar.zst
+# local tools and agents: never in the public repo
+/.claude/
+/.serena/
+/CLAUDE.md
+/AGENTS.md

@@ -1,0 +1,264 @@
+//! Thumbnails for the grid: the freedesktop.org cache (~/.cache/thumbnails), shared
+//! with every other file manager; missing ones are made here for images, and with
+//! ffmpegthumbnailer for videos when it is installed. Worker threads, newest request first.
+
+use crate::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use std::collections::{HashMap, VecDeque};
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+
+const SIZE: u32 = 256;
+const WORKERS: usize = 3;
+const MAX_CACHED: usize = 3000;
+
+pub enum State {
+    Loading,
+    Ready(TextureHandle),
+    Failed,
+}
+
+struct Queue {
+    items: Mutex<VecDeque<(PathBuf, i64)>>,
+    cv: Condvar,
+}
+
+pub struct Thumbs {
+    map: HashMap<PathBuf, State>,
+    order: VecDeque<PathBuf>,
+    queue: Arc<Queue>,
+    rx: Receiver<(PathBuf, Option<ColorImage>)>,
+    started: bool,
+    tx: Sender<(PathBuf, Option<ColorImage>)>,
+    ctx: egui::Context,
+}
+
+fn md5_hex(s: &str) -> String {
+    use md5::{Digest, Md5};
+    let d = Md5::digest(s.as_bytes());
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn cache_file(path: &Path) -> PathBuf {
+    crate::config::cache_dir().join("thumbnails/large").join(format!("{}.png", md5_hex(&crate::fsx::file_uri(path))))
+}
+
+fn fail_file(path: &Path) -> PathBuf {
+    crate::config::cache_dir().join("thumbnails/fail/ryfile").join(format!("{}.png", md5_hex(&crate::fsx::file_uri(path))))
+}
+
+pub fn can_thumb(name: &str) -> bool {
+    crate::icons::is_image(name) || (crate::icons::is_video(name) && crate::open::has("ffmpegthumbnailer"))
+}
+
+impl Thumbs {
+    pub fn new(ctx: egui::Context) -> Self {
+        let (tx, rx) = channel();
+        Thumbs {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            queue: Arc::new(Queue { items: Mutex::new(VecDeque::new()), cv: Condvar::new() }),
+            rx,
+            started: false,
+            tx,
+            ctx,
+        }
+    }
+
+    fn start(&mut self) {
+        self.started = true;
+        for i in 0..WORKERS {
+            let q = self.queue.clone();
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            std::thread::Builder::new()
+                .name(format!("ryfile-thumb-{i}"))
+                .spawn(move || {
+                    loop {
+                        let (path, mtime) = {
+                            let mut g = q.items.lock().unwrap();
+                            loop {
+                                if let Some(x) = g.pop_back() {
+                                    break x;
+                                }
+                                g = q.cv.wait(g).unwrap();
+                            }
+                        };
+                        let img = make(&path, mtime);
+                        if tx.send((path, img)).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                })
+                .expect("thumbnail thread");
+        }
+    }
+
+    /// The thumbnail of a file; asks for it when it is not there yet.
+    pub fn get(&mut self, path: &Path, mtime: i64) -> Option<&TextureHandle> {
+        if !self.map.contains_key(path) {
+            if !self.started {
+                self.start();
+            }
+            self.map.insert(path.to_path_buf(), State::Loading);
+            self.order.push_back(path.to_path_buf());
+            let mut q = self.queue.items.lock().unwrap();
+            q.push_back((path.to_path_buf(), mtime));
+            // only what is on screen matters: drop the oldest requests
+            while q.len() > 400 {
+                if let Some((p, _)) = q.pop_front() {
+                    self.map.remove(&p);
+                }
+            }
+            drop(q);
+            self.queue.cv.notify_one();
+            if self.order.len() > MAX_CACHED
+                && let Some(old) = self.order.pop_front()
+            {
+                self.map.remove(&old);
+            }
+        }
+        match self.map.get(path) {
+            Some(State::Ready(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Takes in what the workers made.
+    pub fn poll(&mut self) {
+        while let Ok((path, img)) = self.rx.try_recv() {
+            let state = match img {
+                Some(img) => State::Ready(self.ctx.load_texture(path.to_string_lossy(), img, TextureOptions::LINEAR)),
+                None => State::Failed,
+            };
+            if self.map.contains_key(&path) {
+                self.map.insert(path, state);
+            }
+        }
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        self.map.remove(path);
+    }
+}
+
+fn load_png(p: &Path) -> Option<ColorImage> {
+    let img = image::open(p).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+}
+
+fn make(path: &Path, mtime: i64) -> Option<ColorImage> {
+    let cached = cache_file(path);
+    if let Ok(m) = std::fs::metadata(&cached)
+        && m.mtime() >= mtime
+        && let Some(img) = load_png(&cached)
+    {
+        return Some(img);
+    }
+    if std::fs::metadata(fail_file(path)).map(|m| m.mtime() >= mtime).unwrap_or(false) {
+        return None;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let made = if crate::icons::is_image(&name) {
+        image_thumb(path, mtime, &cached)
+    } else if crate::icons::is_video(&name) {
+        video_thumb(path, &cached)
+    } else {
+        None
+    };
+    if made.is_none() {
+        let f = fail_file(path);
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(f, b"");
+    }
+    made
+}
+
+fn image_thumb(path: &Path, mtime: i64, cached: &Path) -> Option<ColorImage> {
+    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let img = orient(img, path);
+    let t = img.thumbnail(SIZE, SIZE).to_rgba8();
+    // the shared cache, with the keys the spec asks for
+    if let Some(d) = cached.parent() {
+        let _ = std::fs::create_dir_all(d);
+        let _ = std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    }
+    let tmp = cached.with_extension(format!("ryfile-{}.tmp", std::process::id()));
+    if let Ok(file) = std::fs::File::create(&tmp) {
+        let w = std::io::BufWriter::new(file);
+        let mut enc = png::Encoder::new(w, t.width(), t.height());
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let _ = enc.add_text_chunk("Thumb::URI".into(), crate::fsx::file_uri(path));
+        let _ = enc.add_text_chunk("Thumb::MTime".into(), mtime.to_string());
+        let _ = enc.add_text_chunk("Software".into(), "ryfile".into());
+        let ok = enc.write_header().and_then(|mut wr| wr.write_image_data(t.as_raw()).and_then(|_| wr.finish())).is_ok();
+        if ok {
+            let _ = std::fs::rename(&tmp, cached);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    let size = [t.width() as usize, t.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, t.as_raw()))
+}
+
+/// A photo turned the way its EXIF Orientation says.
+pub fn orient(img: image::DynamicImage, path: &Path) -> image::DynamicImage {
+    let o = orientation(path).unwrap_or(1);
+    match o {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    }
+}
+
+fn orientation(path: &Path) -> Option<u32> {
+    use nom_exif::{ExifTag, MediaKind, MediaParser, MediaSource};
+    let ext = crate::fsx::ext(&path.to_string_lossy());
+    if !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "tif" | "tiff" | "webp" | "png") {
+        return None;
+    }
+    let ms = std::fs::File::open(path).map_err(nom_exif::Error::from).and_then(MediaSource::seekable).ok()?;
+    if !matches!(ms.kind(), MediaKind::Image) {
+        return None;
+    }
+    let mut parser = MediaParser::new();
+    let iter = parser.parse_exif(ms).ok()?;
+    let e = nom_exif::Exif::from(iter);
+    let v = e.get(ExifTag::Orientation)?;
+    v.as_u16().map(u32::from).or_else(|| v.as_u32())
+}
+
+fn video_thumb(path: &Path, cached: &Path) -> Option<ColorImage> {
+    if let Some(d) = cached.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let status = std::process::Command::new("ffmpegthumbnailer")
+        .arg("-i")
+        .arg(path)
+        .arg("-o")
+        .arg(cached)
+        .args(["-s", &SIZE.to_string(), "-c", "png", "-f"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let _ = std::io::stdout().flush();
+    load_png(cached)
+}
