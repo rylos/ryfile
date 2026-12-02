@@ -3,10 +3,11 @@
 
 use crate::app::App;
 use crate::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2};
-use crate::widgets;
 use crate::fsx;
 use crate::i18n::{mark, tr, trf};
 use crate::jobs::{Answer, Job, Progress, Status};
+use crate::widgets;
+use crate::xferchart::{self, Pt, Stats, duration, speed};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -22,28 +23,164 @@ const LIMITS: &[(u64, &str)] = &[
     (250 << 20, "250 MiB/s"),
 ];
 
-fn speed(b: f64) -> String {
-    format!("{}/s", fsx::human(b as u64))
-}
-
-fn eta(s: f64) -> String {
-    crate::media::clock(s)
-}
-
-fn status_text(p: &Progress) -> String {
+/// How a finished transfer ended: "Done in 1 min 05 s", "Finished with 2 errors".
+fn end_text(p: &Progress) -> String {
     match &p.status {
-        Status::Queued => tr("Waiting for another transfer").into(),
-        Status::Scanning => trf("Counting… {} items", &[&fsx::human_count(p.total_files)]),
-        Status::Running if p.paused => tr("Paused").into(),
-        Status::Running => match p.eta() {
-            Some(e) => trf("{} · {} left", &[&speed(p.speed()), &eta(e)]),
-            None => speed(p.speed()),
-        },
-        Status::Verifying => tr("Verifying").into(),
-        Status::Waiting => tr("Waiting for your answer").into(),
-        Status::Done => trf("Done in {}", &[&eta(p.elapsed() as f64)]),
         Status::Failed(e) => trf("Finished with {}", &[e]),
         Status::Cancelled => tr("Cancelled").into(),
+        _ => trf("Done in {}", &[&duration(p.active_ms())]),
+    }
+}
+
+/// "14:05": a time of today, `ms` from now.
+fn clock_in(ms: f64) -> String {
+    let lt = fsx::local_time(fsx::now() + (ms / 1000.0).round() as i64);
+    format!("{:02}:{:02}", lt.hour, lt.min)
+}
+
+/// The texts of the window, refreshed at a pace that can be read (rynas's `update`: at a
+/// change of state at once, else at most every 600 ms) while the chart takes every sample.
+#[derive(Clone, Default)]
+pub struct Shown {
+    key: String,
+    at: f64,
+    pct: String,
+    done: String,
+    of_total: String,
+    files: String,
+    sub_l: String,
+    sub_r: String,
+    cells: Vec<(&'static str, String, bool)>,
+}
+
+impl Shown {
+    fn of(p: &Progress, st: &Stats, key: String, at: f64, cancelling: bool) -> Shown {
+        let finished = p.status.finished();
+        let scanning = p.status == Status::Scanning;
+        let running = xferchart::running(p);
+        let (done, of_total) = if st.by_bytes {
+            (fsx::human(p.done_bytes), trf("of {}", &[&fsx::human(p.total_bytes)]))
+        } else {
+            (fsx::human_count(p.done_files), trf("of {}", &[&fsx::human_count(p.total_files)]))
+        };
+        let files = if scanning {
+            trf("Scanning: {} files, {} found…", &[&fsx::human_count(p.total_files), &fsx::human(p.total_bytes)])
+        } else if st.by_bytes {
+            trf("{} of {} files", &[&fsx::human_count(p.done_files), &fsx::human_count(p.total_files)])
+        } else {
+            trf("{} items", &[&fsx::human_count(p.total_files)])
+        };
+        let sub_l = if cancelling {
+            tr("Canceling…").into()
+        } else if finished {
+            end_text(p)
+        } else if p.status == Status::Queued {
+            tr("Waiting for another transfer to finish").into()
+        } else if p.paused {
+            tr("Paused").into()
+        } else if p.status == Status::Waiting {
+            tr("Waiting for your choice").into()
+        } else if scanning {
+            tr("Counting files and folders…").into()
+        } else {
+            String::new()
+        };
+        // what no verification will read (skipped, renamed) is left out of both numbers
+        let mut notes = Vec::new();
+        if st.verify && st.by_bytes {
+            notes.push(trf("{} of {} verified", &[&fsx::human(p.verify_bytes), &fsx::human(p.total_bytes.saturating_sub(p.verify_skip))]));
+        }
+        if p.skipped > 0 {
+            notes.push(trf("{} skipped", &[&fsx::human_count(p.skipped)]));
+        }
+        let end = if let Some(e) = st.eta {
+            clock_in(e)
+        } else if let Some(f) = p.finished.filter(|_| finished) {
+            clock_in(-(f.elapsed().as_secs_f64() * 1000.0))
+        } else {
+            "—".into()
+        };
+        let cells = vec![
+            (
+                tr("Speed"),
+                if !running {
+                    "—".into()
+                } else if st.by_bytes {
+                    speed(st.now)
+                } else {
+                    trf("{}/s", &[&xferchart::per_second(st.now)])
+                },
+                true,
+            ),
+            (tr("Average"), if st.by_bytes { speed(st.avg) } else { "—".into() }, false),
+            (tr("Peak"), if st.by_bytes { speed(st.peak) } else { "—".into() }, false),
+            (tr("Elapsed"), duration(st.elapsed), false),
+            (tr("Remaining"), xferchart::remaining_text(st, finished, scanning), true),
+            (tr("Expected end"), end, false),
+        ];
+        Shown { key, at, pct: xferchart::pct_text(st.pct, finished), done, of_total, files, sub_l, sub_r: notes.join(" · "), cells }
+    }
+}
+
+/// The chart's state between frames: where the head of the line has got, the scale and its
+/// glide, the curve read once per sample, the texts.
+#[derive(Default)]
+pub struct JobView {
+    pub id: u64,
+    head: Option<Head>,
+    y_show: Option<YGlide>,
+    y_moving: bool,
+    /// (top, step), the axis and the unit it was worked out for
+    y_top: Option<((f64, f64), bool, bool)>,
+    curve_key: (usize, u64, u64, bool),
+    curve: Vec<Pt>,
+    shown: Option<Shown>,
+}
+
+#[derive(Clone, Copy)]
+struct Head {
+    wall: f64,
+    shown: f64,
+    target: f64,
+}
+
+#[derive(Clone, Copy)]
+struct YGlide {
+    from: f64,
+    to: f64,
+    at: f64,
+}
+
+impl JobView {
+    /// How far along the samples the line has got. It follows the samples and nothing else:
+    /// its target is the second-newest point (the piece before it has both tangents, so a new
+    /// sample reshapes nothing on screen) and it walks from one sample to the next at the pace
+    /// they were taken, faster only when more than a sample and a half is waiting.
+    fn head_time(&mut self, active: bool, pts: &[Pt], period: f64, wall: f64) -> f64 {
+        let last = pts[pts.len() - 1].t;
+        let target = if active { pts[pts.len().saturating_sub(2)].t } else { last };
+        let c = self.head.get_or_insert(Head { wall, shown: if active { target - period } else { last }, target });
+        c.target = target;
+        let rate = ((target - c.shown) / (1.5 * period)).max(1.0);
+        c.shown = (c.shown + (wall - c.wall).min(250.0) * rate).min(target);
+        c.wall = wall;
+        c.shown
+    }
+
+    /// The top of the scale on screen: it glides to `top` in 600 ms, easing out.
+    fn shown_top(&mut self, top: f64, now: f64) -> f64 {
+        let c = self.y_show.get_or_insert(YGlide { from: top, to: top, at: 0.0 });
+        let at = |c: &YGlide| {
+            let f = ((now - c.at) / 600.0).clamp(0.0, 1.0);
+            c.from + (c.to - c.from) * (1.0 - (1.0 - f).powi(3))
+        };
+        if c.to != top {
+            c.from = at(c);
+            c.to = top;
+            c.at = now;
+        }
+        self.y_moving = now - c.at < 600.0 && c.from != c.to;
+        at(c)
     }
 }
 
@@ -114,8 +251,24 @@ impl App {
             self.job_window = None;
             return;
         };
+        if self.job_view.id != id {
+            self.job_view = JobView { id, ..Default::default() };
+        }
         let p = job.snapshot();
+        // worked out once per frame, for the bars, the numbers and the chart alike
+        let st = xferchart::stats(&p, &job.spec.op, job.spec.verify);
+        let finished = p.status.finished();
+        let cancelling = job.cancel.load(Ordering::SeqCst) && !finished;
+        // the chart takes every sample, the numbers change at a pace that can be read
+        let key = format!("{:?}/{}/{}", std::mem::discriminant(&p.status), p.paused, cancelling);
+        let wall = ctx.input(|i| i.time) * 1000.0;
+        let view = &mut self.job_view;
+        if view.shown.as_ref().is_none_or(|s| s.key != key || wall - s.at >= 600.0) {
+            view.shown = Some(Shown::of(&p, &st, key, wall, cancelling));
+        }
+        let shown = view.shown.clone().unwrap_or_default();
         let mut close = false;
+        let mut axis_time = self.cfg.xfer_axis_time;
         let frame = widgets::dlg_frame(&pal).corner_radius(CornerRadius::same(14));
         egui::Window::new(&job.title)
             .id(egui::Id::unique(("job", id)))
@@ -127,67 +280,65 @@ impl App {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                // the head (`.xf-head`): the operation's tile, the title and its state, the route
+                // the head (`.xf-head`): the operation's tile, the title (cut short) and its
+                // state, the route; the close button keeps its own place on the right
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 0 }).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 9.0;
-                        widgets::icon_tile(ui, &pal, op_glyph(&job.spec.op), widgets::Tone::Accent, 28.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width() - 38.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let (t, tone) = chip_of(&p);
-                                ui.add(egui::Label::new(RichText::new(&job.title).font(widgets::bold(14.0)).color(pal.text)).truncate());
-                                widgets::chip(ui, &pal, t, tone);
-                            });
-                            ui.add_space(1.0);
-                            ui.add(egui::Label::new(RichText::new(route(&job)).size(11.5).family(egui::FontFamily::Monospace).color(pal.muted)).truncate());
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = widgets::icon_btn_sized(ui, &pal, crate::ui::G_CLOSE, tr("Close"), true, false, 28.0).clicked();
-                        });
-                    });
+                    close = head(ui, &pal, &job, &p);
                 });
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 0 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     // the percentage, big, the data and items on the right (`.xf-pct`)
-                    let overall = if p.status == Status::Done { 1.0 } else { p.fraction() };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.label(RichText::new(format!("{:.0}", overall * 100.0)).font(widgets::bold(22.0)).color(pal.text));
+                        ui.label(RichText::new(&shown.pct).font(widgets::bold(22.0)).color(pal.text));
                         ui.label(RichText::new("%").font(widgets::bold(12.0)).color(pal.muted));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
                             ui.vertical(|ui| {
                                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                                    ui.label(RichText::new(trf("{} of {}", &[&fsx::human(p.done_bytes), &fsx::human(p.total_bytes)])).size(12.5).family(egui::FontFamily::Name("bold".into())).color(pal.text));
-                                    ui.label(RichText::new(trf("{} of {} items", &[&fsx::human_count(p.done_files), &fsx::human_count(p.total_files)])).size(11.0).color(pal.muted));
+                                    let mut job = egui::text::LayoutJob::default();
+                                    job.append(&shown.done, 0.0, egui::TextFormat { font_id: widgets::bold(12.5), color: pal.text, ..Default::default() });
+                                    job.append(&shown.of_total, 4.0, egui::TextFormat { font_id: FontId::proportional(12.5), color: pal.muted, ..Default::default() });
+                                    ui.label(job);
+                                    ui.label(RichText::new(&shown.files).size(11.0).color(pal.muted));
                                 });
                             });
                         });
                     });
                     ui.add_space(4.0);
+                    // the bar: the copy, and the verification after it in green
                     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
-                    widgets::pbar(ui, &pal, bar, overall, bar_state(&p));
-                    ui.add_space(3.0);
-                    ui.label(RichText::new(status_text(&p)).size(11.0).color(pal.muted));
-                    ui.add_space(6.0);
-                    chart(ui, &p, &pal);
-                    ui.add_space(6.0);
-                    // the figures (`.xf-stats`): three to a row, small capitals over the value
-                    let mut stats: Vec<(&str, String, bool)> = vec![
-                        (tr("Speed"), speed(p.speed()), true),
-                        (tr("Average"), speed(p.average()), false),
-                        (tr("Peak"), speed(p.peak), false),
-                        (tr("Elapsed"), eta(p.elapsed() as f64), false),
-                        (tr("Remaining"), p.eta().filter(|_| !p.status.finished()).map(eta).unwrap_or_else(|| "—".into()), false),
-                        (tr("Items"), trf("{} of {}", &[&fsx::human_count(p.done_files), &fsx::human_count(p.total_files)]), false),
-                    ];
-                    if p.skipped > 0 || p.verify_bytes > 0 {
-                        stats.push((tr("Skipped"), fsx::human_count(p.skipped), false));
-                        stats.push((tr("Verified"), fsx::human(p.verify_bytes), false));
+                    let split = st.verify && st.by_bytes && st.total_work > 0.0;
+                    let copy = if split { p.done_bytes as f64 / st.total_work } else { st.pct };
+                    widgets::pbar(ui, &pal, bar, copy as f32, bar_state(&p));
+                    if split && st.verified > 0.0 && p.status != Status::Done {
+                        let x0 = bar.left() + bar.width() * copy.min(1.0) as f32;
+                        let w = bar.width() * (st.verified / st.total_work).min(1.0) as f32;
+                        let r = Rect::from_min_size(Pos2::new(x0, bar.top()), Vec2::new(w, bar.height())).intersect(bar);
+                        if r.width() >= 1.0 {
+                            ui.painter().rect_filled(r, CornerRadius::same(5), pal.ok);
+                        }
                     }
+                    ui.add_space(3.0);
+                    // `.xf-substate`: what holds it up on the left, the notes on the right
+                    if !shown.sub_l.is_empty() || !shown.sub_r.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&shown.sub_l).size(11.0).color(pal.muted));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(&shown.sub_r).size(11.0).color(pal.muted));
+                            });
+                        });
+                    }
+                    let hide_chart = matches!(job.spec.op, crate::jobs::Op::Delete | crate::jobs::Op::Trash) && !st.by_bytes && p.samples.len() < 3;
+                    ui.add_space(6.0);
+                    if !hide_chart {
+                        if chart(ui, &mut self.job_view, &p, &st, !finished, &pal, axis_time) {
+                            axis_time = !axis_time;
+                        }
+                        ui.add_space(6.0);
+                    }
+                    // the figures (`.xf-stats`): three to a row, small capitals over the value
                     let w = (ui.available_width() - 8.0) / 3.0;
-                    for row in stats.chunks(3) {
+                    for row in shown.cells.chunks(3) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for (k, v, hl) in row {
@@ -309,6 +460,10 @@ impl App {
             });
         if close {
             self.job_window = None;
+        }
+        if axis_time != self.cfg.xfer_axis_time {
+            self.cfg.xfer_axis_time = axis_time;
+            self.cfg.save();
         }
     }
 
@@ -442,6 +597,43 @@ fn cmp_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, w: f32, title: &str,
 /// A transfer's card in the drawer (`.jcard`); true when clicked.
 fn job_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, j: &Job) -> bool {
     let p = j.snapshot();
+    let st = xferchart::stats(&p, &j.spec.op, j.spec.verify);
+    let finished = p.status.finished();
+    // under the bar: the data and the speed while running, the state and the percentage
+    // while held up, when and how long once over
+    let (meta_l, meta_r) = if !finished {
+        if xferchart::running(&p) {
+            let done = if st.by_bytes {
+                trf("{} of {}", &[&fsx::human(p.done_bytes), &fsx::human(p.total_bytes)])
+            } else {
+                trf("{} of {}", &[&fsx::human_count(p.done_files), &fsx::human_count(p.total_files)])
+            };
+            let mut right = Vec::new();
+            if j.cancel.load(Ordering::SeqCst) {
+                right.push(tr("Canceling…").to_owned());
+            } else {
+                if st.by_bytes {
+                    right.push(speed(st.now));
+                }
+                if let Some(e) = st.eta {
+                    right.push(duration(e));
+                }
+            }
+            (done, right.join(" · "))
+        } else {
+            (chip_of(&p).0.to_owned(), format!("{}%", xferchart::pct_text(st.pct, false)))
+        }
+    } else {
+        let at = p.finished.map(|f| clock_in(-(f.elapsed().as_secs_f64() * 1000.0)));
+        let ended = [at.unwrap_or_default(), duration(p.active_ms())].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        let why = match &p.status {
+            Status::Failed(e) => e.clone(),
+            Status::Cancelled => tr("Cancelled").into(),
+            _ if !p.errors.is_empty() => trf("{} errors", &[&p.errors.len()]),
+            _ => String::new(),
+        };
+        (ended, why)
+    };
     let id = ui.scope_id().with(("jcard", j.id));
     let hovered = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let out = egui::Frame::NONE
@@ -458,7 +650,7 @@ fn job_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, j: &Job) -> bool {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width() - 80.0);
                     ui.add(egui::Label::new(RichText::new(&j.title).font(widgets::bold(13.3)).color(pal.text)).truncate());
-                    ui.add(egui::Label::new(RichText::new(status_text(&p)).size(12.0).color(pal.subtle)).truncate());
+                    ui.add(egui::Label::new(RichText::new(route(j)).size(12.0).color(pal.subtle)).truncate());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     widgets::chip(ui, pal, t, tone);
@@ -466,15 +658,13 @@ fn job_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, j: &Job) -> bool {
             });
             ui.add_space(8.0);
             let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
-            widgets::pbar(ui, pal, bar, if p.status == Status::Done { 1.0 } else { p.fraction() }, bar_state(&p));
+            widgets::pbar(ui, pal, bar, st.pct as f32, bar_state(&p));
             ui.add_space(5.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(trf("{} of {}", &[&fsx::human(p.done_bytes), &fsx::human(p.total_bytes)])).size(11.5).color(pal.muted));
-                if !p.status.finished() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(speed(p.speed())).size(11.5).color(pal.muted));
-                    });
-                }
+                ui.label(RichText::new(meta_l).size(11.5).color(pal.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(meta_r).size(11.5).color(pal.muted)).truncate());
+                });
             });
         });
     let r = ui.interact(out.response.rect, id.with("click"), Sense::click());
@@ -496,52 +686,335 @@ fn ring(painter: &egui::Painter, c: Pos2, r: f32, frac: f32, color: Color32) {
     painter.add(Shape::line(pts, Stroke::new(2.4, color)));
 }
 
-/// The speed over time, a point per real sample, skipped stretches dashed.
-fn chart(ui: &mut egui::Ui, p: &Progress, pal: &crate::theme::Palette) {
-    // `.xf-chart`: 104 px on the page's background, a border, 8 px corners
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 104.0), Sense::hover());
+/// The window's head (`.xf-head`): the operation's tile, the title cut short with "…" and its
+/// state chip beside it, the route under them, the close button on the right in a place of
+/// its own. True when the close button was clicked.
+fn head(ui: &mut egui::Ui, pal: &crate::theme::Palette, job: &Job, p: &Progress) -> bool {
+    let w = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::hover());
+    let tile = Rect::from_center_size(Pos2::new(row.left() + 14.0, row.center().y), Vec2::splat(28.0));
+    let close_r = Rect::from_center_size(Pos2::new(row.right() - 14.0, row.center().y), Vec2::splat(28.0));
+    ui.put(tile, |ui: &mut egui::Ui| {
+        widgets::icon_tile(ui, pal, op_glyph(&job.spec.op), widgets::Tone::Accent, 28.0);
+        ui.response()
+    });
+    let close = ui.put(close_r, |ui: &mut egui::Ui| widgets::icon_btn_sized(ui, pal, crate::ui::G_CLOSE, tr("Close"), true, false, 28.0)).clicked();
+    // the text between the tile and the close button, 9 px from each
+    let (x0, x1) = (tile.right() + 9.0, close_r.left() - 9.0);
+    let (text, tone) = chip_of(p);
+    let chip = widgets::caps(ui, text, 10.5, 0.04, chip_colors(pal, tone).1, true);
+    let chip_w = chip.size().x + 14.0;
+    let truncated = |s: &str, font: FontId, color: Color32, max: f32| {
+        let mut lj = egui::text::LayoutJob::single_section(s.to_owned(), egui::TextFormat { font_id: font, color, ..Default::default() });
+        lj.wrap = egui::text::TextWrapping::truncate_at_width(max.max(10.0));
+        ui.painter().layout_job(lj)
+    };
+    let title = truncated(&job.title, widgets::bold(14.0), pal.text, x1 - x0 - chip_w - 8.0);
+    let route = truncated(&route(job), FontId::monospace(11.5), pal.muted, x1 - x0);
+    let top = row.center().y - (title.size().y + 1.0 + route.size().y) / 2.0;
+    let painter = ui.painter();
+    let ty = top + title.size().y / 2.0;
+    let tw = title.size().x;
+    painter.galley(Pos2::new(x0, top), title, pal.text);
+    let cr = Rect::from_min_size(Pos2::new(x0 + tw + 8.0, ty - 8.5), Vec2::new(chip_w, 17.0));
+    painter.rect_filled(cr, CornerRadius::same(9), chip_colors(pal, tone).0);
+    painter.galley(cr.center() - chip.size() / 2.0, chip, chip_colors(pal, tone).1);
+    painter.galley(Pos2::new(x0, ty + 8.0), route, pal.muted);
+    close
+}
+
+/// A chip's background and text colours.
+fn chip_colors(pal: &crate::theme::Palette, tone: widgets::ChipTone) -> (Color32, Color32) {
+    use widgets::ChipTone::*;
+    match tone {
+        Accent => (pal.accent_soft(), pal.accent),
+        Warn => (pal.warn_soft(), pal.warn),
+        Ok => (pal.ok_soft(), pal.ok),
+        Crit => (pal.crit_soft(), pal.crit),
+    }
+}
+
+/// `color` at opacity `a`.
+fn alpha(c: Color32, a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// The speed chart (`.xf-chart`, rynas's `draw`): throughput against progress (or time), with
+/// the average. True when the axis toggle was clicked.
+#[allow(clippy::too_many_arguments)]
+fn chart(ui: &mut egui::Ui, view: &mut JobView, p: &Progress, st: &Stats, active: bool, pal: &crate::theme::Palette, axis_time: bool) -> bool {
+    // 104 px on the page's background, a border, 8 px corners
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 104.0), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect(rect, CornerRadius::same(8), pal.bg, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-    if p.samples.len() < 2 {
-        return;
+    let faint = pal.subtle;
+    let wall = ui.input(|i| i.time) * 1000.0;
+    let toggled = legend(ui, &painter, rect, pal, axis_time);
+
+    let work = xferchart::work_of(st.by_bytes);
+    let s = &p.samples;
+    let (pl, pr, pt, pb) = (8.0f32, 64.0f32, 22.0f32, 10.0f32);
+    let (wpx, hh) = (rect.width() - pl - pr, rect.height() - pt - pb);
+    let progress_axis = !axis_time;
+    let t_end = s.last().map(|x| x[0]).unwrap_or(0) as f64;
+
+    // the speed at each sample: the work done over the ~2 s before it, from the cumulative
+    // counters, so bursts average out instead of drawing spikes
+    let span = if progress_axis { t_end.max(1.0) } else { 30000f64.max(st.elapsed).max(t_end) };
+    let win = xferchart::window(span, wpx as f64);
+    // read once per sample, not once per frame
+    let key = (s.len(), t_end as u64, win.to_bits(), st.by_bytes);
+    if view.curve_key != key {
+        view.curve_key = key;
+        view.curve = xferchart::speed_curve(s, work, win, xferchart::done_of(st.by_bytes), xferchart::free_of(st.by_bytes));
     }
-    let tmax = p.samples.last().map(|s| s.t).unwrap_or(1.0).max(1.0);
-    let vmax = p.samples.iter().map(|s| s.speed).fold(1.0, f64::max) * 1.15;
-    let inner = rect.shrink2(Vec2::new(6.0, 8.0));
-    let pt = |t: f32, v: f64| Pos2::new(inner.left() + inner.width() * (t / tmax), inner.bottom() - inner.height() * (v / vmax) as f32);
-    // fill under the line
-    let mut poly = vec![Pos2::new(inner.left(), inner.bottom())];
-    for s in &p.samples {
-        poly.push(pt(s.t, s.speed));
+    let pts = std::mem::take(&mut view.curve);
+    let period = xferchart::sample_period(s);
+    let head_t = if pts.is_empty() { 0.0 } else { view.head_time(active, &pts, period, wall) };
+    let xmax = if progress_axis {
+        st.total_work.max(1.0)
+    } else if active {
+        30000f64.max(head_t)
+    } else {
+        span
+    };
+    let x_of = |t: f64, w: f64| rect.left() + pl + ((if progress_axis { w.min(xmax) } else { t }) / xmax) as f32 * wpx;
+    // one point per ~2 px on the progress axis (a slow stretch packs many points together)
+    struct P {
+        x: f32,
+        v: f64,
+        verifying: bool,
+        free: bool,
+        n: u32,
     }
-    poly.push(Pos2::new(pt(tmax, 0.0).x, inner.bottom()));
-    let fill = pal.accent.gamma_multiply(0.18);
-    for w in 1..poly.len() - 1 {
-        let a = poly[w];
-        let b = poly[w + 1];
-        if b.x <= a.x {
+    let mut plot: Vec<P> = Vec::new();
+    for q in &pts {
+        let x = x_of(q.t, q.w);
+        match plot.last_mut() {
+            Some(last) if progress_axis && x - last.x < 2.0 => {
+                last.n += 1;
+                last.v += (q.v - last.v) / last.n as f64;
+                last.verifying |= q.verifying;
+                last.free |= q.free;
+            }
+            _ => plot.push(P { x, v: q.v, verifying: q.verifying, free: q.free, n: 1 }),
+        }
+    }
+    // a job that starts by skipping: the line starts where the data starts to move
+    let mut lead = 0;
+    while lead + 2 < plot.len() && plot[lead + 1].free {
+        lead += 1;
+    }
+    plot.drain(..lead);
+
+    // the scale: a round top over the smoothed peak and the average, with hysteresis (it
+    // grows at once, shrinks only once everything fits in half of it)
+    let peak_v = plot.iter().fold(0.0f64, |a, q| a.max(q.v));
+    let want = (peak_v * 1.1).max(st.avg * 1.3).max(1.0);
+    let renew = match view.y_top {
+        None => true,
+        Some(((top, _), ax, bytes)) => want > top || want < top * 0.5 || ax != axis_time || bytes != st.by_bytes,
+    };
+    if renew {
+        view.y_top = Some((xferchart::round_top(want, st.by_bytes), axis_time, st.by_bytes));
+    }
+    let (top, tick) = view.y_top.map(|t| t.0).unwrap_or((1.0, 1.0));
+    let ymax = view.shown_top(top, wall);
+    let base = rect.top() + pt + hh;
+    let y_of = |v: f64| base - ((v.clamp(0.0, ymax) / ymax) as f32) * hh;
+
+    if plot.len() < 2 {
+        let text = if active { tr("waiting for the first data…") } else { tr("no data") };
+        painter.text(rect.center() + Vec2::new(0.0, 6.0), Align2::CENTER_CENTER, text, FontId::proportional(12.0), faint);
+        view.curve = pts;
+        return toggled;
+    }
+    // grid and round tick labels
+    let grid = if pal.dark { Color32::from_rgba_unmultiplied(228, 231, 236, 20) } else { Color32::from_rgba_unmultiplied(52, 59, 88, 31) };
+    let mut k = 0;
+    while k as f64 * tick <= ymax * (1.0 + 1e-9) {
+        let y = y_of(k as f64 * tick).round() + 0.5;
+        let (a, b) = (Pos2::new(rect.left() + pl, y), Pos2::new(rect.left() + pl + wpx, y));
+        if k == 0 {
+            painter.line_segment([a, b], Stroke::new(1.0, pal.border));
+        } else {
+            painter.add(Shape::dashed_line(&[a, b], Stroke::new(1.0, grid), 2.0, 4.0));
+            let label = if st.by_bytes { xferchart::tick_speed(k as f64 * tick) } else { xferchart::tick_count(k as f64 * tick) };
+            painter.text(Pos2::new(b.x + 6.0, y_of(k as f64 * tick)), Align2::LEFT_CENTER, label, FontId::proportional(10.5), faint);
+        }
+        k += 1;
+        if k > 50 {
+            break;
+        }
+    }
+    // where the line has got to, between the two points around that moment
+    let mut hi = pts.len() - 1;
+    while hi > 1 && pts[hi - 1].t > head_t {
+        hi -= 1;
+    }
+    let (pa, pb) = (pts[hi - 1], pts[hi]);
+    let f = if pb.t > pa.t { ((head_t - pa.t) / (pb.t - pa.t)).clamp(0.0, 1.0) } else { 1.0 };
+    let head_x = x_of(pa.t + (pb.t - pa.t) * f, pa.w + (pb.w - pa.w) * f);
+    let inner_top = rect.top() + pt;
+    if progress_axis {
+        // the progress so far, faintly
+        let right = if active { head_x } else { rect.left() + pl + (st.done_work / xmax) as f32 * wpx };
+        let r = Rect::from_min_max(Pos2::new(rect.left() + pl, inner_top), Pos2::new(right.max(rect.left() + pl), base));
+        painter.rect_filled(r, CornerRadius::ZERO, alpha(pal.accent, 0.16 * 0.45));
+    } else {
+        painter.text(Pos2::new(rect.left() + pl, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, xferchart::fmt_time(0.0), FontId::proportional(10.5), faint);
+        painter.text(Pos2::new(rect.left() + pl + wpx, rect.bottom() - 2.0), Align2::RIGHT_BOTTOM, xferchart::fmt_time(xmax), FontId::proportional(10.5), faint);
+        // pauses (holes in the samples), shaded
+        for (a, b) in xferchart::pauses(s) {
+            if a < head_t {
+                let (xa, xb) = (x_of(a, 0.0), x_of(b.min(head_t), 0.0));
+                painter.rect_filled(Rect::from_min_max(Pos2::new(xa, inner_top), Pos2::new(xa + (xb - xa).max(1.0), base)), CornerRadius::ZERO, alpha(faint, 0.12));
+            }
+        }
+    }
+    // the curve: monotone cubic through the points, so it never dips below 0 nor overshoots
+    // a peak; filled down to the baseline
+    let xy: Vec<(f32, f32)> = plot.iter().map(|q| (q.x, y_of(q.v))).collect();
+    let m = xferchart::monotone_tangents(&xy);
+    // the points of piece k every ~1.5 px (x is linear along it), its start left out
+    let piece = |k: usize, out: &mut Vec<Pos2>| {
+        let ((x0, y0), (x1, y1)) = (xy[k], xy[k + 1]);
+        let dx = x1 - x0;
+        let n = ((dx / 1.5).ceil() as usize).clamp(1, 400);
+        for i in 1..=n {
+            let u = i as f32 / n as f32;
+            out.push(Pos2::new(x0 + dx * u, xferchart::piece_y(y0, y1, m[k], m[k + 1], dx, u)));
+        }
+    };
+    // the height of the curve at `px`: the same cubic the pieces draw
+    let curve_y = |px: f32| {
+        let mut k = xy.len() - 2;
+        while k > 0 && xy[k].0 > px {
+            k -= 1;
+        }
+        let ((x0, y0), (x1, y1)) = (xy[k], xy[k + 1]);
+        let d = x1 - x0;
+        if d <= 0.0 {
+            return y1;
+        }
+        xferchart::piece_y(y0, y1, m[k], m[k + 1], d, ((px - x0) / d).clamp(0.0, 1.0))
+    };
+    let accent = pal.accent;
+    // what is past the head is drawn already, and shows as the head gets there
+    let clipped = painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(head_x + 1.0, rect.bottom())).intersect(rect));
+    // filled under the stretches where data moved (a vertical gradient of the accent, 0.38
+    // at the top to 0.03 at the baseline); a stretch done without moving data is a dashed
+    // line with nothing under it
+    let shade = |y: f32| alpha(accent, 0.38 + (0.03 - 0.38) * ((y - inner_top) / hh).clamp(0.0, 1.0));
+    let n = xy.len();
+    let mut a = 0;
+    while a < n - 1 {
+        if plot[a + 1].free {
+            a += 1;
             continue;
         }
-        let quad = vec![a, b, Pos2::new(b.x, inner.bottom()), Pos2::new(a.x, inner.bottom())];
-        painter.add(Shape::convex_polygon(quad, fill, Stroke::NONE));
-    }
-    for w in p.samples.windows(2) {
-        let (a, b) = (pt(w[0].t, w[0].speed), pt(w[1].t, w[1].speed));
-        if w[1].free {
-            painter.add(Shape::dashed_line(&[a, b], Stroke::new(1.5, pal.subtle), 4.0, 3.0));
-        } else {
-            painter.line_segment([a, b], Stroke::new(1.8, pal.accent));
+        let mut b = a;
+        while b < n - 1 && !plot[b + 1].free {
+            b += 1;
         }
+        let mut line = vec![Pos2::new(xy[a].0, xy[a].1)];
+        for k in a..b {
+            piece(k, &mut line);
+        }
+        let mut mesh = egui::Mesh::default();
+        for (i, q) in line.iter().enumerate() {
+            mesh.colored_vertex(*q, shade(q.y));
+            mesh.colored_vertex(Pos2::new(q.x, base), shade(base));
+            if i > 0 {
+                let j = (i as u32) * 2;
+                mesh.add_triangle(j - 2, j - 1, j);
+                mesh.add_triangle(j - 1, j + 1, j);
+            }
+        }
+        clipped.add(Shape::mesh(mesh));
+        a = b;
     }
-    painter.text(rect.right_top() + Vec2::new(-8.0, 6.0), Align2::RIGHT_TOP, speed(vmax / 1.15), FontId::proportional(11.0), pal.subtle);
-    let avg = p.average();
-    if avg > 0.0 {
-        let y = pt(0.0, avg).y;
-        painter.add(Shape::dashed_line(
-            &[Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)],
-            Stroke::new(1.0, pal.t_green.gamma_multiply(0.6)),
-            6.0,
-            4.0,
-        ));
+    // the line, green where the data is being verified (one path per run of one colour)
+    let mut a = 0;
+    while a < n - 1 {
+        let (ver, free) = (plot[a + 1].verifying, plot[a + 1].free);
+        let mut b = a;
+        while b < n - 1 && plot[b + 1].verifying == ver && plot[b + 1].free == free {
+            b += 1;
+        }
+        let color = if ver { pal.ok } else { accent };
+        if free {
+            let line: Vec<Pos2> = (a..=b).map(|k| Pos2::new(xy[k].0, xy[k].1)).collect();
+            clipped.add(Shape::dashed_line(&line, Stroke::new(2.0, color), 4.0, 4.0));
+        } else {
+            let mut line = vec![Pos2::new(xy[a].0, xy[a].1)];
+            for k in a..b {
+                piece(k, &mut line);
+            }
+            clipped.add(Shape::line(line, Stroke::new(2.0, color)));
+        }
+        a = b;
     }
+    // the head of the line, on the curve: the dot and its halo
+    let gliding = view.head.is_some_and(|h| head_t < h.target);
+    if active || gliding {
+        let x = head_x.min(xy[n - 1].0);
+        let c = Pos2::new(x, curve_y(x));
+        painter.circle_filled(c, 6.5, alpha(accent, 0.35));
+        painter.circle_filled(c, 3.5, accent);
+    }
+    // the average
+    if st.avg > 0.0 {
+        let y = y_of(st.avg).round() + 0.5;
+        painter.add(Shape::dashed_line(&[Pos2::new(rect.left() + pl, y), Pos2::new(rect.left() + pl + wpx, y)], Stroke::new(1.0, pal.muted), 5.0, 4.0));
+    }
+    // hover: the moment under the pointer, its speed and how far along it was
+    if let Some(hp) = resp.hover_pos() {
+        let mut best = pts[0];
+        for q in &pts {
+            if q.t <= head_t && (x_of(q.t, q.w) - hp.x).abs() < (x_of(best.t, best.w) - hp.x).abs() {
+                best = *q;
+            }
+        }
+        let x = x_of(best.t, best.w);
+        painter.line_segment([Pos2::new(x, inner_top), Pos2::new(x, base)], Stroke::new(1.0, pal.border_strong));
+        painter.circle_filled(Pos2::new(x, y_of(best.v)), 3.0, pal.text);
+        let pct = if st.total_work > 0.0 { (best.w / st.total_work * 100.0).round() } else { 0.0 };
+        let v = if st.by_bytes { speed(best.v) } else { trf("{}/s", &[&xferchart::per_second(best.v)]) };
+        let text = format!("{} · {} · {}%", xferchart::fmt_time(best.t), v, pct);
+        let g = painter.layout_no_wrap(text, FontId::proportional(11.5), pal.text);
+        let tw = g.size().x + 16.0;
+        let left = (x - tw / 2.0).clamp(rect.left() + 4.0, rect.right() - tw - 4.0);
+        let tip = Rect::from_min_size(Pos2::new(left, rect.top() + 4.0), Vec2::new(tw, g.size().y + 8.0));
+        painter.rect(tip, CornerRadius::same(6), pal.surface3, Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+        painter.galley(tip.min + Vec2::new(8.0, 4.0), g, pal.text);
+    }
+    // the head walking to the newest sample, the scale gliding: drawn again at the next frame
+    if gliding || view.y_moving {
+        ui.ctx().request_repaint();
+    }
+    view.curve = pts;
+    toggled
+}
+
+/// The chart's legend (`.legend`, top left): the speed and the average, and the axis toggle
+/// (dotted underline). True when the toggle was clicked.
+fn legend(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, pal: &crate::theme::Palette, axis_time: bool) -> bool {
+    let font = FontId::proportional(10.0);
+    let mut x = rect.left() + 8.0;
+    let y = rect.top() + 3.0 + 6.5;
+    for (color, text) in [(pal.accent, tr("speed")), (pal.muted, tr("average"))] {
+        painter.rect_filled(Rect::from_min_size(Pos2::new(x, y - 1.5), Vec2::new(10.0, 3.0)), CornerRadius::same(2), color);
+        x += 15.0;
+        let r = painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, text, font.clone(), pal.subtle);
+        x = r.right() + 10.0;
+    }
+    let label = if axis_time { tr("axis: time") } else { tr("axis: progress") };
+    let g = painter.layout_no_wrap(label.to_owned(), font, pal.subtle);
+    let r = Rect::from_min_size(Pos2::new(x, y - g.size().y / 2.0), g.size());
+    let resp = ui.interact(r.expand(2.0), ui.scope_id().with("axis-toggle"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let color = if resp.hovered() { pal.muted } else { pal.subtle };
+    painter.galley(r.min, g, color);
+    painter.add(Shape::dashed_line(&[Pos2::new(r.left(), r.bottom()), Pos2::new(r.right(), r.bottom())], Stroke::new(1.0, color), 1.0, 1.5));
+    resp.clicked()
 }

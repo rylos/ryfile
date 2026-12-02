@@ -98,6 +98,8 @@ pub struct App {
     pub about_open: bool,
     pub drawer_open: bool,
     pub job_window: Option<u64>,
+    /// the transfer window's chart state and texts between frames
+    pub job_view: crate::transfers::JobView,
     pub limit: u64,
     pub info: crate::info::InfoState,
     pub devices: Vec<crate::devices::Device>,
@@ -186,6 +188,7 @@ impl App {
             about_open: false,
             drawer_open: false,
             job_window: None,
+            job_view: Default::default(),
             limit: 0,
             info: Default::default(),
             devices: Vec::new(),

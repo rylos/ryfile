@@ -138,6 +138,8 @@ pub struct Config {
     pub stay_in_memory: bool,
     pub favorites: Vec<PathBuf>,
     pub notify: bool,
+    /// the transfer chart against time instead of progress
+    pub xfer_axis_time: bool,
     /// opens the transfer window for a copy that is still running after a second
     pub open_transfer_window: bool,
     /// bytes per second for new transfers, 0 = no limit
@@ -200,6 +202,7 @@ impl Default for Config {
             stay_in_memory: true,
             favorites: Vec::new(),
             notify: true,
+            xfer_axis_time: false,
             open_transfer_window: true,
             speed_limit: 0,
             session: Vec::new(),
