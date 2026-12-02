@@ -214,7 +214,10 @@ impl App {
                     app.tab_mut().pane_mut().select_after = Some(vec![s]);
                 }
             }
-        } else if app.cfg.restore_session && !app.cfg.session.is_empty() {
+        } else if app.cfg.start_in == crate::config::StartIn::Folder {
+            let dir = app.cfg.chosen_folder();
+            app.add_tab(Loc::Dir(dir), None);
+        } else if app.cfg.start_in == crate::config::StartIn::Last && !app.cfg.session.is_empty() {
             let session = app.cfg.session.clone();
             for t in session {
                 let left = if t.left.is_dir() { t.left } else { fsx::home() };
@@ -275,7 +278,11 @@ impl App {
     }
 
     pub fn new_tab_here(&mut self) {
-        let loc = self.pane().loc.clone();
+        let loc = match self.cfg.new_tab_in {
+            crate::config::NewTabIn::Current => self.pane().loc.clone(),
+            crate::config::NewTabIn::Home => Loc::Dir(fsx::home()),
+            crate::config::NewTabIn::Folder => Loc::Dir(self.cfg.chosen_folder()),
+        };
         self.add_tab(loc, None);
     }
 
@@ -649,6 +656,7 @@ impl App {
         };
         match result {
             Ok(()) => {
+                self.pane_mut().renamed(&edit.path, &to);
                 self.undo.push(Undo::Renamed(vec![(edit.path.clone(), to.clone())]));
                 self.thumbs.forget(&edit.path);
                 self.pane_mut().select_after = Some(vec![to]);
@@ -1202,7 +1210,7 @@ impl App {
             }
             return;
         }
-        // type to filter
+        // letters jump to a name, "/" opens the filter, the vim keys (views.rs)
         let text: String = ctx.input(|i| {
             i.events
                 .iter()
@@ -1212,16 +1220,9 @@ impl App {
                 })
                 .collect()
         });
-        let text: String = text.chars().filter(|c| !c.is_control() && *c != ' ' && *c != '+' && *c != '-' && *c != '?').collect();
+        let text: String = text.chars().filter(|c| !c.is_control() && *c != ' ').collect();
         if !text.is_empty() && !ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
-            let cfg = self.cfg.clone();
-            let p = self.pane_mut();
-            p.filter_open = true;
-            p.filter_focus = true;
-            p.filter.push_str(&text);
-            p.refresh(&cfg);
-            p.cursor = 0;
-            return;
+            self.typed(&text, ctx);
         }
         match clip_act {
             Some(ClipAct::Copy) => self.set_clip(false),
@@ -1271,11 +1272,12 @@ impl App {
         if k(ctrl, Key::E) {
             self.compress_selection();
         }
-        if k(ctrl, Key::Num1) {
-            self.pane_mut().view = ViewMode::List;
-        }
-        if k(ctrl, Key::Num2) {
-            self.pane_mut().view = ViewMode::Grid;
+        for (key, view) in [(Key::Num1, ViewMode::List), (Key::Num2, ViewMode::Grid), (Key::Num3, ViewMode::Columns)] {
+            if k(ctrl, key) {
+                let cfg = self.cfg.clone();
+                let c = ctx.clone();
+                self.pane_mut().set_view(view, &cfg, &c);
+            }
         }
         if k(shift, Key::F5) {
             self.send_to_other_pane(Op::Copy, true);
@@ -1374,22 +1376,25 @@ impl App {
             }
             self.cut_set.clear();
         }
-        let ev_plus = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "+")));
-        let ev_minus = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "-")));
+        // + and -: not in the middle of a name being typed (letters jump to a name)
+        let naming = self.pane().typing_name();
+        let ev_plus = !naming && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "+")));
+        let ev_minus = !naming && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "-")));
         if ev_plus {
             self.dialog = Dialog::SelectPattern { add: true, pattern: "*".into(), fresh: true };
         }
         if ev_minus {
             self.dialog = Dialog::SelectPattern { add: false, pattern: "*".into(), fresh: true };
         }
-        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"))) {
+        if !naming && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"))) {
             self.keys_open = true;
         }
         // cursor movement
         let grid_cols =
             if self.pane().view == ViewMode::Grid { ctx.memory(|m| m.data.get_temp::<usize>(egui::Id::unique("grid-cols"))).unwrap_or(1) as isize } else { 1 };
-        let row_h = if self.pane().view == ViewMode::Grid { self.cfg.grid_size + 52.0 } else { crate::pane::ROW_H };
+        let row_h = if self.pane().view == ViewMode::Grid { self.cfg.grid_size + 52.0 } else { crate::pane::row_h(&self.cfg) };
         let page = ((ctx.content_rect().height() - 120.0) / row_h).max(1.0) as isize * grid_cols.max(1);
+        let cfg = self.cfg.clone();
         let p = self.pane_mut();
         let c = p.cursor as isize;
         let n = p.visible.len() as isize;
@@ -1414,6 +1419,14 @@ impl App {
             }
             if k(shift, Key::ArrowLeft) {
                 p.move_cursor(c - 1, true);
+            }
+        } else if p.tree_on(&cfg) {
+            // list view: right opens the folder in place, left closes it (or goes up)
+            if k(none, Key::ArrowRight) {
+                p.tree_key(true, &cfg, ctx);
+            }
+            if k(none, Key::ArrowLeft) && !p.tree_key(false, &cfg, ctx) {
+                p.go_up(ctx);
             }
         } else {
             if k(none, Key::ArrowRight)
@@ -1574,6 +1587,7 @@ impl eframe::App for App {
         if ctx.cumulative_frame_nr() < 3 {
             crate::trace(&format!("frame {}", ctx.cumulative_frame_nr()));
         }
+        self.remember_views();
         self.info.poll();
         self.check_jobs();
         self.side_refresh(&ctx);
@@ -1688,7 +1702,6 @@ impl eframe::App for App {
         self.draw_space(&ctx);
         self.draw_transfers(&ctx);
         self.draw_settings(&ctx);
-        self.draw_keys(&ctx);
         self.draw_toasts(&ctx);
         // a rename box left in another pane is confirmed too
         for t in 0..self.tabs.len() {

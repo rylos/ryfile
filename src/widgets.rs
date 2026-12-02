@@ -22,28 +22,41 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool, pal: &Palette) -> egui::Response
     r
 }
 
-/// One settings row: the label and its hint on the left, `control` on the right, a thin
-/// line under it (unless `last`).
+/// One settings row: the label and its hint on the left (wrapped to the room the control
+/// leaves), `control` on the right and centred on the row's height, a thin line under it
+/// (unless `last`).
 pub fn row(ui: &mut egui::Ui, pal: &Palette, label: &str, hint: &str, last: bool, control: impl FnOnce(&mut egui::Ui)) {
+    const PAD: f32 = 10.0;
+    let id = ui.scope_id().with(("set-row", label));
+    let w = ui.available_width();
+    let left = ui.cursor().left();
     let top = ui.cursor().top();
-    ui.add_space(9.0);
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(label).color(pal.text).size(14.0));
-            if !hint.is_empty() {
-                ui.label(RichText::new(hint).color(pal.subtle).size(12.0));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
-    });
-    ui.add_space(9.0);
-    if !last {
-        let y = ui.cursor().top();
-        let r = ui.max_rect();
-        ui.painter().hline(r.left()..=r.right(), y, Stroke::new(1.0, pal.border));
+    // the height the row had: the control is centred on it (a frame late when it changes)
+    let prev_h = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(24.0);
+    let ctl_rect = Rect::from_min_max(Pos2::new(left, top + PAD), Pos2::new(left + w, top + PAD + prev_h));
+    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl_rect).id_salt(("set-row-ctl", label)).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    control(&mut cui);
+    let used = cui.min_rect();
+    let text_w = (w - used.width() - 20.0).max(80.0);
+    let lg = ui.painter().layout(label.to_string(), FontId::proportional(14.0), pal.text, text_w);
+    let hg = (!hint.is_empty()).then(|| ui.painter().layout(hint.to_string(), FontId::proportional(12.0), pal.subtle, text_w));
+    let text_h = lg.size().y + hg.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0);
+    let h = text_h.max(used.height()).max(20.0);
+    if (h - prev_h).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(id, h));
+        ui.ctx().request_repaint();
     }
-    let _ = top;
+    let mut y = top + PAD + (h - text_h) / 2.0;
+    let lh = lg.size().y;
+    ui.painter().galley(Pos2::new(left, y), lg, pal.text);
+    if let Some(g) = hg {
+        y += lh + 2.0;
+        ui.painter().galley(Pos2::new(left, y), g, pal.subtle);
+    }
+    ui.allocate_rect(Rect::from_min_size(Pos2::new(left, top), Vec2::new(w, h + 2.0 * PAD)), Sense::hover());
+    if !last {
+        ui.painter().hline(left..=left + w, top + h + 2.0 * PAD, Stroke::new(1.0, pal.border));
+    }
 }
 
 /// A row of buttons of which one is on (rynas's `.seg`).

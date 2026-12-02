@@ -2,7 +2,7 @@
 //! preview, space analysis, settings and the keyboard help.
 
 use crate::app::{App, Dialog, plural};
-use crate::config::{Conflict, ThemeChoice, ViewMode};
+use crate::config::ViewMode;
 use crate::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use crate::fsx;
 use crate::i18n::{tr, trf};
@@ -47,6 +47,7 @@ pub const G_UP: &str = "\u{f005d}";
 pub const G_SEARCH: &str = "\u{f0349}";
 pub const G_LIST: &str = "\u{f0572}";
 pub const G_GRID: &str = "\u{f0570}";
+pub const G_COLUMNS: &str = "\u{f056d}";
 pub const G_FLAT: &str = "\u{f0f59}";
 pub const G_SPLIT: &str = "\u{f0bcc}";
 pub const G_INFO: &str = "\u{f02fd}";
@@ -252,7 +253,7 @@ impl App {
                     events.push(Event::Focus);
                 }
                 ui.add_space(4.0);
-                let right_w = 150.0 + if p.filter_open { 150.0 } else { 0.0 };
+                let right_w = 178.0 + if p.filter_open { 150.0 } else { 0.0 };
                 let crumbs_w = (ui.available_width() - right_w).max(80.0);
                 if let Some(text) = &mut p.path_edit {
                     let id = ui.scope_id().with(("path-edit", tab, side));
@@ -315,11 +316,10 @@ impl App {
                         let f = !p.flat;
                         p.set_flat(f, &ctx);
                     }
-                    if tool_button(ui, G_GRID, tr("Grid (Ctrl+2)"), true, p.view == ViewMode::Grid, &pal).clicked() {
-                        p.view = ViewMode::Grid;
-                    }
-                    if tool_button(ui, G_LIST, tr("List (Ctrl+1)"), true, p.view == ViewMode::List, &pal).clicked() {
-                        p.view = ViewMode::List;
+                    for (view, glyph, tip) in [(ViewMode::Columns, G_COLUMNS, tr("Columns (Ctrl+3)")), (ViewMode::Grid, G_GRID, tr("Grid (Ctrl+2)")), (ViewMode::List, G_LIST, tr("List (Ctrl+1)"))] {
+                        if tool_button(ui, glyph, tip, true, p.view == view, &pal).clicked() {
+                            p.set_view(view, &self.cfg, &ctx);
+                        }
                     }
                     if tool_button(ui, G_SEARCH, tr("Filter (Ctrl+F) · Enter searches the subfolders"), true, p.filter_open, &pal).clicked() {
                         p.filter_open = !p.filter_open;
@@ -485,6 +485,8 @@ impl App {
         let single = entries.len() == 1;
         let any_archive = entries.iter().any(|e| crate::icons::is_archive(&e.name));
         let mut close = false;
+        // the "Sort by" row of the empty space's menu: drawn with its submenu after the menu
+        let mut sort_row = None;
         let area = egui::Area::new(egui::Id::unique("ctx-menu")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
             egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(egui::Stroke::new(1.0, pal.border)).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
                 ui.set_min_width(270.0);
@@ -606,6 +608,10 @@ impl App {
                         if !remote && item(ui, "Analyze space", "") {
                             self.space_of(t.clone());
                         }
+                        if item(ui, "Compute size", "") {
+                            let paths = self.pane().targets();
+                            self.compute_sizes(Some(paths));
+                        }
                         if !remote
                             && item(ui, "Open terminal here", "")
                             && let Err(e) = crate::open::open_terminal(t, &self.cfg.terminal)
@@ -640,8 +646,16 @@ impl App {
                     if item(ui, "Select all", "Ctrl+A") {
                         self.pane_mut().select_all();
                     }
+                    if item(ui, "Invert selection", "Ctrl+Shift+I") {
+                        self.pane_mut().invert_selection();
+                    }
                     if item(ui, "Select by pattern…", "+") {
                         self.dialog = Dialog::SelectPattern { add: true, pattern: "*".into(), fresh: true };
+                    }
+                    ui.separator();
+                    sort_row = Some(ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(270.0, 300.0), 30.0), Sense::hover()).0);
+                    if item(ui, "Compute folder sizes", "") {
+                        self.compute_sizes(None);
                     }
                     ui.separator();
                     if !remote && item(ui, "Open terminal here", "F4") {
@@ -665,11 +679,18 @@ impl App {
                 }
             });
         });
+        if let Some(r) = sort_row
+            && self.sort_row(ctx, r)
+        {
+            close = true;
+        }
         let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
             && opened.elapsed() > Duration::from_millis(150)
-            && !area.response.rect.contains(ctx.input(|i| i.pointer.interact_pos().unwrap_or_default()));
+            && !area.response.rect.contains(ctx.input(|i| i.pointer.interact_pos().unwrap_or_default()))
+            && !self.over_sort_submenu(ctx);
         if close || clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.ctx_menu = None;
+            crate::views::close_sort_submenu(ctx);
         }
     }
 
@@ -836,124 +857,7 @@ impl App {
             });
             self.about_open = open;
         }
-        if !self.settings_open {
-            return;
-        }
-        let mut open = true;
-        let mut restyle = false;
-        let mut resort = false;
-        egui::Window::new(tr("Settings")).id(egui::Id::unique("settings")).open(&mut open).collapsible(false).default_width(420.0).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            let c = &mut self.cfg;
-            egui::Grid::new("settings").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                ui.label(tr("Language"));
-                ui.horizontal(|ui| {
-                    // each language by its own name, never translated
-                    let cur = crate::i18n::Lang::from_code(&c.language);
-                    for l in crate::i18n::LANGS {
-                        if ui.radio(cur == l, l.name()).clicked() && cur != l {
-                            c.language = l.code().into();
-                            restyle = true;
-                        }
-                    }
-                });
-                ui.end_row();
-                ui.label(tr("Theme"));
-                ui.horizontal(|ui| {
-                    restyle |= ui.radio_value(&mut c.theme, ThemeChoice::Dark, tr("Dark")).changed();
-                    restyle |= ui.radio_value(&mut c.theme, ThemeChoice::Light, tr("Light")).changed();
-                });
-                ui.end_row();
-                ui.label(tr("Interface size"));
-                restyle |= ui.add(egui::Slider::new(&mut c.ui_scale, 0.6..=2.0).step_by(0.05)).changed();
-                ui.end_row();
-                ui.label(tr("List"));
-                ui.vertical(|ui| {
-                    resort |= ui.checkbox(&mut c.folders_first, tr("Folders first")).changed();
-                    resort |= ui.checkbox(&mut c.show_hidden, tr("Show hidden files")).changed();
-                    resort |= ui.checkbox(&mut c.hidden_last, tr("Hidden files last")).changed();
-                    ui.checkbox(&mut c.icons, tr("eza icons"));
-                    ui.checkbox(&mut c.colors, tr("eza colours"));
-                    ui.checkbox(&mut c.binary_sizes, tr("Binary sizes (KiB, MiB)"));
-                    ui.checkbox(&mut c.full_dates, tr("Always full dates"));
-                    ui.checkbox(&mut c.single_click, tr("Open folders with a single click"));
-                });
-                ui.end_row();
-                ui.label(tr("Columns"));
-                ui.vertical(|ui| {
-                    ui.checkbox(&mut c.col_perms, tr("Permissions"));
-                    ui.checkbox(&mut c.col_owner, tr("Owner"));
-                    ui.checkbox(&mut c.col_size, tr("Size"));
-                    ui.checkbox(&mut c.col_kind, tr("Kind"));
-                    ui.checkbox(&mut c.col_modified, tr("Modified"));
-                });
-                ui.end_row();
-                ui.label(tr("Grid"));
-                ui.vertical(|ui| {
-                    ui.add(egui::Slider::new(&mut c.grid_size, 48.0..=256.0).text(tr("tile size")));
-                    ui.checkbox(&mut c.thumbnails, tr("Thumbnails (shared freedesktop cache)"));
-                });
-                ui.end_row();
-                ui.label(tr("Transfers"));
-                ui.vertical(|ui| {
-                    egui::ComboBox::from_id_salt("conflict").selected_text(trf("On conflict: {}", &[&c.conflict.label()])).show_ui(ui, |ui| {
-                        for k in [Conflict::Ask, Conflict::Overwrite, Conflict::Skip, Conflict::Rename, Conflict::Newer] {
-                            ui.selectable_value(&mut c.conflict, k, k.label());
-                        }
-                    });
-                    ui.checkbox(&mut c.open_transfer_window, tr("Show the transfer window for long copies"));
-                    ui.checkbox(&mut c.notify, tr("Desktop notification for long transfers"));
-                    ui.checkbox(&mut c.confirm_delete, tr("Ask before deleting permanently"));
-                });
-                ui.end_row();
-                ui.label(tr("Terminal"));
-                ui.add(egui::TextEdit::singleline(&mut c.terminal).hint_text(tr("$TERMINAL or the first one found")));
-                ui.end_row();
-                ui.label(tr("Start"));
-                ui.checkbox(&mut c.restore_session, tr("Reopen the tabs of the last session"));
-                ui.checkbox(&mut c.stay_in_memory, tr("Stay in memory after the window closes (the next window opens at once)"));
-                ui.end_row();
-            });
-        });
-        if restyle {
-            self.apply_style();
-        }
-        if resort {
-            let cfg = self.cfg.clone();
-            for t in &mut self.tabs {
-                for p in &mut t.panes {
-                    p.refresh(&cfg);
-                }
-            }
-        }
-        if !open {
-            self.settings_open = false;
-            self.cfg.save();
-        }
-    }
-
-    pub fn draw_keys(&mut self, ctx: &egui::Context) {
-        if !self.keys_open {
-            return;
-        }
-        let mut open = true;
-        let pal = self.pal;
-        egui::Window::new(tr("Keyboard shortcuts")).id(egui::Id::unique("keyboard-shortcuts")).open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
-                for (group, keys) in KEYS {
-                    ui.label(RichText::new(tr(group)).strong().color(pal.accent));
-                    egui::Grid::new(group).num_columns(2).spacing([20.0, 4.0]).show(ui, |ui| {
-                        for (k, what) in *keys {
-                            ui.label(RichText::new(*k).monospace().color(pal.t_yellow));
-                            ui.label(tr(what));
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(8.0);
-                }
-            });
-        });
-        self.keys_open = open;
+        self.draw_settings_window(ctx);
     }
 }
 
@@ -964,13 +868,15 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Enter", "Open"),
             ("Backspace, Alt+↑, ←", "Parent folder"),
-            ("→", "Enter the folder (list)"),
+            ("→ / ←", "Open / close the folder in place (list); in columns, go in / up"),
             ("Alt+← / Alt+→", "Back / forward"),
             ("Ctrl+L", "Type a path"),
-            ("Type letters", "Filter the folder (fuzzy); Enter searches the subfolders"),
+            ("/, Ctrl+F", "Filter the folder (fuzzy); Enter searches the subfolders"),
+            ("Letters", "Jump to the name starting like this"),
+            ("j k h l, gg, G", "Vim keys (if on)"),
             ("Ctrl+Shift+F", "Flat view: every file of the subfolders"),
             ("Space", "Quick preview"),
-            ("Ctrl+1 / Ctrl+2", "List / grid"),
+            ("Ctrl+1 / 2 / 3", "List / grid / columns"),
         ],
     ),
     (
@@ -989,7 +895,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl+A", "Select all"),
             ("Ctrl+Shift+I", "Invert the selection"),
-            ("Insert, Ctrl+Space", "Toggle and move down"),
+            ("Insert, Ctrl+Space", "Select and move on"),
             ("+ / -", "Select / deselect by pattern (*.mkv; *.srt)"),
             ("Ctrl+Shift+D", "Select the differences between the panes"),
         ],
@@ -997,7 +903,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "Act",
         &[
-            ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste (shared with the other file managers)"),
+            ("Ctrl+C / X / V", "Copy / cut / paste (shared with the other file managers)"),
             ("Ctrl+Shift+V", "Paste with verification"),
             ("F5 / F6", "Copy / move to the other pane"),
             ("Shift+F5 / Shift+F6", "… with verification"),
@@ -1012,7 +918,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Drag", "Move on the same drive, copy to another; Ctrl copies, Shift moves, Alt asks"),
         ],
     ),
-    ("Window", &[("Ctrl+J", "Transfers"), ("Ctrl+, ", "Settings"), ("Ctrl+= / Ctrl+- / Ctrl+0", "Interface size"), ("F1, ?", "This help")]),
+    ("Window", &[("Ctrl+J", "Transfers"), ("Ctrl+, ", "Settings"), ("Ctrl+= / - / 0", "Interface size"), ("F1, ?", "This help")]),
 ];
 
 /// The context menu rows and their icons (the glyphs rynas's menus show). The rows are
@@ -1050,6 +956,10 @@ pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
     ("New folder…", "\u{f0b9d}"),
     ("New file…", "\u{f0eed}"),
     ("Select all", "\u{f0486}"),
+    ("Invert selection", "\u{f0487}"),
+    ("Sort by", "\u{f04ba}"),
+    ("Compute folder sizes", "\u{f02ca}"),
+    ("Compute size", "\u{f02ca}"),
     ("Select by pattern…", "\u{f0233}"),
     ("Show hidden files", "\u{f06d0}"),
     ("Hide hidden files", "\u{f06d1}"),
