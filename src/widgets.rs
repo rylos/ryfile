@@ -249,7 +249,9 @@ pub fn head_x(ui: &mut egui::Ui, pal: &Palette, glyph: &str, title: &str, tone: 
             if close {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     clicked = icon_btn(ui, pal, crate::ui::G_CLOSE, crate::i18n::tr("Close"), true, false).clicked();
-                    ui.add(egui::Label::new(RichText::new(title).font(bold(16.0)).color(pal.text)).truncate());
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(title).font(bold(16.0)).color(pal.text)).truncate());
+                    });
                 });
             } else {
                 ui.add(egui::Label::new(RichText::new(title).font(bold(16.0)).color(pal.text)).truncate());
@@ -691,7 +693,9 @@ pub fn window_head(ui: &mut egui::Ui, pal: &Palette, glyph: &str, title: &str, t
         if close {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 clicked = icon_btn(ui, pal, crate::ui::G_CLOSE, crate::i18n::tr("Close"), true, false).clicked();
-                ui.add(egui::Label::new(RichText::new(title).font(bold(16.0)).color(pal.text)).truncate());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(title).font(bold(16.0)).color(pal.text)).truncate());
+                });
             });
         } else {
             ui.add(egui::Label::new(RichText::new(title).font(bold(16.0)).color(pal.text)).truncate());
