@@ -147,6 +147,7 @@ enum Click {
     RenameFavorite(PathBuf),
     RenameSection(String, String),
     ConnIcon(String, Rect),
+    Describe(PathBuf, String),
     EmptyTrash,
     Drop(PathBuf, Vec<PathBuf>),
     NewConn,
@@ -352,6 +353,18 @@ impl App {
         self.cfg.save();
     }
 
+    /// Sets the description shown under a sidebar item; empty takes it away.
+    pub fn describe(&mut self, key: &Path, text: &str) {
+        let (k, text) = (key.to_string_lossy().into_owned(), text.trim());
+        if text.is_empty() {
+            self.cfg.descriptions.remove(&k);
+        } else {
+            self.cfg.descriptions.insert(k, text.to_string());
+        }
+        set_descriptions(&self.cfg.descriptions);
+        self.cfg.save();
+    }
+
     pub fn rename_favorite(&mut self, p: &Path, label: &str) {
         let label = label.trim();
         if self.cfg.favorites.iter().any(|f| f == p) {
@@ -459,6 +472,7 @@ impl App {
             rows.push(act("@star", tr(if self.is_favorite(p) { "Remove from favorites" } else { "Add to favorites" }), Click::ToggleFavorite(p.to_path_buf())));
         }
         rows.push(act("@palette", tr("Icon…"), Click::Icon(p.to_path_buf(), Rect::NOTHING)));
+        rows.push(act("@rename", tr("Description…"), Click::Describe(p.to_path_buf(), name_of(p))));
         rows.push(act("@link", tr("Copy path"), Click::Copy(crate::vfs::display(p), false)));
         rows.push(act("@info", tr("Properties"), Click::Properties(p.to_path_buf())));
         rows
@@ -576,6 +590,7 @@ impl App {
                                         rows.push(Row::Sep);
                                     }
                                     rows.push(act("@rename", tr("Rename…"), Click::RenameFavorite(p.clone())));
+                                    rows.push(act("@rename", tr("Description…"), Click::Describe(p.clone(), f.label.clone())));
                                     if exists {
                                         rows.push(act("@palette", tr("Icon…"), Click::Icon(p.clone(), Rect::NOTHING)));
                                     }
@@ -731,6 +746,7 @@ impl App {
                                         act("@rename", tr("Rename…"), Click::RenameConn(c.id.clone())),
                                         act("@settings", tr("Edit…"), Click::EditConn(c.id.clone())),
                                         act("@palette", tr("Icon…"), Click::ConnIcon(c.id.clone(), Rect::NOTHING)),
+                                        act("@rename", tr("Description…"), Click::Describe(crate::conns::join(&c.id, &[]), c.name.clone())),
                                     ];
                                     move_rows(&mut rows, Group::Conn, i, count);
                                     rows.push(Row::Sep);
@@ -850,6 +866,10 @@ impl App {
                 Click::EmptyTrash => self.dialog = crate::app::Dialog::ConfirmEmptyTrash,
                 Click::Icon(p, anchor) => self.pick_icon(p, anchor),
                 Click::ConnIcon(id, anchor) => self.pick_conn_icon(&id, anchor),
+                Click::Describe(key, name) => {
+                    let text = self.cfg.descriptions.get(&key.to_string_lossy().into_owned()).cloned().unwrap_or_default();
+                    self.dialog = crate::app::Dialog::Describe { key, name, text, fresh: true };
+                }
                 Click::Drop(target, paths) => {
                     let mods = ctx.input(|i| i.modifiers);
                     if target.as_os_str() == "trash:" {
@@ -1146,7 +1166,17 @@ fn item_lit(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &
 /// 14 px in the text colour and a faint line under it; a tree item (`.tree-item`) is
 /// shorter, at 12.5 px, further in by 12 px for each level. An item of a list reorders by
 /// dragging (after a few pixels, so a click stays a click), a line showing where it lands.
-fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, lit: bool, leaf: bool) -> egui::Response {
+fn item_ex(ui: &mut egui::Ui, mut it: Item, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, lit: bool, leaf: bool) -> egui::Response {
+    // its description under the name, in place of the server's address of a connection
+    let key = match &it.loc {
+        Some(Loc::Dir(p)) => Some(p.as_path()),
+        _ => it.icon_key.as_deref(),
+    };
+    if !it.gone
+        && let Some(d) = key.and_then(description)
+    {
+        it.sub = Some(d);
+    }
     let tree = it.depth > 0;
     let (font, icon, pad_y) = if tree { (12.5, 13.0, 3.0) } else { (14.0, 15.0, 6.0) };
     let line = if tree { 18.0 } else { 20.0 };
@@ -1308,4 +1338,22 @@ fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &m
         return resp.on_hover_text(crate::vfs::display(p));
     }
     resp
+}
+
+fn descriptions() -> &'static std::sync::RwLock<std::collections::BTreeMap<String, String>> {
+    static D: std::sync::OnceLock<std::sync::RwLock<std::collections::BTreeMap<String, String>>> = std::sync::OnceLock::new();
+    D.get_or_init(Default::default)
+}
+
+/// The descriptions of the sidebar's items, as the settings have them.
+pub fn set_descriptions(all: &std::collections::BTreeMap<String, String>) {
+    *descriptions().write().unwrap() = all.clone();
+}
+
+fn description(p: &Path) -> Option<String> {
+    let d = descriptions().read().unwrap();
+    if d.is_empty() {
+        return None;
+    }
+    d.get(p.to_string_lossy().as_ref()).cloned()
 }

@@ -59,6 +59,7 @@ mod tools;
 mod transfers;
 mod trash;
 mod ui;
+mod fm1;
 mod stream;
 mod vfs;
 mod views;
@@ -198,6 +199,14 @@ fn main() -> eframe::Result {
                         std::process::exit(1);
                     }
                 }
+            }
+            // started by D-Bus: org.freedesktop.FileManager1 ("show in folder")
+            "--dbus" => {
+                if let Err(e) = fm1::serve() {
+                    eprintln!("ryfile: org.freedesktop.FileManager1: {e}");
+                    std::process::exit(1);
+                }
+                return Ok(());
             }
             // diagnostics: a remote file served as the player gets it, until Ctrl+C
             "--stream" => {

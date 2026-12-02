@@ -42,6 +42,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 ring = "0.17"
 nusb = { version = "0.2.9", default-features = false }
+zbus = "5"
 
 
 # smb and smb-transport 0.12.1 with the fixes of rynas (see vendor/*/Cargo.toml, "rynas patch")

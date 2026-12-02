@@ -149,6 +149,9 @@ pub struct Config {
     /// the names given to the sections' titles (Rename…), by key; the drive's or the
     /// translated name when none
     pub section_labels: std::collections::BTreeMap<String, String>,
+    /// the descriptions shown under items of the sidebar (rynas's share descriptions), by
+    /// path: a folder's, a drive's mount point, a connection's root (`/:<id>`)
+    pub descriptions: std::collections::BTreeMap<String, String>,
     /// the places hidden and their order: "home", "trash", "root", an XDG folder's path
     pub hidden_places: Vec<String>,
     pub places_order: Vec<String>,
@@ -221,6 +224,7 @@ impl Default for Config {
             sidebar_order: Vec::new(),
             hidden_sections: Vec::new(),
             section_labels: Default::default(),
+            descriptions: Default::default(),
             hidden_places: Vec::new(),
             places_order: Vec::new(),
             notify: true,

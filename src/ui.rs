@@ -73,8 +73,22 @@ impl App {
             if tool_button_at(ui, btn(bar.left() + 6.0), G_SIDEBAR, tr("Sidebar (Ctrl+B)"), self.cfg.sidebar, &pal).clicked() {
                 self.cfg.sidebar = !self.cfg.sidebar;
             }
-            // the right side: the menu, the transfers
-            let menu_r = btn(bar.right() - 8.0 - 30.0);
+            // the right side: the close button where the window has no title bar of its
+            // own (Hyprland, sway, niri…), the menu, the transfers
+            let mut right = bar.right() - 8.0;
+            if bare_window() {
+                let close_r = btn(right - 30.0);
+                right -= 34.0;
+                let r = tool_button_at(ui, close_r, G_CLOSE, tr("Close window"), false, &pal);
+                if r.hovered() {
+                    ui.painter().rect_filled(close_r, CornerRadius::same(7), pal.crit.gamma_multiply(0.85));
+                    crate::widgets::glyph(ui.painter(), close_r.center(), 14.0, G_CLOSE, Color32::WHITE);
+                }
+                if r.clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            let menu_r = btn(right - 30.0);
             let r = tool_button_at(ui, menu_r, G_MENU, tr("Menu"), false, &pal);
             egui::Popup::menu(&r).frame(egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, pal.border_strong)).inner_margin(egui::Margin::same(5))).show(|ui| {
                 use crate::widgets::{menu_row, menu_sep};
@@ -1164,3 +1178,17 @@ fn menu_icon(label: &str) -> &'static str {
 
 /// The payload of a tab dragged along the tab bar: its index.
 struct TabDrag(usize);
+
+/// Whether the window shows without a title bar: a tiling compositor draws none (Hyprland,
+/// sway, niri, river…), so ryfile puts its own close button in the tab bar.
+fn bare_window() -> bool {
+    static BARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BARE.get_or_init(|| {
+        let env = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+        if env("HYPRLAND_INSTANCE_SIGNATURE") || env("SWAYSOCK") || env("NIRI_SOCKET") {
+            return true;
+        }
+        let desk = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+        ["hyprland", "sway", "niri", "river", "qtile", "i3", "dwl", "mango"].iter().any(|d| desk.split(':').any(|x| x == *d))
+    })
+}

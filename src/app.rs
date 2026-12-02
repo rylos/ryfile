@@ -59,6 +59,7 @@ pub enum Dialog {
     /// a favorite's name in the sidebar
     RenameFavorite { path: PathBuf, name: String, fresh: bool },
     RenameSection { key: String, name: String, default: String, fresh: bool },
+    Describe { key: PathBuf, name: String, text: String, fresh: bool },
     RenameConn { id: String, name: String, fresh: bool },
     DeleteConn { id: String, name: String },
     /// the password of an archive, to browse it or take items out (`wrong`: the last one
@@ -286,6 +287,7 @@ impl App {
     pub fn apply_style(&mut self) {
         crate::i18n::set(crate::i18n::Lang::from_code(&self.cfg.language));
         crate::iconpick::set(&self.cfg.folder_icons);
+        crate::sidebar::set_descriptions(&self.cfg.descriptions);
         self.pal = if self.cfg.theme == ThemeChoice::Dark { theme::DARK } else { theme::LIGHT };
         self.ctx.set_visuals(self.pal.visuals());
         self.ctx.set_zoom_factor(self.cfg.ui_scale.clamp(0.6, 2.5));
