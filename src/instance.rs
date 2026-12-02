@@ -16,6 +16,18 @@ use std::time::{Duration, Instant};
 
 use crate::egui;
 
+/// The version and the time the program file was written: a new build (or an update) is
+/// another ryfile even with the same version number.
+fn build_id() -> String {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        use std::os::unix::fs::MetadataExt;
+        let t = std::env::current_exe().and_then(std::fs::metadata).map(|m| m.mtime()).unwrap_or(0);
+        format!("{}+{t}", env!("CARGO_PKG_VERSION"))
+    })
+    .clone()
+}
+
 pub fn socket_path() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute())?;
     Some(dir.join("ryfile.sock"))
@@ -29,7 +41,7 @@ pub struct Request {
 
 fn send(stream: &mut UnixStream, paths: &[PathBuf]) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut msg = format!("version:{}\n", env!("CARGO_PKG_VERSION"));
+    let mut msg = format!("version:{}\n", build_id());
     if let Ok(t) = std::env::var("XDG_ACTIVATION_TOKEN") {
         msg.push_str(&format!("token:{t}\n"));
     }
@@ -136,6 +148,8 @@ pub fn wait() -> Option<Request> {
 
 /// Takes the socket and listens on it: Err when another daemon already has it.
 pub fn listen() -> std::io::Result<()> {
+    // read now: once the program file is replaced, it can no longer be read
+    let _ = build_id();
     let sock = socket_path().ok_or_else(|| std::io::Error::other("no XDG_RUNTIME_DIR"))?;
     if UnixStream::connect(&sock).is_ok() {
         return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "ryfile is already running"));
@@ -166,7 +180,7 @@ fn serve(mut s: UnixStream) -> std::io::Result<()> {
             break;
         }
         if let Some(v) = l.strip_prefix("version:") {
-            if v != env!("CARGO_PKG_VERSION") {
+            if v != build_id() {
                 // the new ryfile starts its own daemon; this one goes when its window closes
                 STALE.store(true, std::sync::atomic::Ordering::SeqCst);
                 remove_socket();
