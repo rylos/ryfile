@@ -3,8 +3,8 @@
 <h3 align="center">A fast file manager for the Linux desktop, in pure Rust.</h3>
 
 <p align="center">
-Tabs, dual pane, eza icons and colours, a transfer window that shows its work.<br>
-One 13 MB binary, about 20 MB of its own memory, zero CPU when idle.
+Tabs, dual pane, eza icons and colours, SMB, SFTP and phones, a transfer window that shows its work.<br>
+A window in a few milliseconds, about 20 MB of its own memory, zero CPU when idle.
 </p>
 
 <p align="center">
@@ -30,9 +30,10 @@ One 13 MB binary, about 20 MB of its own memory, zero CPU when idle.
 
 ryfile is the file manager of [rynas](https://github.com/rylos/rynas), brought from the
 browser to the desktop: the same eza-style list, the same transfer engine with its speed chart,
-pause, limit and conflicts, the same trash, archives and space analysis, drawn natively with
-egui. It works on Hyprland, Sway, niri, KDE Plasma, GNOME and any X11 desktop, and it shares
-the trash, bookmarks, thumbnails and clipboard with the file managers you already have.
+pause, limit and conflicts, the same SMB, SFTP and MTP clients written in Rust, the same trash,
+archives and space analysis, drawn natively with egui. It runs natively on Wayland (Hyprland,
+Sway, niri, KDE Plasma, GNOME) and on any X11 desktop, and it shares the trash, bookmarks,
+thumbnails and clipboard with the file managers you already have. English and Italian.
 
 > [!NOTE]
 > **Beta.** Every feature listed here works and is tested; expect rough edges until 1.0.
@@ -41,14 +42,14 @@ the trash, bookmarks, thumbnails and clipboard with the file managers you alread
 
 | | |
 |---|---|
-| **Window on screen** | **~0.4 s** from launch, GPU context included |
+| **Window on screen** | **~7 ms** with ryfile kept in memory (the default, as Dolphin does); ~0.3 s from cold |
 | **Own memory** | **~20 MB** idle (anonymous memory; ~78 MB resident with the GL driver mapped) |
 | **CPU when idle** | **0**: it draws only when something changes |
 | **Big folders** | **100,000 files** read, stat'ed and sorted in natural order in **~130 ms**; the list draws only the visible rows |
 | **Copies** | a reflink first (instant on btrfs, XFS, bcachefs), then `copy_file_range` in the kernel |
-| **Download** | one **13 MB** binary, linked only to the C library |
+| **Download** | one **22 MB** binary, linked only to the C library: SMB, SFTP, MTP and D-Bus clients built in |
 
-<sub>Measured on ryfile 0.1.0: Ryzen 7 1800X, NVMe with btrfs, Hyprland on an RTX 2060 SUPER.
+<sub>Measured on ryfile 0.8.0: Ryzen 7 1800X, NVMe with btrfs, Hyprland on an RTX 2060 SUPER.
 Own memory is the anonymous memory in `smaps_rollup`, after the window settled; the rest of the
 resident size is program code and the graphics driver mapped from disk.</sub>
 
@@ -66,7 +67,10 @@ resident size is program code and the graphics driver mapped from disk.</sub>
 - **A good neighbour.** The freedesktop trash, the GTK bookmarks, the shared thumbnail cache,
   `mimeapps.list` and the Wayland clipboard: copy in ryfile, paste in Dolphin or Nautilus, and
   the other way round.
-- **Yours.** No account, no telemetry, no daemon. Free software under the AGPL.
+- **Servers built in.** SMB (Windows, Samba, Synology), SFTP with your `~/.ssh/config`, keys
+  and agent, and Android phones over MTP: in pure Rust, no gvfs, no kio, no FUSE. Films and
+  music on a server play at once, without being fetched first.
+- **Yours.** No account, no telemetry. Free software under the AGPL.
 
 ## Features
 
@@ -74,14 +78,16 @@ resident size is program code and the graphics driver mapped from disk.</sub>
 |---|---|
 | **Browse** | tabs, dual pane, a list whose folders open in place, a grid with thumbnails, Miller columns, breadcrumbs or a typed path, history, hidden files, natural sort, view and sort remembered for each folder |
 | **Find** | fuzzy filter as you type, search in the subfolders (substring or glob), flat view of every file below a folder |
+| **Servers** | SMB 2/3 with signing and encryption, SFTP (agent, keys, password, host keys pinned), MTP phones; saved connections sealed with AES-256-GCM; F4 opens ssh in an SFTP folder; files open where they are |
 | **Transfers** | copy and move with reflink and `copy_file_range`, conflicts (ask, overwrite, skip, keep both, newer), pause, speed limit, xxh3 verification, two at a time and a queue |
 | **Trash** | the freedesktop trash on every drive: move, browse, restore, delete, empty |
 | **Rename** | in place, or many at once with a mask (`[N] [E] [C] [D] [T] [P] [N2-5]`), find and replace, case, live preview; swaps and chains work |
-| **Archives** | compress to zip (streaming writer, zip64), extract zip, 7z, rar, tar.\*, iso and more through libarchive, unrar or 7-Zip |
-| **Preview** | Space opens photos (zoom, pan, EXIF orientation), text and code with syntax colours, the facts of anything else |
+| **Archives** | opened like folders, on servers too (zip, 7z, rar, tar.\*, iso, jar, cab), password protected ones included; compress to zip or tar.zst, extract through libarchive, unrar or 7-Zip |
+| **Preview** | Space opens photos (zoom, pan, EXIF orientation, HEIC), text and code with syntax colours and selectable text, the facts of anything else; a built-in editor |
 | **Info** | size (folders on request), dates, permissions, owner, MIME type, EXIF, video and audio codecs, SHA-256 / SHA-1 / MD5 / XXH128 |
 | **Space** | concentric rings of what takes room, hard links counted once, other mounts and read-only snapshots left out |
-| **Desktop** | open with the default or any application, terminal here, mount and eject drives, network mounts, desktop notifications |
+| **Desktop** | open with the default or any application, default applications and file types as in KDE, `org.freedesktop.FileManager1` ("show in folder"), terminal here, mount and eject drives, desktop notifications |
+| **Sidebar** | favorites, places, drives and connections reordered by dragging, renamed, hidden, with icons, colours and descriptions of their own; SMB shares with their comments |
 | **Undo** | renames, new folders, moves, copies (to the trash) and deletions (restored from the trash) |
 
 <table>
@@ -121,10 +127,15 @@ Optional helpers, used when present: `udisks2` (mount and eject), `ffmpegthumbna
 thumbnails), `ffmpeg` (codecs in the info panel), `unrar` and `7zip` (more archives),
 `libnotify` (notifications). `bsdtar` from libarchive extracts everything else.
 
-To make it the default file manager:
+To make it the default file manager, choose it under ☰ → **Default applications and file
+types…** → File manager: ryfile takes `inode/directory` and `org.freedesktop.FileManager1`
+(what browsers call to show a download in its folder). By hand:
 
 ```sh
 xdg-mime default ryfile.desktop inode/directory
+mkdir -p ~/.local/share/dbus-1/services
+printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/ryfile --dbus\n' \
+  > ~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service
 ```
 
 ## Keyboard

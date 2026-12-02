@@ -1040,8 +1040,10 @@ impl App {
                     widgets::para(ui, &pal, tr("A fast file manager for the Linux desktop, in pure Rust."));
                     widgets::para(ui, &pal, tr("The desktop sibling of the rynas file manager."));
                     ui.add_space(4.0);
-                    if widgets::link(ui, &pal, "https://github.com/rylos/ryfile").clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/rylos/ryfile"));
+                    for url in ["https://github.com/rylos/ryfile", "https://github.com/rylos/rynas"] {
+                        if widgets::link(ui, &pal, url).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
                     }
                     ui.add_space(10.0);
                     widgets::hint(ui, &pal, tr("AGPL-3.0-or-later · icons and colours from eza (MIT)"));

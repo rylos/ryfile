@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.8.0 (2026-12-02)
+
+The port of rynas's File is complete: servers, archives, the sidebar, the tools and the look.
+The version jumps to 0.8 to say how close to 1.0 it is.
+
+### Servers
+
+- **SMB 2/3** (signing, encryption; Windows, Samba, Synology), **SFTP** (ssh-agent, the keys and
+  aliases of `~/.ssh/config`, password, a key of its own; host keys pinned on first use) and
+  **MTP** phones and cameras: rynas's clients, in pure Rust, without gvfs, kio or FUSE
+- Browsed, previewed and copied to and from like local folders; connections saved sealed with
+  AES-256-GCM, renamed, edited, reordered, with an icon, a colour and a description of their own
+- A connection opens in place in the sidebar: an SMB server's shares with their comments
+- Files open where they are: sound and video play over a loopback stream with byte ranges (the
+  player seeks, nothing is fetched first), an SMB share mounted on the computer (cifs, gvfs,
+  autofs) opens from its path there
+- F4 on a server, as in Dolphin: ssh into the folder (SFTP), the mounted share (SMB)
+- The info panel reads the EXIF of photos and the tracks of videos and songs on servers too
+- `smb://`, `sftp://` and `\\server\share` addresses on the command line and in the path bar
+
+### Archives
+
+- Opened like folders, as in rynas: zip, 7z, rar, tar.\*, iso, jar, cab, on servers too;
+  read only, with quick preview, open, copy out (F5, Ctrl+C, dragging) as an extraction job
+- Password-protected archives: asked when browsing, opening or extracting (kept in memory only,
+  never on a command line); a wrong one asks again
+- `ryfile file.zip` opens the archive; tar.zst compression
+
+### Desktop
+
+- **One ryfile in memory**, as Dolphin: windows open in ~7 ms instead of ~0.3 s; a new build
+  takes over from the old one by itself
+- **Default file manager**: `org.freedesktop.FileManager1` served by `ryfile --dbus` ("show in
+  folder" of browsers), `file://` URIs from the desktop file
+- **Default applications and file types**, as KDE's two settings pages (mimeapps.list, the
+  terminal, user MIME types)
+- **Interface in English and Italian** (rynas's terms)
+- Native Wayland: Ctrl+C/X/V work whatever the clipboard holds; a close button in the tab bar on
+  compositors that draw no title bar (Hyprland, sway, niri…)
+
+### Sidebar, tabs, menus
+
+- Favorites, places, drives, connections and sections reordered by dragging (with the insertion
+  line), renamed, hidden and shown again; favorites removed; GTK bookmarks kept in step
+- Descriptions under sidebar items, section titles renamed, drives' menus (copy path, unmount,
+  eject)
+- Tabs reordered by dragging; context menus in rynas's and SynoFile's shared order, with icons,
+  and separators only between rows
+
+### Views and tools
+
+- Folders open in place in the list, Miller columns, view and sort remembered per folder
+- Quick look as rynas's, with selectable and copyable text; folder icons chosen by hand; HEIC
+- A built-in editor in micro's manner (context menu Edit) with a toolbar
+- Duplicate finder, synchronization of the two panes, checksum compare, network paths
+- Transfer window with rynas's speed chart and figures
+
+### Look
+
+- rynas's look throughout: dialogs, sidebar, tab bar, toolbars, status bar, settings, toasts,
+  rynas's line icons and fonts (Inter, JetBrains Mono), crisper text
+- SynoFile's credits at the foot of the settings
+
 ## 0.1.1 (2026-12-02)
 
 Fixes from a full code review of 0.1.0.
