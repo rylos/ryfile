@@ -291,9 +291,18 @@ impl App {
                     events.push(Event::Focus);
                 }
                 // the filter box narrows in two panes and on a narrow window; the path keeps the room
+                // narrow (two panes, a small window): as rynas, the filter is its icon until used
+                // and the hidden-files, dual-pane and info buttons leave (their keys and the menu stay)
                 let wide = ui.available_width();
-                let filter_w = if split || wide < 700.0 { 110.0 } else { 190.0 };
-                let right_w = filter_w + 4.0 + 120.0 + 4.0 + 3.0 * 34.0 + 4.0;
+                let side_btns = wide > 620.0;
+                let filter_w = if wide < 820.0 {
+                    if p.filter_open { 150.0 } else { 34.0 }
+                } else if split {
+                    110.0
+                } else {
+                    190.0
+                };
+                let right_w = filter_w + 4.0 + 120.0 + 4.0 + if side_btns { 3.0 * 34.0 } else { 0.0 } + 4.0;
                 let crumbs_w = (ui.available_width() - right_w).max(80.0);
                 if let Some(text) = &mut p.path_edit {
                     let id = ui.scope_id().with(("path-edit", tab, side));
@@ -360,10 +369,12 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    want_info = tool_button(ui, G_INFO, tr("Info panel (Ctrl+I)"), true, info_on, &pal).clicked();
-                    want_split = tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, split, &pal).clicked();
-                    let (g, tip) = if show_hidden { (G_EYE, tr("Hide hidden files (Ctrl+H)")) } else { (G_EYE, tr("Show hidden files (Ctrl+H)")) };
-                    want_hidden = tool_button(ui, g, tip, true, show_hidden, &pal).clicked();
+                    if side_btns {
+                        want_info = tool_button(ui, G_INFO, tr("Info panel (Ctrl+I)"), true, info_on, &pal).clicked();
+                        want_split = tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, split, &pal).clicked();
+                        let tip = if show_hidden { tr("Hide hidden files (Ctrl+H)") } else { tr("Show hidden files (Ctrl+H)") };
+                        want_hidden = tool_button(ui, G_EYE, tip, true, show_hidden, &pal).clicked();
+                    }
                     let p = &mut self.tabs[tab].panes[side];
                     // the views and the flat view, one segmented control (rynas's `.seg.views`)
                     let flat_ok = p.loc != Loc::Trash;

@@ -199,7 +199,7 @@ impl Pane {
         }
         let indent = self.depth_of(vis).min(6) as f32 * 16.0;
         let r = Rect::from_center_size(Pos2::new(row.left() + 10.0 + indent + 7.0, row.center().y), Vec2::splat(16.0));
-        let resp = ui.interact(r, egui::Id::unique(("twisty", &e.path)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(("twisty", &e.path)), Sense::click());
         let state = self.tree.get(&e.path);
         let pal = dc.pal;
         if resp.hovered() {
