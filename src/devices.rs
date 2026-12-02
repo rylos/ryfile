@@ -12,6 +12,9 @@ pub struct Device {
     pub removable: bool,
     pub network: bool,
     pub fstype: String,
+    /// a share of a server saved as a connection (cifs): shown under the connection, not
+    /// among the devices; ryfile still uses the mount (F4, opening files)
+    pub of_connection: bool,
 }
 
 const PSEUDO: &[&str] = &[
@@ -92,7 +95,8 @@ pub fn list() -> Vec<Device> {
         let network = matches!(fstype.as_str(), "cifs" | "smb3" | "nfs" | "nfs4" | "fuse.sshfs" | "fuse.rclone" | "davfs" | "9p") || mount.starts_with(&gvfs);
         let removable = m.starts_with("/run/media") || m.starts_with("/media");
         let label = mount.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| m.to_string());
-        out.push(Device { label, mount: Some(mount), dev: Some(source), removable, network, fstype });
+        let of_connection = matches!(fstype.as_str(), "cifs" | "smb3") && of_connection(&source, fields.get(sep + 3).copied().unwrap_or(""));
+        out.push(Device { label, mount: Some(mount), dev: Some(source), removable, network, fstype, of_connection });
     }
     out.extend(unmounted());
     out.sort_by(|a, b| (a.network, &a.label).cmp(&(b.network, &b.label)));
@@ -114,7 +118,15 @@ fn unmounted() -> Vec<Device> {
         if rm && !mounted && !fstype.is_empty() && fstype != "swap" && fstype != "crypto_LUKS" && (ty == "part" || ty == "disk") {
             let size = n["size"].as_u64().unwrap_or(0);
             let label = n["label"].as_str().map(String::from).unwrap_or_else(|| crate::i18n::trf("{} drive", &[&crate::fsx::human(size)]));
-            out.push(Device { label, mount: None, dev: n["path"].as_str().map(String::from), removable: true, network: false, fstype: fstype.into() });
+            out.push(Device {
+                label,
+                mount: None,
+                dev: n["path"].as_str().map(String::from),
+                removable: true,
+                network: false,
+                fstype: fstype.into(),
+                of_connection: false,
+            });
         }
         if let Some(kids) = n["children"].as_array() {
             for k in kids {
@@ -153,4 +165,16 @@ pub fn unmount(dev: &str, power_off: bool) -> Result<(), String> {
         let _ = std::process::Command::new("udisksctl").args(["power-off", "--no-user-interaction", "-b", dev]).output();
     }
     Ok(())
+}
+
+/// Whether the cifs mount of `source` (//server/share; `opts` its super options, with the
+/// address it used) is of a server saved as an SMB connection, by name or by address.
+fn of_connection(source: &str, opts: &str) -> bool {
+    let server = source.replace('\\', "/").trim_start_matches('/').split('/').next().unwrap_or("").to_lowercase();
+    let addr = opts.split(',').find_map(|o| o.strip_prefix("addr=")).and_then(|a| a.parse::<std::net::IpAddr>().ok());
+    let short = |x: &str| x.split('.').next().unwrap_or("").to_string();
+    crate::vfs::connections().iter().filter(|c| c.kind == crate::conns::Kind::Smb).any(|c| {
+        let h = c.host.trim().to_lowercase();
+        h == server || short(&h) == short(&server) || addr.is_some_and(|a| crate::open::addresses(&h).contains(&a))
+    })
 }

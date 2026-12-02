@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 struct Globs {
     /// extension (lowercase, without dot) → (weight, mime)
@@ -519,11 +519,25 @@ pub fn smb_local(host: &str, share: &str) -> Option<PathBuf> {
 }
 
 /// The addresses of a host (itself when it is one), looked up on a thread for at most a
-/// second.
-fn addresses(host: &str) -> Vec<std::net::IpAddr> {
+/// second and kept for five minutes.
+pub fn addresses(host: &str) -> Vec<std::net::IpAddr> {
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return vec![ip];
     }
+    type Cache = Mutex<HashMap<String, (std::time::Instant, Vec<std::net::IpAddr>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((at, ips)) = cache.lock().unwrap().get(host)
+        && at.elapsed() < std::time::Duration::from_secs(300)
+    {
+        return ips.clone();
+    }
+    let ips = lookup(host);
+    cache.lock().unwrap().insert(host.to_string(), (std::time::Instant::now(), ips.clone()));
+    ips
+}
+
+fn lookup(host: &str) -> Vec<std::net::IpAddr> {
     let (tx, rx) = std::sync::mpsc::channel();
     let h = format!("{host}:445");
     std::thread::spawn(move || {

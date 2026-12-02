@@ -537,7 +537,7 @@ impl App {
         let devices = self.devices.clone();
         let others: Vec<(crate::devices::Device, &'static str)> = devices
             .into_iter()
-            .filter(|d| d.mount.as_ref().is_none_or(|m| !self.usage.contains_key(m)))
+            .filter(|d| d.mount.as_ref().is_none_or(|m| !self.usage.contains_key(m)) && !d.of_connection)
             .map(|d| {
                 let g = if d.network {
                     G_NET
