@@ -119,6 +119,12 @@ pub trait Fs: Send {
     /// free and total bytes where `path` is
     fn space(&self, path: &[String]) -> Option<(u64, u64)>;
     fn set_mtime(&self, path: &[String], mtime: i64);
+    /// Sets the permission bits (SFTP). Where they mean nothing (SMB, a phone) nothing is
+    /// done.
+    fn set_mode(&self, path: &[String], mode: u32) -> io::Result<()> {
+        let _ = (path, mode);
+        Ok(())
+    }
     /// Whether the item itself is a link (a symbolic link, a junction) rather than what it
     /// leads to: listings show a link to a folder as a folder, and a deletion or a move must
     /// not empty the folder it leads to.

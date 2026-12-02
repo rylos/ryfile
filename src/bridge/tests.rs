@@ -17,6 +17,8 @@ struct Tree {
     written: usize,
     /// the names writers were opened for
     written_to: Vec<String>,
+    /// permission bits set (none: the server's default, 0 here)
+    modes: BTreeMap<Vec<String>, u32>,
 }
 
 #[derive(Clone, Default)]
@@ -112,7 +114,7 @@ impl Fs for Fake {
                 kind: if *d { 'd' } else { 'f' },
                 size: data.len() as u64,
                 mtime: *m,
-                mode: 0,
+                mode: t.modes.get(k).copied().unwrap_or(0),
                 link: false,
             })
             .collect())
@@ -121,7 +123,8 @@ impl Fs for Fake {
         let mut t = lock(&self.0);
         t.calls.push("stat".into());
         let (d, data, m) = t.items.get(path).ok_or_else(|| errno(libc::ENOENT))?;
-        Ok(Entry { name: path.last().cloned().unwrap_or_default(), kind: if *d { 'd' } else { 'f' }, size: data.len() as u64, mtime: *m, mode: 0, link: false })
+        let mode = t.modes.get(path).copied().unwrap_or(0);
+        Ok(Entry { name: path.last().cloned().unwrap_or_default(), kind: if *d { 'd' } else { 'f' }, size: data.len() as u64, mtime: *m, mode, link: false })
     }
     fn reader(&self, path: &[String]) -> io::Result<Box<dyn remote::Reader>> {
         let mut t = lock(&self.0);
@@ -170,6 +173,9 @@ impl Fs for Fake {
             let v = t.items.remove(&k).unwrap();
             let mut n = to.to_vec();
             n.extend_from_slice(&k[from.len()..]);
+            if let Some(m) = t.modes.remove(&k) {
+                t.modes.insert(n.clone(), m);
+            }
             t.items.insert(n, v);
         }
         Ok(())
@@ -182,6 +188,10 @@ impl Fs for Fake {
         t.calls.push("replace".into());
         let v = t.items.remove(from).ok_or_else(|| errno(libc::ENOENT))?;
         t.items.insert(to.to_vec(), v);
+        match t.modes.remove(from) {
+            Some(m) => t.modes.insert(to.to_vec(), m),
+            None => t.modes.remove(to),
+        };
         Ok(true)
     }
     fn remove(&self, path: &[String], dir: bool) -> io::Result<()> {
@@ -195,10 +205,19 @@ impl Fs for Fake {
             return Err(errno(libc::ENOTEMPTY));
         }
         t.items.retain(|k, _| !k.starts_with(path));
+        t.modes.retain(|k, _| !k.starts_with(path));
         Ok(())
     }
     fn space(&self, _: &[String]) -> Option<(u64, u64)> {
         Some((1 << 30, 1 << 32))
+    }
+    fn set_mode(&self, path: &[String], mode: u32) -> io::Result<()> {
+        let mut t = lock(&self.0);
+        if !t.items.contains_key(path) {
+            return Err(errno(libc::ENOENT));
+        }
+        t.modes.insert(path.to_vec(), mode);
+        Ok(())
     }
     fn set_mtime(&self, path: &[String], mtime: i64) {
         if let Some(i) = lock(&self.0).items.get_mut(path) {
@@ -406,7 +425,7 @@ fn an_upload_goes_to_a_part_and_takes_the_files_place() {
     let i = ino(&b, "a.txt").unwrap();
     let fh = b.do_open(i, libc::O_WRONLY | libc::O_TRUNC).unwrap();
     b.do_write(fh, 0, b"new").unwrap();
-    b.do_setattr(i, None, Some(4_242), Some(fh)).unwrap();
+    b.do_setattr(i, None, None, Some(4_242), Some(fh)).unwrap();
     b.do_release(fh).unwrap();
     assert_eq!(f.data("a.txt").unwrap(), b"new");
     assert_eq!(f.mtime("a.txt"), 4_242, "the time set while writing is kept");
@@ -416,6 +435,32 @@ fn an_upload_goes_to_a_part_and_takes_the_files_place() {
     assert_eq!(f.calls("replace"), 1);
     assert_eq!(f.calls("rename"), 0, "in one step: nothing set aside");
     assert_eq!(names(&f), vec!["a.txt"]);
+}
+
+#[test]
+fn an_edited_file_keeps_its_permissions() {
+    for atomic in [true, false] {
+        let f = Fake::default();
+        lock(&f.0).atomic = atomic;
+        f.file("run.sh", b"#!/bin/sh\n");
+        lock(&f.0).modes.insert(p("run.sh"), 0o755);
+        let b = f.bridge();
+        let i = ino(&b, "run.sh").unwrap();
+        let fh = b.do_open(i, libc::O_WRONLY | libc::O_APPEND).unwrap();
+        b.do_write(fh, 10, b"echo hi\n").unwrap();
+        b.do_release(fh).unwrap();
+        assert_eq!(f.data("run.sh").unwrap(), b"#!/bin/sh\necho hi\n");
+        assert_eq!(lock(&f.0).modes.get(&p("run.sh")), Some(&0o755), "atomic: {atomic}");
+        // a new file keeps the server's default
+        let (_, fh) = b.do_create(ROOT, os("new.txt"), 0o600, libc::O_WRONLY | libc::O_CREAT).unwrap();
+        b.do_write(fh, 0, b"x").unwrap();
+        b.do_release(fh).unwrap();
+        assert_eq!(lock(&f.0).modes.get(&p("new.txt")), None);
+        // chmod +x
+        let n = ino(&b, "new.txt").unwrap();
+        assert_eq!(b.do_setattr(n, Some(libc::S_IFREG | 0o755), None, None, None).unwrap().perm, 0o755);
+        assert_eq!(lock(&f.0).modes.get(&p("new.txt")), Some(&0o755));
+    }
 }
 
 #[test]
@@ -462,24 +507,24 @@ fn truncate_and_times() {
     let b = f.bridge();
     let i = ino(&b, "t.txt").unwrap();
     // truncate(2) with nothing open
-    assert_eq!(b.do_setattr(i, Some(4), None, None).unwrap().size, 4);
+    assert_eq!(b.do_setattr(i, None, Some(4), None, None).unwrap().size, 4);
     assert_eq!(f.data("t.txt").unwrap(), b"0123");
-    assert_eq!(b.do_setattr(i, Some(0), None, None).unwrap().size, 0);
+    assert_eq!(b.do_setattr(i, None, Some(0), None, None).unwrap().size, 0);
     assert_eq!(f.data("t.txt").unwrap(), b"");
     // touch -d
-    b.do_setattr(i, None, Some(1_234_567), None).unwrap();
+    b.do_setattr(i, None, None, Some(1_234_567), None).unwrap();
     assert_eq!(f.mtime("t.txt"), 1_234_567);
     // cp -p: the time set on the open file is given after the upload
     let fh = b.do_open(i, libc::O_WRONLY | libc::O_TRUNC).unwrap();
     b.do_write(fh, 0, b"copied").unwrap();
-    b.do_setattr(i, None, Some(7_654_321), Some(fh)).unwrap();
+    b.do_setattr(i, None, None, Some(7_654_321), Some(fh)).unwrap();
     b.do_flush(fh).unwrap();
     b.do_release(fh).unwrap();
     assert_eq!(f.data("t.txt").unwrap(), b"copied");
     assert_eq!(f.mtime("t.txt"), 7_654_321);
     // ftruncate on an open file
     let fh = b.do_open(i, libc::O_RDWR).unwrap();
-    b.do_setattr(i, Some(3), None, Some(fh)).unwrap();
+    b.do_setattr(i, None, Some(3), None, Some(fh)).unwrap();
     b.do_release(fh).unwrap();
     assert_eq!(f.data("t.txt").unwrap(), b"cop");
 }

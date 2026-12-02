@@ -581,7 +581,14 @@ impl Bridge {
             let part = part_of(&path);
             let r = self.send(t, &part).and_then(|()| {
                 self.run(|fs| match fs.stat(&path) {
-                    Ok(_) => remote::replace_file(fs, &part, &path, &std::cell::Cell::new(false)),
+                    // the part takes the original's permissions (a script stays executable);
+                    // a server that refuses them does not lose the save for it
+                    Ok(orig) => {
+                        if orig.mode & 0o7777 != 0 {
+                            let _ = fs.set_mode(&part, orig.mode & 0o7777);
+                        }
+                        remote::replace_file(fs, &part, &path, &std::cell::Cell::new(false))
+                    }
                     Err(e) if e.raw_os_error() == Some(libc::ENOENT) => fs.rename(&part, &path),
                     Err(e) => Err(e),
                 })
@@ -676,8 +683,13 @@ impl Bridge {
         Ok(self.attr(ino, &e))
     }
 
-    fn do_setattr(&self, ino: u64, size: Option<u64>, mtime: Option<i64>, fh: Option<u64>) -> io::Result<FileAttr> {
+    fn do_setattr(&self, ino: u64, mode: Option<u32>, size: Option<u64>, mtime: Option<i64>, fh: Option<u64>) -> io::Result<FileAttr> {
         let path = self.path(ino)?;
+        // chmod: the server's where it has permissions (SFTP), let pass where it has none
+        if let Some(mode) = mode {
+            self.run(|fs| fs.set_mode(&path, mode & 0o7777))?;
+            self.invalidate(&path);
+        }
         if let Some(size) = size {
             let slot = fh.and_then(|f| self.slot(f).ok()).filter(|s| s.write).or_else(|| self.writing(ino));
             match slot {
@@ -973,7 +985,7 @@ impl Filesystem for Bridge {
         &self,
         _req: &Request,
         ino: INodeNo,
-        _mode: Option<u32>,
+        mode: Option<u32>,
         _uid: Option<u32>,
         _gid: Option<u32>,
         size: Option<u64>,
@@ -988,8 +1000,8 @@ impl Filesystem for Bridge {
         _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
-        // the owner and the permissions are the server's: a change of them is let pass
-        match self.do_setattr(ino.0, size, mtime.map(secs_of), fh.map(|f| f.0)) {
+        // the owner is the server's: a change of it is let pass
+        match self.do_setattr(ino.0, mode, size, mtime.map(secs_of), fh.map(|f| f.0)) {
             Ok(a) => reply.attr(&TTL, &a),
             Err(e) => reply.error(fail(&e)),
         }

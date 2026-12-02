@@ -779,6 +779,12 @@ impl Fs for Sftp {
         attrs.atime = Some(mtime.max(0) as u32);
         let _ = self.run(self.sftp.raw.setstat(Self::path(path), attrs));
     }
+
+    fn set_mode(&self, path: &[String], mode: u32) -> io::Result<()> {
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(mode & 0o7777);
+        self.run(self.sftp.raw.setstat(Self::path(path), attrs)).map(|_| ()).map_err(map)
+    }
 }
 
 /// Requests in flight, like OpenSSH's window: one at first, one more for each reply, up to
