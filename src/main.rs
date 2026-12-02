@@ -12,6 +12,7 @@ mod config;
 mod conns;
 mod devices;
 mod dialogs;
+mod editor;
 mod fsx;
 mod icons;
 mod info;

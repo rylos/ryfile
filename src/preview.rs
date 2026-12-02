@@ -34,6 +34,14 @@ pub struct Preview {
     pub fit: bool,
 }
 
+pub fn syntax_set() -> &'static syntect::parsing::SyntaxSet {
+    &syntax().0
+}
+
+pub fn theme_set() -> &'static syntect::highlighting::ThemeSet {
+    &syntax().1
+}
+
 fn syntax() -> &'static (syntect::parsing::SyntaxSet, syntect::highlighting::ThemeSet) {
     static S: OnceLock<(syntect::parsing::SyntaxSet, syntect::highlighting::ThemeSet)> = OnceLock::new();
     S.get_or_init(|| (syntect::parsing::SyntaxSet::load_defaults_newlines(), syntect::highlighting::ThemeSet::load_defaults()))

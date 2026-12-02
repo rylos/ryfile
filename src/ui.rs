@@ -526,6 +526,9 @@ impl App {
                         let files = self.pane().targets();
                         self.open_with(files);
                     }
+                    if !is_dir && single && item(ui, "Edit", "") {
+                        self.edit_file(t.clone());
+                    }
                     if item(ui, "Quick preview", "Space") {
                         self.preview = Some(crate::preview::Preview::open(t.clone(), pal.dark, ctx));
                     }

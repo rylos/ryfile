@@ -70,6 +70,7 @@ pub struct Toast {
 }
 
 pub struct App {
+    pub editor: Option<crate::editor::Editor>,
     pub cfg: Config,
     pub pal: Palette,
     pub tabs: Vec<Tab>,
@@ -132,6 +133,8 @@ pub enum BgDone {
     Navigate(PathBuf),
     NewTab(PathBuf),
     Reload,
+    /// a file read for the editor: its bytes, and whether it is read-only
+    Edit(PathBuf, Vec<u8>, bool),
 }
 
 pub enum ClipAct {
@@ -151,6 +154,7 @@ impl App {
         crate::trace("fonts");
         let pal = if cfg.theme == ThemeChoice::Dark { theme::DARK } else { theme::LIGHT };
         let mut app = App {
+            editor: None,
             pal,
             tabs: Vec::new(),
             cur: 0,
@@ -407,6 +411,26 @@ impl App {
         let apps = crate::open::apps_for(&mime);
         let all = apps.is_empty();
         self.dialog = Dialog::OpenWith { files, apps, all, filter: String::new(), apps_all: Vec::new() };
+    }
+
+    /// Opens a file in the editor, read on a thread.
+    pub fn edit_file(&mut self, path: PathBuf) {
+        let size = self.pane().entries.iter().find(|e| e.path == path).map(|e| e.size).unwrap_or(0);
+        if size > crate::editor::MAX_SIZE {
+            self.toast(format!("Too big for the editor ({})", fsx::human(size)), true);
+            return;
+        }
+        self.in_background(move || {
+            let read = if crate::vfs::is_remote(&path) { crate::vfs::read_head(&path, crate::editor::MAX_SIZE as usize + 1) } else { std::fs::read(&path) };
+            match read {
+                Ok(b) if b.len() as u64 > crate::editor::MAX_SIZE => vec![BgDone::Toast("Too big for the editor".into(), true)],
+                Ok(b) => {
+                    let ro = !crate::vfs::is_remote(&path) && !fsx::writable(&path);
+                    vec![BgDone::Edit(path, b, ro)]
+                }
+                Err(e) => vec![BgDone::Toast(format!("Cannot open: {}", crate::vfs::describe(&e)), true)],
+            }
+        });
     }
 
     pub fn terminal_here(&mut self) {
@@ -1534,11 +1558,35 @@ impl eframe::App for App {
                 BgDone::Toast(t, e) => self.toast(t, e),
                 BgDone::Navigate(p) => self.navigate(Loc::Dir(p)),
                 BgDone::NewTab(p) => self.add_tab(Loc::Dir(p), None),
+                BgDone::Edit(p, bytes, ro) => match crate::editor::Editor::new(p, bytes, ro, self.pal.dark) {
+                    Ok(e) => self.editor = Some(e),
+                    Err(e) => self.toast(e, true),
+                },
                 BgDone::Reload => {
                     self.reload_all();
                     self.devices_at = Instant::now() - Duration::from_secs(60);
                 }
             }
+        }
+        // the editor takes the whole window while it is open
+        if let Some(ed) = &mut self.editor {
+            let pal = self.pal;
+            let title = format!("{} — ryfile", ed.path.file_name().unwrap_or_default().to_string_lossy());
+            if title != self.last_title {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+                self.last_title = title;
+            }
+            ed.draw(ui, &pal);
+            if ed.closed {
+                let saved = ed.saved_once;
+                let path = ed.path.clone();
+                self.editor = None;
+                if saved {
+                    self.thumbs.forget(&path);
+                    self.reload_remote();
+                }
+            }
+            return;
         }
         self.external_drops(&ctx);
         self.keys(&ctx);
@@ -1629,7 +1677,7 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // dialogs and text fields keep Tab and the clipboard keys for themselves
-        if ctx.egui_wants_keyboard_input() || !matches!(self.dialog, Dialog::None) || self.settings_open || self.confirm_quit || self.ctx_menu.is_some() {
+        if self.editor.is_some() || ctx.egui_wants_keyboard_input() || !matches!(self.dialog, Dialog::None) || self.settings_open || self.confirm_quit || self.ctx_menu.is_some() {
             return;
         }
         // egui-winit turns Ctrl+C/X/V into clipboard events: outside a text field they
