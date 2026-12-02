@@ -139,4 +139,3 @@ pub(crate) fn client(stream: UnixStream, tx: mpsc::Sender<Job>) {
         let _ = call(Req::Close { handle }, Vec::new());
     }
 }
-

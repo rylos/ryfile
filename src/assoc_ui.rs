@@ -52,7 +52,18 @@ impl Assoc {
             let _ = tx.send((ma::apps(), ma::mime_types(lang)));
             c.request_repaint();
         });
-        Assoc { open: true, page: Page::Defaults, apps: Vec::new(), types: None, loading: Some(rx), filter: String::new(), edit: None, offer: None, new_type: None, message: None }
+        Assoc {
+            open: true,
+            page: Page::Defaults,
+            apps: Vec::new(),
+            types: None,
+            loading: Some(rx),
+            filter: String::new(),
+            edit: None,
+            offer: None,
+            new_type: None,
+            message: None,
+        }
     }
 
     fn reload_types(&mut self) {
@@ -203,7 +214,10 @@ impl Assoc {
                     let types = self.types.as_deref().unwrap_or_default();
                     let mut groups: std::collections::BTreeMap<&str, Vec<&MimeType>> = std::collections::BTreeMap::new();
                     for t in types {
-                        let hit = f.is_empty() || t.name.contains(&f) || t.comment.to_lowercase().contains(&f) || t.patterns.iter().any(|p| p.to_lowercase().contains(&f));
+                        let hit = f.is_empty()
+                            || t.name.contains(&f)
+                            || t.comment.to_lowercase().contains(&f)
+                            || t.patterns.iter().any(|p| p.to_lowercase().contains(&f));
                         if hit {
                             groups.entry(t.name.split('/').next().unwrap_or("")).or_default().push(t);
                         }
@@ -216,7 +230,11 @@ impl Assoc {
                                 for t in list {
                                     let sub = t.name.split('/').nth(1).unwrap_or("");
                                     let on = self.edit.as_ref().is_some_and(|e| e.name == t.name);
-                                    let r = ui.selectable_label(on, sub).on_hover_text(if t.comment.is_empty() { t.name.clone() } else { format!("{}\n{}", t.comment, t.name) });
+                                    let r = ui.selectable_label(on, sub).on_hover_text(if t.comment.is_empty() {
+                                        t.name.clone()
+                                    } else {
+                                        format!("{}\n{}", t.comment, t.name)
+                                    });
                                     if r.clicked() {
                                         picked = Some(t.clone());
                                     }
@@ -321,7 +339,8 @@ impl Assoc {
             let mut add: Option<String> = None;
             egui::ComboBox::from_id_salt("add-app").selected_text(tr("Add an application…")).width(280.0).height(360.0).show_ui(ui, |ui| {
                 // those that declare the type first, then all the others
-                let (mut fit, mut rest): (Vec<&DesktopApp>, Vec<&DesktopApp>) = apps.iter().filter(|a| !e.apps.contains(&a.id) && !a.no_display).partition(|a| a.mimes.contains(&e.name));
+                let (mut fit, mut rest): (Vec<&DesktopApp>, Vec<&DesktopApp>) =
+                    apps.iter().filter(|a| !e.apps.contains(&a.id) && !a.no_display).partition(|a| a.mimes.contains(&e.name));
                 fit.sort_by_key(|a| a.name.to_lowercase());
                 rest.sort_by_key(|a| a.name.to_lowercase());
                 for a in fit.iter().chain(rest.iter()) {
@@ -336,13 +355,19 @@ impl Assoc {
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(e.dirty, egui::Button::new(RichText::new(tr("Apply")).color(pal.accent)).stroke(egui::Stroke::new(1.0, pal.accent))).clicked() {
+                if ui.add_enabled(e.dirty, egui::Button::new(RichText::new(tr("Apply")).color(pal.accent)).stroke(egui::Stroke::new(1.0, pal.accent))).clicked()
+                {
                     act = Some(1);
                 }
                 if ui.add_enabled(e.dirty, egui::Button::new(tr("Revert"))).clicked() {
                     act = Some(2);
                 }
-                if e.own && ui.button(RichText::new(tr("Delete my definition")).color(pal.crit)).on_hover_text(tr("The system's definition of the type comes back")).clicked() {
+                if e.own
+                    && ui
+                        .button(RichText::new(tr("Delete my definition")).color(pal.crit))
+                        .on_hover_text(tr("The system's definition of the type comes back"))
+                        .clicked()
+                {
                     act = Some(3);
                 }
             });

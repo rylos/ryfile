@@ -46,25 +46,85 @@ pub enum Undo {
 
 pub enum Dialog {
     None,
-    NewFolder { dir: PathBuf, name: String, file: bool, fresh: bool },
-    ConfirmDelete { paths: Vec<PathBuf> },
+    NewFolder {
+        dir: PathBuf,
+        name: String,
+        file: bool,
+        fresh: bool,
+    },
+    ConfirmDelete {
+        paths: Vec<PathBuf>,
+    },
     ConfirmEmptyTrash,
-    Compress { paths: Vec<PathBuf>, dir: PathBuf, name: String, fresh: bool, format: crate::archive::Format, level: crate::archive::Level },
-    SelectPattern { add: bool, pattern: String, fresh: bool },
+    Compress {
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+        name: String,
+        fresh: bool,
+        format: crate::archive::Format,
+        level: crate::archive::Level,
+    },
+    SelectPattern {
+        add: bool,
+        pattern: String,
+        fresh: bool,
+    },
     BatchRename(crate::rename::BatchRename),
-    OpenWith { files: Vec<PathBuf>, apps: Vec<crate::open::App>, all: bool, filter: String, apps_all: Vec<crate::open::App> },
-    DropMenu { target: PathBuf, paths: Vec<PathBuf> },
-    CopyTo { op: Op, paths: Vec<PathBuf>, dest: String, verify: bool, fresh: bool },
+    OpenWith {
+        files: Vec<PathBuf>,
+        apps: Vec<crate::open::App>,
+        all: bool,
+        filter: String,
+        apps_all: Vec<crate::open::App>,
+    },
+    DropMenu {
+        target: PathBuf,
+        paths: Vec<PathBuf>,
+    },
+    CopyTo {
+        op: Op,
+        paths: Vec<PathBuf>,
+        dest: String,
+        verify: bool,
+        fresh: bool,
+    },
     Connect(Box<crate::dialogs::ConnForm>),
     /// a favorite's name in the sidebar
-    RenameFavorite { path: PathBuf, name: String, fresh: bool },
-    RenameSection { key: String, name: String, default: String, fresh: bool },
-    Describe { key: PathBuf, name: String, text: String, fresh: bool },
-    RenameConn { id: String, name: String, fresh: bool },
-    DeleteConn { id: String, name: String },
+    RenameFavorite {
+        path: PathBuf,
+        name: String,
+        fresh: bool,
+    },
+    RenameSection {
+        key: String,
+        name: String,
+        default: String,
+        fresh: bool,
+    },
+    Describe {
+        key: PathBuf,
+        name: String,
+        text: String,
+        fresh: bool,
+    },
+    RenameConn {
+        id: String,
+        name: String,
+        fresh: bool,
+    },
+    DeleteConn {
+        id: String,
+        name: String,
+    },
     /// the password of an archive, to browse it or take items out (`wrong`: the last one
     /// given was not it), and what to do with it
-    ArchivePassword { archive: PathBuf, password: String, wrong: bool, fresh: bool, then: AfterPassword },
+    ArchivePassword {
+        archive: PathBuf,
+        password: String,
+        wrong: bool,
+        fresh: bool,
+        then: AfterPassword,
+    },
 }
 
 /// What waits for an archive's password.
@@ -398,7 +458,8 @@ impl App {
     // ---- opening ----
 
     pub fn open_path(&mut self, path: &Path) {
-        let known = self.pane().entries.iter().find(|e| e.path == path).cloned().or_else(|| if crate::arcfs::fetched(path) { None } else { Entry::read(path).ok() });
+        let known =
+            self.pane().entries.iter().find(|e| e.path == path).cloned().or_else(|| if crate::arcfs::fetched(path) { None } else { Entry::read(path).ok() });
         // an archive opens like a folder (rynas's `open`: not one inside another)
         if let Some(e) = known.as_ref().filter(|e| crate::arcfs::browsable(e)) {
             crate::arcfs::remember(&e.path);
@@ -444,8 +505,12 @@ impl App {
                 match crate::arcfs::local_copy(f, 4 << 30) {
                     Ok(p) => local.push(p),
                     // the archive's password is asked: they open once it is given
-                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && crate::arcfs::inside(f) => return vec![BgDone::OpenAfterPassword(files.clone(), app.clone())],
-                    Err(e) => return vec![BgDone::Toast(format!("{}: {}", f.file_name().unwrap_or_default().to_string_lossy(), crate::vfs::describe(&e)), true)],
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && crate::arcfs::inside(f) => {
+                        return vec![BgDone::OpenAfterPassword(files.clone(), app.clone())];
+                    }
+                    Err(e) => {
+                        return vec![BgDone::Toast(format!("{}: {}", f.file_name().unwrap_or_default().to_string_lossy(), crate::vfs::describe(&e)), true)];
+                    }
                 }
             }
             let r = match &app {
@@ -561,7 +626,13 @@ impl App {
                             Err(e) => vec![BgDone::Toast(e, true)],
                         }
                     }
-                    None => vec![BgDone::Toast(trf("{} is not mounted on this computer: a terminal needs the share mounted (cifs, gvfs or autofs)", &[&format!("\\\\{}\\{}", c.host, share)]), true)],
+                    None => vec![BgDone::Toast(
+                        trf(
+                            "{} is not mounted on this computer: a terminal needs the share mounted (cifs, gvfs or autofs)",
+                            &[&format!("\\\\{}\\{}", c.host, share)],
+                        ),
+                        true,
+                    )],
                 });
             }
             crate::conns::Kind::Mtp => self.toast(tr("A phone has no terminal"), true),
@@ -1094,7 +1165,9 @@ impl App {
         let modal = crate::widgets::modal(ctx, egui::Id::unique("quit"), &pal, crate::widgets::DLG_W, |ui| {
             use crate::widgets::{Btn, Tone};
             crate::widgets::head(ui, &pal, crate::dialogs::G_ALERT, tr("Transfers are running"), Tone::Danger);
-            crate::widgets::body(ui, |ui| crate::widgets::para(ui, &pal, &trf("{} will be cancelled if ryfile closes now.", &[&plural(n, "transfer", "transfers")])));
+            crate::widgets::body(ui, |ui| {
+                crate::widgets::para(ui, &pal, &trf("{} will be cancelled if ryfile closes now.", &[&plural(n, "transfer", "transfers")]))
+            });
             let (mut quit, mut keep) = (false, false);
             crate::widgets::foot(
                 ui,
@@ -1183,7 +1256,9 @@ impl App {
             match &spec.op {
                 Op::Move if !p.moved.is_empty() => self.undo.push(Undo::Moved(p.moved.clone())),
                 // a move to another drive deleted the originals: not undoable
-                Op::Copy | Op::Compress { .. } | Op::Extract { .. } | Op::ExtractMembers if !p.created.is_empty() => self.undo.push(Undo::Created(p.created.clone())),
+                Op::Copy | Op::Compress { .. } | Op::Extract { .. } | Op::ExtractMembers if !p.created.is_empty() => {
+                    self.undo.push(Undo::Created(p.created.clone()))
+                }
                 Op::Trash if !p.trashed.is_empty() => self.undo.push(Undo::Trashed(p.trashed.clone())),
                 _ => {}
             }
@@ -1975,7 +2050,14 @@ impl eframe::App for App {
             }
         }
         // dialogs and text fields keep Tab and the clipboard keys for themselves
-        if self.editor.is_some() || ctx.egui_wants_keyboard_input() || !matches!(self.dialog, Dialog::None) || self.settings_open || self.confirm_quit || self.ctx_menu.is_some() || self.icon_pick.is_some() {
+        if self.editor.is_some()
+            || ctx.egui_wants_keyboard_input()
+            || !matches!(self.dialog, Dialog::None)
+            || self.settings_open
+            || self.confirm_quit
+            || self.ctx_menu.is_some()
+            || self.icon_pick.is_some()
+        {
             return;
         }
         // egui-winit turns Ctrl+C/X/V into clipboard events: outside a text field they

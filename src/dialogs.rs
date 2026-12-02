@@ -92,10 +92,15 @@ impl ConnForm {
         }
         c.port = if self.port.trim().is_empty() { 0 } else { self.port.trim().parse().map_err(|_| tr("The port is a number").to_string())? };
         if c.name.is_empty() {
-            c.name = if c.kind == crate::conns::Kind::Smb && !c.path.is_empty() { trf("{} on {}", &[&c.path.rsplit('/').next().unwrap_or(&c.path), &c.host]) } else { c.host.clone() };
+            c.name = if c.kind == crate::conns::Kind::Smb && !c.path.is_empty() {
+                trf("{} on {}", &[&c.path.rsplit('/').next().unwrap_or(&c.path), &c.host])
+            } else {
+                c.host.clone()
+            };
         }
         if c.kind == crate::conns::Kind::Sftp && c.auth == "own" && !self.key_path.trim().is_empty() {
-            let text = std::fs::read_to_string(crate::fsx::expand_tilde(self.key_path.trim())).map_err(|e| trf("The key file: {}", &[&crate::fsx::describe(&e)]))?;
+            let text =
+                std::fs::read_to_string(crate::fsx::expand_tilde(self.key_path.trim())).map_err(|e| trf("The key file: {}", &[&crate::fsx::describe(&e)]))?;
             let pass = (!self.passphrase.is_empty()).then_some(self.passphrase.as_str());
             let (private, info) = crate::remote::sftp::import_key(&text, pass)?;
             c.ssh_key = private;
@@ -197,7 +202,13 @@ impl App {
             match &mut dialog {
                 Dialog::None => {}
                 Dialog::NewFolder { dir, name, file, fresh } => {
-                    widgets::head(ui, &pal, if *file { G_FILE_PLUS } else { G_FOLDER_PLUS }, if *file { tr("New file") } else { tr("New folder") }, Tone::Accent);
+                    widgets::head(
+                        ui,
+                        &pal,
+                        if *file { G_FILE_PLUS } else { G_FOLDER_PLUS },
+                        if *file { tr("New file") } else { tr("New folder") },
+                        Tone::Accent,
+                    );
                     let ok = widgets::body(ui, |ui| {
                         widgets::field(ui, &pal, tr("Name"), |ui| {
                             let r = name_field(ui, &pal, name, fresh, *file, "");
@@ -277,7 +288,8 @@ impl App {
                     let ok = widgets::body(ui, |ui| {
                         widgets::para(ui, &pal, &trf("{} into an archive, in the same folder.", &[&plural(paths.len(), "item", "items")]));
                         widgets::field(ui, &pal, tr("Format"), |ui| {
-                            let opts = [(Format::Zip, tr("zip (opens anywhere)")), (Format::TarZst, tr("tar.zst (faster and smaller, keeps permissions and links)"))];
+                            let opts =
+                                [(Format::Zip, tr("zip (opens anywhere)")), (Format::TarZst, tr("tar.zst (faster and smaller, keeps permissions and links)"))];
                             if widgets::select(ui, &pal, "compress-format", format, &opts, 0.0) {
                                 // the extension follows the format, the name stays
                                 *name = format!("{}{}", archive::stem(name.trim()), format.ext());
@@ -507,7 +519,9 @@ impl App {
                 }
                 Dialog::DeleteConn { id, name } => {
                     widgets::head(ui, &pal, G_TRASH, tr("Delete the connection?"), Tone::Danger);
-                    widgets::body(ui, |ui| widgets::para(ui, &pal, &trf("“{}” leaves the sidebar, with its saved password. The files on the server stay where they are.", &[name])));
+                    widgets::body(ui, |ui| {
+                        widgets::para(ui, &pal, &trf("“{}” leaves the sidebar, with its saved password. The files on the server stay where they are.", &[name]))
+                    });
                     widgets::foot(
                         ui,
                         |_| {},
@@ -593,7 +607,12 @@ impl App {
                         let mime = files.first().map(|f| crate::open::mime_of(f, false)).unwrap_or_default();
                         ui.label(RichText::new(&mime).size(12.0).color(pal.subtle).family(egui::FontFamily::Monospace));
                         ui.add_space(8.0);
-                        let r = widgets::input(ui, &pal, egui::TextEdit::singleline(filter).hint_text(widgets::placeholder(&pal, tr("Filter the applications"))), 0.0);
+                        let r = widgets::input(
+                            ui,
+                            &pal,
+                            egui::TextEdit::singleline(filter).hint_text(widgets::placeholder(&pal, tr("Filter the applications"))),
+                            0.0,
+                        );
                         if ui.memory(|m| m.focused().is_none()) {
                             r.request_focus();
                         }
@@ -613,7 +632,13 @@ impl App {
                                         ui.painter().rect_filled(rect, 6, pal.surface2);
                                     }
                                     widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(18.0, 0.0), 15.0, G_OPEN_WITH, pal.t_blue);
-                                    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), egui::Align2::LEFT_CENTER, &a.name, egui::FontId::proportional(14.0), pal.text);
+                                    ui.painter().text(
+                                        rect.left_center() + Vec2::new(36.0, 0.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        &a.name,
+                                        egui::FontId::proportional(14.0),
+                                        pal.text,
+                                    );
                                     if resp.on_hover_text(&a.exec).clicked() {
                                         chosen = Some(a.clone());
                                     }
@@ -655,11 +680,25 @@ impl App {
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
-                            for (tok, what) in [("[N]", tr("name")), ("[N2-5]", tr("part")), ("[E]", tr("extension")), ("[C]", tr("counter")), ("[D]", tr("date")), ("[T]", tr("time")), ("[P]", tr("folder"))] {
+                            for (tok, what) in [
+                                ("[N]", tr("name")),
+                                ("[N2-5]", tr("part")),
+                                ("[E]", tr("extension")),
+                                ("[C]", tr("counter")),
+                                ("[D]", tr("date")),
+                                ("[T]", tr("time")),
+                                ("[P]", tr("folder")),
+                            ] {
                                 let g = ui.painter().layout_no_wrap(tok.to_string(), egui::FontId::monospace(11.5), egui::Color32::PLACEHOLDER);
                                 let (rect, r) = ui.allocate_exact_size(Vec2::new(g.size().x + 14.0, 20.0), egui::Sense::click());
                                 let hot = r.hovered();
-                                ui.painter().rect(rect, 6, pal.surface2, egui::Stroke::new(1.0, if hot { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+                                ui.painter().rect(
+                                    rect,
+                                    6,
+                                    pal.surface2,
+                                    egui::Stroke::new(1.0, if hot { pal.accent } else { pal.border }),
+                                    egui::StrokeKind::Inside,
+                                );
                                 ui.painter().galley(rect.center() - g.size() / 2.0, g, if hot { pal.text } else { pal.muted });
                                 if r.on_hover_text(what).clicked() {
                                     br.mask.push_str(tok);
@@ -716,10 +755,28 @@ impl App {
                                         ui.painter().hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, pal.border.gamma_multiply(0.6)));
                                     }
                                     let left = egui::Rect::from_min_size(rect.min, Vec2::new(col, rect.height()));
-                                    ui.painter().with_clip_rect(left).text(left.left_center(), egui::Align2::LEFT_CENTER, &br.items[i].name, font.clone(), pal.text);
-                                    ui.painter().text(egui::pos2(rect.left() + col + 15.0, rect.center().y), egui::Align2::CENTER_CENTER, "→", font.clone(), pal.subtle);
+                                    ui.painter().with_clip_rect(left).text(
+                                        left.left_center(),
+                                        egui::Align2::LEFT_CENTER,
+                                        &br.items[i].name,
+                                        font.clone(),
+                                        pal.text,
+                                    );
+                                    ui.painter().text(
+                                        egui::pos2(rect.left() + col + 15.0, rect.center().y),
+                                        egui::Align2::CENTER_CENTER,
+                                        "→",
+                                        font.clone(),
+                                        pal.subtle,
+                                    );
                                     let right = egui::Rect::from_min_size(egui::pos2(rect.left() + col + 30.0, rect.top()), Vec2::new(col, rect.height()));
-                                    ui.painter().with_clip_rect(right).text(right.left_center(), egui::Align2::LEFT_CENTER, new, font.clone(), if same { pal.muted } else { pal.accent });
+                                    ui.painter().with_clip_rect(right).text(
+                                        right.left_center(),
+                                        egui::Align2::LEFT_CENTER,
+                                        new,
+                                        font.clone(),
+                                        if same { pal.muted } else { pal.accent },
+                                    );
                                 }
                             });
                         });
@@ -756,7 +813,17 @@ impl App {
         // a click on the shade closes only the dialogs without anything typed in them
         let typed = matches!(
             dialog,
-            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. } | Dialog::Connect(_) | Dialog::RenameFavorite { .. } | Dialog::RenameSection { .. } | Dialog::Describe { .. } | Dialog::RenameConn { .. } | Dialog::ArchivePassword { .. }
+            Dialog::NewFolder { .. }
+                | Dialog::Compress { .. }
+                | Dialog::CopyTo { .. }
+                | Dialog::BatchRename(_)
+                | Dialog::SelectPattern { .. }
+                | Dialog::Connect(_)
+                | Dialog::RenameFavorite { .. }
+                | Dialog::RenameSection { .. }
+                | Dialog::Describe { .. }
+                | Dialog::RenameConn { .. }
+                | Dialog::ArchivePassword { .. }
         );
         if modal.should_close() && !typed {
             done = Done::Close;
@@ -797,7 +864,14 @@ impl App {
             widgets::field(ui, &pal, tr("Server address"), |ui| {
                 let id = ui.scope_id().with("conn-host");
                 let len = f.conn.host.len();
-                let r = widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.conn.host).id(id).hint_text(widgets::placeholder(&pal, tr("e.g. nas, \\\\nas\\folder or sftp://user@server"))), 0.0);
+                let r = widgets::input(
+                    ui,
+                    &pal,
+                    egui::TextEdit::singleline(&mut f.conn.host)
+                        .id(id)
+                        .hint_text(widgets::placeholder(&pal, tr("e.g. nas, \\\\nas\\folder or sftp://user@server"))),
+                    0.0,
+                );
                 if f.focus && !f.editing {
                     f.focus = false;
                     r.request_focus();
@@ -826,14 +900,24 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width(96.0);
                     widgets::field(ui, &pal, tr("Port"), |ui| {
-                        widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.port).hint_text(widgets::placeholder(&pal, if sftp { "22" } else { "445" })), 96.0);
+                        widgets::input(
+                            ui,
+                            &pal,
+                            egui::TextEdit::singleline(&mut f.port).hint_text(widgets::placeholder(&pal, if sftp { "22" } else { "445" })),
+                            96.0,
+                        );
                     });
                 });
             });
             ui.add_space(10.0);
             if !sftp {
                 widgets::field(ui, &pal, tr("Domain"), |ui| {
-                    widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.conn.domain).hint_text(widgets::placeholder(&pal, tr("optional, e.g. COMPANY"))), 0.0);
+                    widgets::input(
+                        ui,
+                        &pal,
+                        egui::TextEdit::singleline(&mut f.conn.domain).hint_text(widgets::placeholder(&pal, tr("optional, e.g. COMPANY"))),
+                        0.0,
+                    );
                 });
             }
             widgets::field(ui, &pal, tr("User"), |ui| {
@@ -842,7 +926,8 @@ impl App {
             });
             if sftp {
                 widgets::field(ui, &pal, tr("Login"), |ui| {
-                    let opts = [("auto".to_string(), tr("Agent and ~/.ssh keys")), ("password".to_string(), tr("Password")), ("own".to_string(), tr("A key file"))];
+                    let opts =
+                        [("auto".to_string(), tr("Agent and ~/.ssh keys")), ("password".to_string(), tr("Password")), ("own".to_string(), tr("A key file"))];
                     widgets::seg_sized(ui, &pal, &mut f.conn.auth, &opts, 13.3, 12.0, 30.0);
                 });
                 if f.conn.auth == "own" {
@@ -851,11 +936,21 @@ impl App {
                         widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.key_path).hint_text(widgets::placeholder(&pal, hint)), 0.0);
                         if !f.conn.key_info.is_empty() {
                             ui.add_space(4.0);
-                            ui.add(egui::Label::new(RichText::new(trf("Loaded: {}", &[&f.conn.key_info])).size(11.0).family(egui::FontFamily::Monospace).color(pal.subtle)).wrap());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(trf("Loaded: {}", &[&f.conn.key_info])).size(11.0).family(egui::FontFamily::Monospace).color(pal.subtle),
+                                )
+                                .wrap(),
+                            );
                         }
                     });
                     widgets::field(ui, &pal, tr("Passphrase"), |ui| {
-                        widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.passphrase).password(true).hint_text(widgets::placeholder(&pal, tr("if the key has one"))), 0.0);
+                        widgets::input(
+                            ui,
+                            &pal,
+                            egui::TextEdit::singleline(&mut f.passphrase).password(true).hint_text(widgets::placeholder(&pal, tr("if the key has one"))),
+                            0.0,
+                        );
                     });
                 }
             }
@@ -894,7 +989,9 @@ impl App {
                 let imp = importable();
                 if !imp.is_empty() {
                     ui.add_space(10.0);
-                    if widgets::link(ui, &pal, &trf("Import {} from the bookmarks of the other file managers", &[&plural(imp.len(), "server", "servers")])).clicked() {
+                    if widgets::link(ui, &pal, &trf("Import {} from the bookmarks of the other file managers", &[&plural(imp.len(), "server", "servers")]))
+                        .clicked()
+                    {
                         let mut all = crate::vfs::connections();
                         for (mut c, _) in imp {
                             c.id = crate::conns::new_id();

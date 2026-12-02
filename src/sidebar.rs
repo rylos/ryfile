@@ -429,7 +429,13 @@ impl App {
             return Some((dirs, all));
         }
         let is_dir = |x: &PathBuf| {
-            self.tab().panes.iter().flat_map(|p| p.entries.iter()).find(|e| &e.path == x).map(|e| e.is_dir_like()).unwrap_or_else(|| !crate::vfs::is_remote(x) && x.is_dir())
+            self.tab()
+                .panes
+                .iter()
+                .flat_map(|p| p.entries.iter())
+                .find(|e| &e.path == x)
+                .map(|e| e.is_dir_like())
+                .unwrap_or_else(|| !crate::vfs::is_remote(x) && x.is_dir())
         };
         let dirs: Vec<PathBuf> = payload.paths.iter().filter(|x| is_dir(x)).cloned().collect();
         let all = !dirs.is_empty() && dirs.len() == payload.paths.len();
@@ -649,7 +655,10 @@ impl App {
                             // a drive under a title of its own, with its free space and a usage bar
                             Sec::Drive(d, g, u) => {
                                 let m = d.mount.clone().unwrap_or_default();
-                                let mut extra = vec![act("@plus", tr("Open in new tab"), Click::NewTab(Loc::Dir(m.clone()))), act("@link", tr("Copy path"), Click::Copy(m.display().to_string(), false))];
+                                let mut extra = vec![
+                                    act("@plus", tr("Open in new tab"), Click::NewTab(Loc::Dir(m.clone()))),
+                                    act("@link", tr("Copy path"), Click::Copy(m.display().to_string(), false)),
+                                ];
                                 let eject = if d.removable { d.dev.clone() } else { None };
                                 if let Some(dev) = &eject {
                                     extra.push(act("@eject", tr("Eject"), Click::Unmount(dev.clone(), true)));
@@ -695,7 +704,10 @@ impl App {
                                     let mut it = Item::new(G_PHONE, &c.name, None);
                                     it.sub = Some("USB".into());
                                     it.extra = connected.then(|| Click::Disconnect(c.id.clone()));
-                                    it.menu = vec![act("@forward", tr("Open"), Click::OpenConn(c.id.clone(), false)), act("@plus", tr("Open in new tab"), Click::OpenConn(c.id.clone(), true))];
+                                    it.menu = vec![
+                                        act("@forward", tr("Open"), Click::OpenConn(c.id.clone(), false)),
+                                        act("@plus", tr("Open in new tab"), Click::OpenConn(c.id.clone(), true)),
+                                    ];
                                     if connected {
                                         it.menu.push(Row::Sep);
                                         it.menu.push(act("@eject", tr("Disconnect"), Click::Disconnect(c.id.clone())));
@@ -707,7 +719,11 @@ impl App {
                                     if r.middle_clicked() {
                                         clicks.push(Click::OpenConn(c.id.clone(), true));
                                     }
-                                    r.on_hover_text(if connected { tr("Phone or camera on USB (MTP)") } else { tr("Phone or camera on USB (MTP): click to open; unlock it and allow file transfer") });
+                                    r.on_hover_text(if connected {
+                                        tr("Phone or camera on USB (MTP)")
+                                    } else {
+                                        tr("Phone or camera on USB (MTP): click to open; unlock it and allow file transfer")
+                                    });
                                 }
                             }
                             // the remote servers (SMB, SFTP), the + of the title adds one
@@ -759,7 +775,18 @@ impl App {
                                     it.menu = rows;
                                     // a click opens it where it starts (connecting on a thread): no loc here
                                     let root = crate::conns::join(&c.id, &[]);
-                                    let r = self.tree_item_lit(ui, it, &root, &current, &pal, &mut clicks, hidden, &ctx, split, in_conn.as_deref() == Some(c.id.as_str()));
+                                    let r = self.tree_item_lit(
+                                        ui,
+                                        it,
+                                        &root,
+                                        &current,
+                                        &pal,
+                                        &mut clicks,
+                                        hidden,
+                                        &ctx,
+                                        split,
+                                        in_conn.as_deref() == Some(c.id.as_str()),
+                                    );
                                     if r.clicked() {
                                         clicks.push(Click::OpenConn(c.id.clone(), false));
                                     }
@@ -962,7 +989,18 @@ impl App {
     /// sections back in their order. The Favorites title takes folders dragged from the
     /// list (`.side-title.drop`).
     #[allow(clippy::too_many_arguments)]
-    fn section_title(&self, ui: &mut egui::Ui, pal: &Palette, key: &str, title: &str, usage: Option<(u64, u64)>, (idx, n): (usize, usize), extra: Vec<Row>, drop_dirs: Option<&[PathBuf]>, clicks: &mut Vec<Click>) -> Rect {
+    fn section_title(
+        &self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        key: &str,
+        title: &str,
+        usage: Option<(u64, u64)>,
+        (idx, n): (usize, usize),
+        extra: Vec<Row>,
+        drop_dirs: Option<&[PathBuf]>,
+        clicks: &mut Vec<Click>,
+    ) -> Rect {
         let default = title;
         let title = self.cfg.section_labels.get(key).map(String::as_str).unwrap_or(title);
         let w = ui.available_width();
@@ -1047,14 +1085,37 @@ impl App {
 
     /// A folder's item with its arrow, and its subfolders under it when open.
     #[allow(clippy::too_many_arguments)]
-    fn tree_item(&mut self, ui: &mut egui::Ui, it: Item, path: &Path, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, hidden: bool, ctx: &egui::Context, split: bool) {
+    fn tree_item(
+        &mut self,
+        ui: &mut egui::Ui,
+        it: Item,
+        path: &Path,
+        current: &Loc,
+        pal: &Palette,
+        clicks: &mut Vec<Click>,
+        hidden: bool,
+        ctx: &egui::Context,
+        split: bool,
+    ) {
         self.tree_item_lit(ui, it, path, current, pal, clicks, hidden, ctx, split, false);
     }
 
     /// `tree_item` lit as the one shown when `lit` (a connection whose folder the pane
     /// shows); its response.
     #[allow(clippy::too_many_arguments)]
-    fn tree_item_lit(&mut self, ui: &mut egui::Ui, mut it: Item, path: &Path, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, hidden: bool, ctx: &egui::Context, split: bool, lit: bool) -> egui::Response {
+    fn tree_item_lit(
+        &mut self,
+        ui: &mut egui::Ui,
+        mut it: Item,
+        path: &Path,
+        current: &Loc,
+        pal: &Palette,
+        clicks: &mut Vec<Click>,
+        hidden: bool,
+        ctx: &egui::Context,
+        split: bool,
+        lit: bool,
+    ) -> egui::Response {
         let open = self.side_tree.is_open(path);
         if !it.gone {
             it.arrow = Some(open);
@@ -1377,4 +1438,3 @@ pub fn folder_description(p: &Path) -> Option<String> {
     let c = crate::vfs::connection(&id)?;
     (c.kind == crate::conns::Kind::Smb).then(|| crate::remote::smb::remark(&c.host, &parts[0])).flatten()
 }
-

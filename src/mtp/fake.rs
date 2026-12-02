@@ -46,7 +46,14 @@ pub struct State {
 
 impl State {
     pub fn android() -> Self {
-        Self { storages: vec![(0x0001_0001, "Internal storage".into())], next: 100, prop_list: true, edits_ext: true, friendly: "Pixel di prova".into(), ..Default::default() }
+        Self {
+            storages: vec![(0x0001_0001, "Internal storage".into())],
+            next: 100,
+            prop_list: true,
+            edits_ext: true,
+            friendly: "Pixel di prova".into(),
+            ..Default::default()
+        }
     }
 
     pub fn add(&mut self, parent: u32, name: &str, folder: bool, data: &[u8]) -> u32 {
@@ -281,7 +288,11 @@ impl Fake {
                 ok(Some(b), &[])
             }
             op::GET_PARTIAL_OBJECT_64 | op::GET_PARTIAL_OBJECT => {
-                let (h, off, len) = if code == op::GET_PARTIAL_OBJECT_64 { (arg(0), u64::from(arg(1)) | (u64::from(arg(2)) << 32), arg(3)) } else { (arg(0), u64::from(arg(1)), arg(2)) };
+                let (h, off, len) = if code == op::GET_PARTIAL_OBJECT_64 {
+                    (arg(0), u64::from(arg(1)) | (u64::from(arg(2)) << 32), arg(3))
+                } else {
+                    (arg(0), u64::from(arg(1)), arg(2))
+                };
                 match st.objects.get(&h) {
                     Some(o) => {
                         let start = (off as usize).min(o.data.len());
@@ -350,7 +361,11 @@ impl Fake {
                 ok(None, &[])
             }
             op::END_EDIT_OBJECT if st.edits_ext => {
-                if st.edits.remove(&arg(0)) { ok(None, &[]) } else { no(rc::GENERAL_ERROR) }
+                if st.edits.remove(&arg(0)) {
+                    ok(None, &[])
+                } else {
+                    no(rc::GENERAL_ERROR)
+                }
             }
             op::TRUNCATE_OBJECT if st.edits_ext => {
                 let len = u64::from(arg(1)) | (u64::from(arg(2)) << 32);

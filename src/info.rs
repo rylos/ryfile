@@ -126,7 +126,10 @@ impl InfoState {
         self.show_known(e);
         self.mime = crate::open::mime_of(&e.path, e.is_dir_like());
         // inside an archive there is no file to read: nothing to tell
-        if !e.is_dir_like() && !crate::arcfs::inside(&e.path) && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
+        if !e.is_dir_like()
+            && !crate::arcfs::inside(&e.path)
+            && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/"))
+        {
             let (tx, rx) = channel();
             let p = e.path.clone();
             let c = ctx.clone();
@@ -348,7 +351,9 @@ impl App {
                                 ui.label(trf("In total: {} in {} files{}", &[&fsx::human(b), &fsx::human_count(f), &if done { "" } else { "…" }]));
                             }
                             _ => {
-                                if crate::widgets::btn(ui, &pal, Some("@drive"), tr("Calculate the total size"), crate::widgets::Btn::Normal, true, true).clicked() {
+                                if crate::widgets::btn(ui, &pal, Some("@drive"), tr("Calculate the total size"), crate::widgets::Btn::Normal, true, true)
+                                    .clicked()
+                                {
                                     self.info.path = None;
                                     self.info.sel_key = sel_key;
                                     let paths: Vec<PathBuf> = self.pane().targets();
@@ -370,7 +375,8 @@ impl App {
                     // the preview box (`.preview-box`): 170 px on the page's background, a border,
                     // 10 px corners; a folder's opens the icon picker (`.preview-box.pick`)
                     let pickable = e.is_dir_like() && e.trash.is_none() && !crate::arcfs::inside(&e.path);
-                    let (boxed, br) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), if pickable { egui::Sense::click() } else { egui::Sense::hover() });
+                    let (boxed, br) =
+                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), if pickable { egui::Sense::click() } else { egui::Sense::hover() });
                     let stroke = if pickable && br.hovered() { pal.accent } else { pal.border };
                     ui.painter().rect(boxed, egui::CornerRadius::same(10), pal.bg, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
                     let mut shown = false;
@@ -449,7 +455,10 @@ impl App {
                     ui.add_space(14.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                        if e.is_dir_like() && self.info.dir_size.is_none() && crate::widgets::btn(ui, &pal, Some("@drive"), tr("Calculate size"), crate::widgets::Btn::Normal, true, true).clicked() {
+                        if e.is_dir_like()
+                            && self.info.dir_size.is_none()
+                            && crate::widgets::btn(ui, &pal, Some("@drive"), tr("Calculate size"), crate::widgets::Btn::Normal, true, true).clicked()
+                        {
                             self.info.compute_size(vec![e.path.clone()], &ctx);
                         }
                         if crate::widgets::btn(ui, &pal, Some("@link"), tr("Copy path"), crate::widgets::Btn::Normal, true, true).clicked() {
@@ -457,7 +466,14 @@ impl App {
                         }
                     });
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(if crate::vfs::is_remote(&e.path) { crate::vfs::display(&e.path) } else { fsx::tilde(&e.path) }).size(11.5).color(pal.subtle)).wrap());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(if crate::vfs::is_remote(&e.path) { crate::vfs::display(&e.path) } else { fsx::tilde(&e.path) })
+                                .size(11.5)
+                                .color(pal.subtle),
+                        )
+                        .wrap(),
+                    );
                     if !e.is_dir_like() && e.kind == fsx::Kind::File && !crate::arcfs::inside(&e.path) {
                         self.draw_checksum(ui, &e);
                     }
@@ -471,7 +487,11 @@ impl App {
 /// on the right, 6 px between rows).
 fn facts(ui: &mut egui::Ui, pal: &crate::theme::Palette, rows: &[(String, String)]) {
     let w = ui.available_width();
-    let key_w = rows.iter().map(|(k, _)| ui.painter().layout_no_wrap(k.clone(), egui::FontId::proportional(12.5), pal.subtle).size().x).fold(0.0, f32::max).min(w * 0.45);
+    let key_w = rows
+        .iter()
+        .map(|(k, _)| ui.painter().layout_no_wrap(k.clone(), egui::FontId::proportional(12.5), pal.subtle).size().x)
+        .fold(0.0, f32::max)
+        .min(w * 0.45);
     for (k, v) in rows {
         let vw = (w - key_w - 12.0).max(40.0);
         let mut job = egui::text::LayoutJob::simple(v.clone(), egui::FontId::proportional(12.5), pal.text, vw);
@@ -499,7 +519,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Checksum")).color(pal.subtle).size(12.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.info.sums_busy && self.info.sums.is_empty() && crate::widgets::btn(ui, &pal, None, tr("Compute"), crate::widgets::Btn::Normal, true, true).clicked() {
+                if !self.info.sums_busy
+                    && self.info.sums.is_empty()
+                    && crate::widgets::btn(ui, &pal, None, tr("Compute"), crate::widgets::Btn::Normal, true, true).clicked()
+                {
                     self.info.compute_sums(e, &ctx);
                 }
                 let mut algo = self.info.sum_algo;
@@ -554,7 +577,12 @@ impl App {
                 self.toast(trf("{} copied", &[&algo]), false);
             }
         }
-        ui.add(egui::TextEdit::singleline(&mut self.info.sum_cmp).hint_text(tr("Paste a checksum to compare")).font(egui::FontId::monospace(11.5)).desired_width(f32::INFINITY));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.info.sum_cmp)
+                .hint_text(tr("Paste a checksum to compare"))
+                .font(egui::FontId::monospace(11.5))
+                .desired_width(f32::INFINITY),
+        );
         match verdict(&self.info.sum_cmp, &self.info.sums) {
             None => {}
             Some(Ok(algo)) => {

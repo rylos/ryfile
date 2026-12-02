@@ -198,14 +198,30 @@ impl Pane {
 
     /// A column of another folder: `on` marks the way down. `clip` is the part shown.
     #[allow(clippy::too_many_arguments)]
-    fn side_column(&mut self, ui: &mut egui::Ui, clip: Rect, rect: Rect, dir: &Path, on: Option<&Path>, dc: &mut DrawCtx, events: &mut Vec<Event>, ctx: &egui::Context) -> Option<ColAct> {
+    fn side_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        clip: Rect,
+        rect: Rect,
+        dir: &Path,
+        on: Option<&Path>,
+        dc: &mut DrawCtx,
+        events: &mut Vec<Event>,
+        ctx: &egui::Context,
+    ) -> Option<ColAct> {
         let pal = dc.pal;
         let cfg = dc.cfg;
         let row_h = row_h(cfg);
         // the column itself: a drop target, and no menu of the pane's folder
         let bg = ui.interact(clip, egui::Id::unique(("mcol-bg", dir)), Sense::click());
         if bg.dnd_hover_payload::<DragPayload>().is_some() {
-            ui.painter_at(clip).rect(clip.shrink(1.0), CornerRadius::same(4), pal.accent.gamma_multiply(0.12), Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+            ui.painter_at(clip).rect(
+                clip.shrink(1.0),
+                CornerRadius::same(4),
+                pal.accent.gamma_multiply(0.12),
+                Stroke::new(1.5, pal.accent),
+                StrokeKind::Inside,
+            );
         }
         if let Some(p) = bg.dnd_release_payload::<DragPayload>() {
             events.push(Event::Drop { target: dir.to_path_buf(), paths: p.paths.clone() });
@@ -316,7 +332,12 @@ impl Pane {
                 let e = e.clone();
                 paint_mrow(ui, r, &e, dc.cfg, dc.pal, bg, dc.cut.contains(&e.path));
                 if vis == self.cursor && dc.focused {
-                    ui.painter().rect_stroke(r.shrink2(Vec2::new(4.5, 0.5)), CornerRadius::same(6), Stroke::new(1.0, dc.pal.accent.gamma_multiply(0.8)), StrokeKind::Inside);
+                    ui.painter().rect_stroke(
+                        r.shrink2(Vec2::new(4.5, 0.5)),
+                        CornerRadius::same(6),
+                        Stroke::new(1.0, dc.pal.accent.gamma_multiply(0.8)),
+                        StrokeKind::Inside,
+                    );
                 }
                 if renaming {
                     let left = r.left() + if dc.cfg.icons { 34.0 } else { 10.0 };

@@ -5,8 +5,8 @@
 pub mod mtp;
 pub mod sftp;
 pub mod smb;
-pub mod sshcfg;
 mod srvsvc;
+pub mod sshcfg;
 
 use std::io::{self, Read, Seek, Write};
 use std::time::Duration;
@@ -175,7 +175,13 @@ pub struct ReplaceFailed {
 /// old file goes `aside`, the new one takes its name, the old one is removed; put back when
 /// the new one could not go there. At no point is either copy deleted before the other is in
 /// place. `Ok(Some(e))`: the new file is in place, the old one stayed behind as `aside`.
-pub fn swap_in<P: ?Sized>(part: &P, target: &P, aside: &P, rename: impl Fn(&P, &P) -> io::Result<()>, remove: impl Fn(&P) -> io::Result<()>) -> Result<Option<io::Error>, ReplaceFailed> {
+pub fn swap_in<P: ?Sized>(
+    part: &P,
+    target: &P,
+    aside: &P,
+    rename: impl Fn(&P, &P) -> io::Result<()>,
+    remove: impl Fn(&P) -> io::Result<()>,
+) -> Result<Option<io::Error>, ReplaceFailed> {
     rename(target, aside).map_err(|error| ReplaceFailed { error, keep_part: false })?;
     match rename(part, target) {
         Ok(()) => Ok(remove(aside).err()),
@@ -303,7 +309,11 @@ mod tests {
             Ok(Vec::new())
         }
         fn stat(&self, p: &[String]) -> io::Result<Entry> {
-            if self.files.lock().unwrap().contains_key(&p[0]) { Ok(Entry { name: p[0].clone(), kind: 'f', size: 1, mtime: 0, mode: 0, link: false }) } else { Err(errno(libc::ENOENT)) }
+            if self.files.lock().unwrap().contains_key(&p[0]) {
+                Ok(Entry { name: p[0].clone(), kind: 'f', size: 1, mtime: 0, mode: 0, link: false })
+            } else {
+                Err(errno(libc::ENOENT))
+            }
         }
         fn reader(&self, _: &[String]) -> io::Result<Box<dyn Reader>> {
             Err(errno(libc::ENOSYS))

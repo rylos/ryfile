@@ -90,35 +90,43 @@ impl App {
             }
             let menu_r = btn(right - 30.0);
             let r = tool_button_at(ui, menu_r, G_MENU, tr("Menu"), false, &pal);
-            egui::Popup::menu(&r).frame(egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, pal.border_strong)).inner_margin(egui::Margin::same(5))).show(|ui| {
-                use crate::widgets::{menu_row, menu_sep};
-                ui.set_min_width(260.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if menu_row(ui, &pal, "@settings", tr("Settings"), "Ctrl+,", false).clicked() {
-                    self.settings_open = true;
-                }
-                if menu_row(ui, &pal, "@keyboard", tr("Keyboard shortcuts"), "F1", false).clicked() {
-                    self.keys_open = true;
-                }
-                menu_sep(ui, &pal);
-                let (g, l) = if self.cfg.show_hidden { ("@eyeOff", tr("Hide hidden files")) } else { ("@eye", tr("Show hidden files")) };
-                if menu_row(ui, &pal, g, l, "Ctrl+H", false).clicked() {
-                    self.toggle_hidden();
-                }
-                if menu_row(ui, &pal, "@split", if self.tab().panes.len() == 2 { tr("Single pane") } else { tr("Dual pane") }, "F3", false).clicked() {
-                    self.toggle_split();
-                }
-                if menu_row(ui, &pal, "@transfers", tr("Transfers"), "Ctrl+J", false).clicked() {
-                    self.drawer_open = true;
-                }
-                if menu_row(ui, &pal, "@external", tr("Default applications and file types…"), "", false).clicked() {
-                    self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
-                }
-                menu_sep(ui, &pal);
-                if menu_row(ui, &pal, "@info", tr("About ryfile"), "", false).clicked() {
-                    self.about_open = true;
-                }
-            });
+            egui::Popup::menu(&r)
+                .frame(
+                    egui::Frame::menu(ui.style())
+                        .fill(pal.surface2)
+                        .corner_radius(CornerRadius::same(10))
+                        .stroke(Stroke::new(1.0, pal.border_strong))
+                        .inner_margin(egui::Margin::same(5)),
+                )
+                .show(|ui| {
+                    use crate::widgets::{menu_row, menu_sep};
+                    ui.set_min_width(260.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if menu_row(ui, &pal, "@settings", tr("Settings"), "Ctrl+,", false).clicked() {
+                        self.settings_open = true;
+                    }
+                    if menu_row(ui, &pal, "@keyboard", tr("Keyboard shortcuts"), "F1", false).clicked() {
+                        self.keys_open = true;
+                    }
+                    menu_sep(ui, &pal);
+                    let (g, l) = if self.cfg.show_hidden { ("@eyeOff", tr("Hide hidden files")) } else { ("@eye", tr("Show hidden files")) };
+                    if menu_row(ui, &pal, g, l, "Ctrl+H", false).clicked() {
+                        self.toggle_hidden();
+                    }
+                    if menu_row(ui, &pal, "@split", if self.tab().panes.len() == 2 { tr("Single pane") } else { tr("Dual pane") }, "F3", false).clicked() {
+                        self.toggle_split();
+                    }
+                    if menu_row(ui, &pal, "@transfers", tr("Transfers"), "Ctrl+J", false).clicked() {
+                        self.drawer_open = true;
+                    }
+                    if menu_row(ui, &pal, "@external", tr("Default applications and file types…"), "", false).clicked() {
+                        self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
+                    }
+                    menu_sep(ui, &pal);
+                    if menu_row(ui, &pal, "@info", tr("About ryfile"), "", false).clicked() {
+                        self.about_open = true;
+                    }
+                });
             let xfer_r = Rect::from_min_size(Pos2::new(menu_r.left() - 4.0 - 34.0, bar.center().y - 17.0), Vec2::splat(34.0));
             self.transfer_button(ui, xfer_r);
             // the tabs, each as wide as its title (90 to 280 px), narrower when they do not fit
@@ -181,7 +189,16 @@ impl App {
                     ui.painter().rect_filled(rect, radius, pal.surface);
                     // the border on three sides, open at the bottom
                     let r = rect.shrink(0.5);
-                    let pts = vec![r.left_bottom() + Vec2::new(0.0, 1.0), r.left_top() + Vec2::new(0.0, 9.0), r.left_top() + Vec2::new(2.6, 2.6), r.left_top() + Vec2::new(9.0, 0.0), r.right_top() - Vec2::new(9.0, 0.0), r.right_top() + Vec2::new(-2.6, 2.6), r.right_top() + Vec2::new(0.0, 9.0), r.right_bottom() + Vec2::new(0.0, 1.0)];
+                    let pts = vec![
+                        r.left_bottom() + Vec2::new(0.0, 1.0),
+                        r.left_top() + Vec2::new(0.0, 9.0),
+                        r.left_top() + Vec2::new(2.6, 2.6),
+                        r.left_top() + Vec2::new(9.0, 0.0),
+                        r.right_top() - Vec2::new(9.0, 0.0),
+                        r.right_top() + Vec2::new(-2.6, 2.6),
+                        r.right_top() + Vec2::new(0.0, 9.0),
+                        r.right_bottom() + Vec2::new(0.0, 1.0),
+                    ];
                     ui.painter().add(egui::Shape::line(pts, Stroke::new(1.0, pal.border)));
                     let accent = Rect::from_min_max(Pos2::new(rect.left() + 10.0, rect.top() - 1.0), Pos2::new(rect.right() - 10.0, rect.top() + 1.0));
                     ui.painter().rect_filled(accent, CornerRadius::same(2), pal.accent);
@@ -191,7 +208,13 @@ impl App {
                 let cy = rect.center().y + if active { 0.5 } else { 0.0 };
                 let painter = ui.painter_at(Rect::from_min_max(rect.min, Pos2::new(rect.right() - 28.0, rect.bottom())));
                 painter.text(Pos2::new(rect.left() + 12.0 + 7.0, cy), Align2::CENTER_CENTER, glyph, crate::widgets::icons(14.0), tint);
-                painter.text(Pos2::new(rect.left() + 12.0 + 14.0 + 7.0, cy), Align2::LEFT_CENTER, title, font.clone(), if active || resp.hovered() { pal.text } else { pal.muted });
+                painter.text(
+                    Pos2::new(rect.left() + 12.0 + 14.0 + 7.0, cy),
+                    Align2::LEFT_CENTER,
+                    title,
+                    font.clone(),
+                    if active || resp.hovered() { pal.text } else { pal.muted },
+                );
                 let xr = Rect::from_center_size(Pos2::new(rect.right() - 6.0 - 10.0, cy), Vec2::splat(20.0));
                 let xresp = ui.interact(xr, ui.scope_id().with(("tabx", i)), Sense::click());
                 if xresp.hovered() {
@@ -363,7 +386,8 @@ impl App {
                         .desired_width(crumbs_w - 20.0)
                         .min_size(Vec2::new(crumbs_w, 30.0));
                     let r = ui.add(edit);
-                    ui.painter().set(bg, egui::epaint::RectShape::new(r.rect, CornerRadius::same(7), pal.bg, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside));
+                    ui.painter()
+                        .set(bg, egui::epaint::RectShape::new(r.rect, CornerRadius::same(7), pal.bg, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside));
                     if !r.has_focus() && !r.lost_focus() {
                         r.request_focus();
                         // the whole path selected: typing replaces it
@@ -434,7 +458,11 @@ impl App {
                         (G_FLAT, tr("Flat view: every file of the subfolders (Ctrl+Shift+F)"), p.flat),
                     ];
                     // laid out right to left: the control's own left-to-right child
-                    let seg = ui.allocate_ui_with_layout(Vec2::new(120.0, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| crate::widgets::icon_seg(ui, &pal, &items)).inner;
+                    let seg = ui
+                        .allocate_ui_with_layout(Vec2::new(120.0, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            crate::widgets::icon_seg(ui, &pal, &items)
+                        })
+                        .inner;
                     match seg {
                         Some(0) => p.set_view(ViewMode::List, &self.cfg, &ctx),
                         Some(1) => p.set_view(ViewMode::Grid, &self.cfg, &ctx),
@@ -450,8 +478,20 @@ impl App {
                     let p = &mut self.tabs[tab].panes[side];
                     let id = ui.scope_id().with(("filter", tab, side));
                     let focused_box = ui.memory(|m| m.has_focus(id));
-                    ui.painter().rect(rect, CornerRadius::same(7), pal.surface2, Stroke::new(1.0, if focused_box { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-                    crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(16.0, 0.0), 16.0, "@filter", if focused_box { pal.text } else { pal.muted });
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(7),
+                        pal.surface2,
+                        Stroke::new(1.0, if focused_box { pal.accent } else { pal.border }),
+                        egui::StrokeKind::Inside,
+                    );
+                    crate::widgets::glyph(
+                        ui.painter(),
+                        rect.left_center() + Vec2::new(16.0, 0.0),
+                        16.0,
+                        "@filter",
+                        if focused_box { pal.text } else { pal.muted },
+                    );
                     let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(if p.filter_open { 24.0 } else { 6.0 }, 0.0));
                     if p.filter_open {
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -494,7 +534,13 @@ impl App {
                             self.tabs[tab].panes[side].refresh(&cfg);
                         }
                     } else {
-                        ui.painter().with_clip_rect(text_rect).text(text_rect.left_center(), Align2::LEFT_CENTER, tr("Filter"), FontId::proportional(14.0), pal.subtle);
+                        ui.painter().with_clip_rect(text_rect).text(
+                            text_rect.left_center(),
+                            Align2::LEFT_CENTER,
+                            tr("Filter"),
+                            FontId::proportional(14.0),
+                            pal.subtle,
+                        );
                         if resp.on_hover_text(tr("Filter (Ctrl+F) · Enter searches the subfolders")).clicked() {
                             p.filter_open = true;
                             p.filter_focus = true;
@@ -684,271 +730,287 @@ impl App {
         // the "Sort by" row of the empty space's menu: drawn with its submenu after the menu
         let mut sort_row = None;
         let area = egui::Area::new(egui::Id::unique("ctx-menu")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(egui::Stroke::new(1.0, pal.border_strong)).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
-                ui.set_min_width(270.0);
-                ui.set_max_width(300.0);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                // rynas's menu rows: the row under the pointer filled with the selection
-                // colour, red ones for what deletes
-                let mut row = |ui: &mut egui::Ui, label: &str, key: &str, danger: bool| -> bool {
-                    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(270.0, 300.0), 30.0), egui::Sense::click());
-                    let hot = r.hovered();
-                    if hot {
-                        let fill = if danger { pal.crit.gamma_multiply(0.18) } else { pal.sel };
-                        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-                    }
-                    let fg = if danger { pal.crit } else { pal.text };
-                    let icon = menu_icon(label);
-                    if !icon.is_empty() {
-                        let ic = if danger { pal.crit } else if hot { pal.text } else { pal.muted };
-                        crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(19.0, 0.0), 16.0, icon, ic);
-                    }
-                    // the label stays English for the icon and the colour: translated only here
-                    let text = labels.get(label).map(String::as_str).unwrap_or_else(|| tr(label));
-                    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), fg);
-                    if !key.is_empty() {
-                        let kc = if hot { pal.muted } else { pal.subtle };
-                        ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, egui::FontId::monospace(11.5), kc);
-                    }
-                    if r.clicked() {
-                        close = true;
-                    }
-                    r.clicked()
-                };
-                // separators only between rows: none first, last or twice (rynas's tidy menus)
-                let sep = std::cell::Cell::new(false);
-                let drawn = std::cell::Cell::new(false);
-                let flush = |ui: &mut egui::Ui| {
-                    if sep.get() && drawn.get() {
-                        ui.separator();
-                    }
-                    sep.set(false);
-                };
-                let mut item = |ui: &mut egui::Ui, label: &str, key: &str| -> bool {
-                    flush(ui);
-                    drawn.set(true);
-                    let danger = label.starts_with("Delete") || label.starts_with("Move to trash") || label.starts_with("Empty the trash");
-                    row(ui, label, key, danger)
-                };
-                if in_trash {
-                    if target.is_some() {
-                        if item(ui, "Restore", "") {
-                            self.restore_selection();
+            egui::Frame::menu(ui.style())
+                .fill(pal.surface2)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(egui::Stroke::new(1.0, pal.border_strong))
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    ui.set_min_width(270.0);
+                    ui.set_max_width(300.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    // rynas's menu rows: the row under the pointer filled with the selection
+                    // colour, red ones for what deletes
+                    let mut row = |ui: &mut egui::Ui, label: &str, key: &str, danger: bool| -> bool {
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(270.0, 300.0), 30.0), egui::Sense::click());
+                        let hot = r.hovered();
+                        if hot {
+                            let fill = if danger { pal.crit.gamma_multiply(0.18) } else { pal.sel };
+                            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
                         }
-                        if item(ui, "Delete permanently", "Del") {
-                            let paths = self.pane().targets();
-                            self.dialog = Dialog::ConfirmDelete { paths };
+                        let fg = if danger { pal.crit } else { pal.text };
+                        let icon = menu_icon(label);
+                        if !icon.is_empty() {
+                            let ic = if danger {
+                                pal.crit
+                            } else if hot {
+                                pal.text
+                            } else {
+                                pal.muted
+                            };
+                            crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(19.0, 0.0), 16.0, icon, ic);
+                        }
+                        // the label stays English for the icon and the colour: translated only here
+                        let text = labels.get(label).map(String::as_str).unwrap_or_else(|| tr(label));
+                        ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), fg);
+                        if !key.is_empty() {
+                            let kc = if hot { pal.muted } else { pal.subtle };
+                            ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, egui::FontId::monospace(11.5), kc);
+                        }
+                        if r.clicked() {
+                            close = true;
+                        }
+                        r.clicked()
+                    };
+                    // separators only between rows: none first, last or twice (rynas's tidy menus)
+                    let sep = std::cell::Cell::new(false);
+                    let drawn = std::cell::Cell::new(false);
+                    let flush = |ui: &mut egui::Ui| {
+                        if sep.get() && drawn.get() {
+                            ui.separator();
+                        }
+                        sep.set(false);
+                    };
+                    let mut item = |ui: &mut egui::Ui, label: &str, key: &str| -> bool {
+                        flush(ui);
+                        drawn.set(true);
+                        let danger = label.starts_with("Delete") || label.starts_with("Move to trash") || label.starts_with("Empty the trash");
+                        row(ui, label, key, danger)
+                    };
+                    if in_trash {
+                        if target.is_some() {
+                            if item(ui, "Restore", "") {
+                                self.restore_selection();
+                            }
+                            if item(ui, "Delete permanently", "Del") {
+                                let paths = self.pane().targets();
+                                self.dialog = Dialog::ConfirmDelete { paths };
+                            }
+                            sep.set(true);
+                        }
+                        if item(ui, "Empty the trash", "") {
+                            self.dialog = Dialog::ConfirmEmptyTrash;
+                        }
+                        return;
+                    }
+                    let remote = self.pane().dir().is_some_and(crate::vfs::is_remote);
+                    if let Some(t) = &target {
+                        let is_dir = if remote || arch { entries.iter().any(|e| &e.path == t && e.is_dir_like()) } else { t.is_dir() };
+                        // an archive that opens as a folder
+                        let enter = single && entries.iter().any(|e| &e.path == t && crate::arcfs::browsable(e));
+                        if !single {
+                            // rynas's title row: how many items the rows act on
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                ui.label(RichText::new(trf("{} items selected", &[&entries.len()])).size(12.0).strong().color(pal.subtle));
+                            });
+                            ui.add_space(3.0);
+                        }
+                        if item(ui, "Open", "Enter") {
+                            self.open_selection();
+                        }
+                        if (is_dir || enter) && single && item(ui, "Open in new tab", "Ctrl+Enter") {
+                            crate::arcfs::remember(t);
+                            self.add_tab(Loc::Dir(t.clone()), None);
+                        }
+                        if is_dir && single && other_pane && item(ui, "Open in the other pane", "") {
+                            self.open_in_other_pane(t.clone());
+                        }
+                        if !is_dir && item(ui, "Open with…", "") {
+                            let files = self.pane().targets();
+                            self.open_with(files);
+                        }
+                        if !is_dir && single && !arch && item(ui, "Edit", "") {
+                            self.edit_file(t.clone());
+                        }
+                        if item(ui, "Quick preview", "Space") {
+                            self.preview = Some(crate::preview::Preview::open(t.clone(), pal.dark, ctx));
+                        }
+                        // the order shared with rynas and SynoFile: open, clipboard, transfer,
+                        // organise, tools, deletion, properties last
+                        sep.set(true);
+                        if !arch && item(ui, "Cut", "Ctrl+X") {
+                            self.set_clip(true);
+                        }
+                        if item(ui, "Copy", "Ctrl+C") {
+                            self.set_clip(false);
+                        }
+                        if is_dir && single && !arch && item(ui, "Paste into folder", "") {
+                            self.paste(Some(t.clone()), false);
                         }
                         sep.set(true);
-                    }
-                    if item(ui, "Empty the trash", "") {
-                        self.dialog = Dialog::ConfirmEmptyTrash;
-                    }
-                    return;
-                }
-                let remote = self.pane().dir().is_some_and(crate::vfs::is_remote);
-                if let Some(t) = &target {
-                    let is_dir = if remote || arch { entries.iter().any(|e| &e.path == t && e.is_dir_like()) } else { t.is_dir() };
-                    // an archive that opens as a folder
-                    let enter = single && entries.iter().any(|e| &e.path == t && crate::arcfs::browsable(e));
-                    if !single {
-                        // rynas's title row: how many items the rows act on
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(10.0);
-                            ui.label(RichText::new(trf("{} items selected", &[&entries.len()])).size(12.0).strong().color(pal.subtle));
-                        });
-                        ui.add_space(3.0);
-                    }
-                    if item(ui, "Open", "Enter") {
-                        self.open_selection();
-                    }
-                    if (is_dir || enter) && single && item(ui, "Open in new tab", "Ctrl+Enter") {
-                        crate::arcfs::remember(t);
-                        self.add_tab(Loc::Dir(t.clone()), None);
-                    }
-                    if is_dir && single && other_pane && item(ui, "Open in the other pane", "") {
-                        self.open_in_other_pane(t.clone());
-                    }
-                    if !is_dir && item(ui, "Open with…", "") {
-                        let files = self.pane().targets();
-                        self.open_with(files);
-                    }
-                    if !is_dir && single && !arch && item(ui, "Edit", "") {
-                        self.edit_file(t.clone());
-                    }
-                    if item(ui, "Quick preview", "Space") {
-                        self.preview = Some(crate::preview::Preview::open(t.clone(), pal.dark, ctx));
-                    }
-                    // the order shared with rynas and SynoFile: open, clipboard, transfer,
-                    // organise, tools, deletion, properties last
-                    sep.set(true);
-                    if !arch && item(ui, "Cut", "Ctrl+X") {
-                        self.set_clip(true);
-                    }
-                    if item(ui, "Copy", "Ctrl+C") {
-                        self.set_clip(false);
-                    }
-                    if is_dir && single && !arch && item(ui, "Paste into folder", "") {
-                        self.paste(Some(t.clone()), false);
-                    }
-                    sep.set(true);
-                    if self.other_pane_dir().is_some() {
-                        if item(ui, "Copy to other pane", "F5") {
-                            self.send_to_other_pane(Op::Copy, false);
+                        if self.other_pane_dir().is_some() {
+                            if item(ui, "Copy to other pane", "F5") {
+                                self.send_to_other_pane(Op::Copy, false);
+                            }
+                            if !arch && item(ui, "Move to other pane", "F6") {
+                                self.send_to_other_pane(Op::Move, false);
+                            }
+                        } else {
+                            if item(ui, "Copy to…", "F5") {
+                                self.send_to_other_pane(Op::Copy, false);
+                            }
+                            if !arch && item(ui, "Move to…", "F6") {
+                                self.send_to_other_pane(Op::Move, false);
+                            }
                         }
-                        if !arch && item(ui, "Move to other pane", "F6") {
-                            self.send_to_other_pane(Op::Move, false);
+                        // out of an archive a copy is an extraction: nothing to verify
+                        if !arch && item(ui, "Copy with verification to…", "Shift+F5") {
+                            self.send_to_other_pane(Op::Copy, true);
+                        }
+                        if !arch && item(ui, "Move with verification to…", "Shift+F6") {
+                            self.send_to_other_pane(Op::Move, true);
+                        }
+                        // with two panes, a folder of one's own choosing still
+                        if other_pane && item(ui, "Choose folder…", "") {
+                            self.choose_folder(Op::Copy);
+                        }
+                        sep.set(true);
+                        if !arch && item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
+                            self.start_rename();
+                        }
+                        if !remote && !arch && item(ui, "Compress…", "Ctrl+E") {
+                            self.compress_selection();
+                        }
+                        if any_archive && !remote && !arch {
+                            if item(ui, "Extract to folder", "") {
+                                self.extract_selection(true);
+                            }
+                            if item(ui, "Extract here", "") {
+                                self.extract_selection(false);
+                            }
+                        }
+                        if is_dir && single {
+                            if item(ui, if self.is_favorite(t) { "Remove from favorites" } else { "Add to favorites" }, "") {
+                                self.toggle_favorite(t.clone());
+                            }
+                            if !arch && item(ui, "Change icon…", "") {
+                                self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
+                            }
+                        }
+                        sep.set(true);
+                        let dirs: Vec<PathBuf> = entries.iter().filter(|e| e.is_dir_like()).map(|e| e.path.clone()).collect();
+                        if !dirs.is_empty() && item(ui, "Compute size", "") {
+                            let paths = self.pane().targets();
+                            self.compute_sizes(Some(paths));
+                        }
+                        if is_dir && single && !arch {
+                            if !remote && item(ui, "Analyze space", "") {
+                                self.space_of(t.clone());
+                            }
+                            if item(ui, "Find duplicates…", "") {
+                                self.find_duplicates(t.clone());
+                            }
+                        }
+                        if item(ui, "Copy path", "Ctrl+Shift+C") {
+                            self.copy_paths_text();
+                        }
+                        if crate::tools::netpath::has(t) {
+                            if item(ui, "Copy network path", "") {
+                                self.copy_network_paths(false);
+                            }
+                            if item(ui, "Copy smb:// address", "") {
+                                self.copy_network_paths(true);
+                            }
+                        }
+                        let mtp = crate::vfs::split(t).and_then(|(id, _)| crate::vfs::connection(&id)).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
+                        if is_dir && single && !arch && !mtp && item(ui, "Open terminal here", "") {
+                            let t = t.clone();
+                            self.terminal_at(&t);
+                        }
+                        if !arch {
+                            sep.set(true);
+                            if !remote && item(ui, "Move to trash", "Del") {
+                                self.trash_selection(false);
+                            }
+                            if item(ui, "Delete permanently", "Shift+Del") {
+                                self.trash_selection(true);
+                            }
+                        }
+                        sep.set(true);
+                        if item(ui, "Properties", "Ctrl+I") {
+                            self.cfg.info_panel = true;
                         }
                     } else {
-                        if item(ui, "Copy to…", "F5") {
-                            self.send_to_other_pane(Op::Copy, false);
+                        // an archive: nothing is made or pasted
+                        if !arch {
+                            if item(ui, "New folder…", "F7") {
+                                self.new_folder(false);
+                            }
+                            if item(ui, "New file…", "") {
+                                self.new_folder(true);
+                            }
+                            if item(ui, "Paste", "Ctrl+V") {
+                                self.paste(None, false);
+                            }
+                            if item(ui, "Paste with verification", "Ctrl+Shift+V") {
+                                self.paste(None, true);
+                            }
+                            sep.set(true);
                         }
-                        if !arch && item(ui, "Move to…", "F6") {
-                            self.send_to_other_pane(Op::Move, false);
+                        if item(ui, "Select all", "Ctrl+A") {
+                            self.pane_mut().select_all();
                         }
-                    }
-                    // out of an archive a copy is an extraction: nothing to verify
-                    if !arch && item(ui, "Copy with verification to…", "Shift+F5") {
-                        self.send_to_other_pane(Op::Copy, true);
-                    }
-                    if !arch && item(ui, "Move with verification to…", "Shift+F6") {
-                        self.send_to_other_pane(Op::Move, true);
-                    }
-                    // with two panes, a folder of one's own choosing still
-                    if other_pane && item(ui, "Choose folder…", "") {
-                        self.choose_folder(Op::Copy);
-                    }
-                    sep.set(true);
-                    if !arch && item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
-                        self.start_rename();
-                    }
-                    if !remote && !arch && item(ui, "Compress…", "Ctrl+E") {
-                        self.compress_selection();
-                    }
-                    if any_archive && !remote && !arch {
-                        if item(ui, "Extract to folder", "") {
-                            self.extract_selection(true);
+                        if item(ui, "Invert selection", "Ctrl+Shift+I") {
+                            self.pane_mut().invert_selection();
                         }
-                        if item(ui, "Extract here", "") {
-                            self.extract_selection(false);
-                        }
-                    }
-                    if is_dir && single {
-                        if item(ui, if self.is_favorite(t) { "Remove from favorites" } else { "Add to favorites" }, "") {
-                            self.toggle_favorite(t.clone());
-                        }
-                        if !arch && item(ui, "Change icon…", "") {
-                            self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
-                        }
-                    }
-                    sep.set(true);
-                    let dirs: Vec<PathBuf> = entries.iter().filter(|e| e.is_dir_like()).map(|e| e.path.clone()).collect();
-                    if !dirs.is_empty() && item(ui, "Compute size", "") {
-                        let paths = self.pane().targets();
-                        self.compute_sizes(Some(paths));
-                    }
-                    if is_dir && single && !arch {
-                        if !remote && item(ui, "Analyze space", "") {
-                            self.space_of(t.clone());
-                        }
-                        if item(ui, "Find duplicates…", "") {
-                            self.find_duplicates(t.clone());
-                        }
-                    }
-                    if item(ui, "Copy path", "Ctrl+Shift+C") {
-                        self.copy_paths_text();
-                    }
-                    if crate::tools::netpath::has(t) {
-                        if item(ui, "Copy network path", "") {
-                            self.copy_network_paths(false);
-                        }
-                        if item(ui, "Copy smb:// address", "") {
-                            self.copy_network_paths(true);
-                        }
-                    }
-                    let mtp = crate::vfs::split(t).and_then(|(id, _)| crate::vfs::connection(&id)).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
-                    if is_dir && single && !arch && !mtp && item(ui, "Open terminal here", "") {
-                        let t = t.clone();
-                        self.terminal_at(&t);
-                    }
-                    if !arch {
-                        sep.set(true);
-                        if !remote && item(ui, "Move to trash", "Del") {
-                            self.trash_selection(false);
-                        }
-                        if item(ui, "Delete permanently", "Shift+Del") {
-                            self.trash_selection(true);
-                        }
-                    }
-                    sep.set(true);
-                    if item(ui, "Properties", "Ctrl+I") {
-                        self.cfg.info_panel = true;
-                    }
-                } else {
-                    // an archive: nothing is made or pasted
-                    if !arch {
-                        if item(ui, "New folder…", "F7") {
-                            self.new_folder(false);
-                        }
-                        if item(ui, "New file…", "") {
-                            self.new_folder(true);
-                        }
-                        if item(ui, "Paste", "Ctrl+V") {
-                            self.paste(None, false);
-                        }
-                        if item(ui, "Paste with verification", "Ctrl+Shift+V") {
-                            self.paste(None, true);
+                        if item(ui, "Select by pattern…", "+") {
+                            self.dialog = Dialog::SelectPattern { add: true, pattern: "*".into(), fresh: true };
                         }
                         sep.set(true);
-                    }
-                    if item(ui, "Select all", "Ctrl+A") {
-                        self.pane_mut().select_all();
-                    }
-                    if item(ui, "Invert selection", "Ctrl+Shift+I") {
-                        self.pane_mut().invert_selection();
-                    }
-                    if item(ui, "Select by pattern…", "+") {
-                        self.dialog = Dialog::SelectPattern { add: true, pattern: "*".into(), fresh: true };
-                    }
-                    sep.set(true);
-                    flush(ui);
-                    drawn.set(true);
-                    sort_row = Some(ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(270.0, 300.0), 30.0), Sense::hover()).0);
-                    if item(ui, "Compute folder sizes", "") {
-                        self.compute_sizes(None);
-                    }
-                    sep.set(true);
-                    let mtp = self.pane().dir().and_then(crate::vfs::split).and_then(|(id, _)| crate::vfs::connection(&id)).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
-                    if !mtp && !arch && item(ui, "Open terminal here", "F4") {
-                        self.terminal_here();
-                    }
-                    if let Some(d) = self.pane().dir().map(Path::to_path_buf) {
-                        if !remote && !arch && item(ui, "Analyze space", "") {
-                            self.space_of(d.clone());
+                        flush(ui);
+                        drawn.set(true);
+                        sort_row = Some(ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(270.0, 300.0), 30.0), Sense::hover()).0);
+                        if item(ui, "Compute folder sizes", "") {
+                            self.compute_sizes(None);
                         }
-                        if d.parent().is_some() && item(ui, "Copy folder path", "") {
-                            self.copy_folder_path();
+                        sep.set(true);
+                        let mtp = self
+                            .pane()
+                            .dir()
+                            .and_then(crate::vfs::split)
+                            .and_then(|(id, _)| crate::vfs::connection(&id))
+                            .is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
+                        if !mtp && !arch && item(ui, "Open terminal here", "F4") {
+                            self.terminal_here();
                         }
-                        if !arch && item(ui, "Find duplicates…", "") {
-                            self.find_duplicates(d.clone());
+                        if let Some(d) = self.pane().dir().map(Path::to_path_buf) {
+                            if !remote && !arch && item(ui, "Analyze space", "") {
+                                self.space_of(d.clone());
+                            }
+                            if d.parent().is_some() && item(ui, "Copy folder path", "") {
+                                self.copy_folder_path();
+                            }
+                            if !arch && item(ui, "Find duplicates…", "") {
+                                self.find_duplicates(d.clone());
+                            }
+                            if self.tab().panes.len() == 2 && !arch && item(ui, "Synchronize folders…", "") {
+                                self.start_sync();
+                            }
+                            if item(ui, if self.is_favorite(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {
+                                self.toggle_favorite(d);
+                            }
                         }
-                        if self.tab().panes.len() == 2 && !arch && item(ui, "Synchronize folders…", "") {
-                            self.start_sync();
+                        if item(ui, if self.cfg.show_hidden { "Hide hidden files" } else { "Show hidden files" }, "Ctrl+H") {
+                            self.toggle_hidden();
                         }
-                        if item(ui, if self.is_favorite(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {
-                            self.toggle_favorite(d);
+                        if item(ui, "Reload", "Ctrl+R") {
+                            let c = ctx.clone();
+                            self.pane_mut().reload(&c);
                         }
                     }
-                    if item(ui, if self.cfg.show_hidden { "Hide hidden files" } else { "Show hidden files" }, "Ctrl+H") {
-                        self.toggle_hidden();
-                    }
-                    if item(ui, "Reload", "Ctrl+R") {
-                        let c = ctx.clone();
-                        self.pane_mut().reload(&c);
-                    }
-                }
-            });
+                });
         });
         if let Some(r) = sort_row
             && self.sort_row(ctx, r)

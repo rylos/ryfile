@@ -43,7 +43,15 @@ fn data_dirs() -> Vec<PathBuf> {
 fn parse_app(path: &Path, id: &str, lang: &str) -> Option<DesktopApp> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut in_entry = false;
-    let mut a = DesktopApp { id: id.to_string(), name: String::new(), icon: String::new(), exec: String::new(), categories: Vec::new(), mimes: Vec::new(), no_display: false };
+    let mut a = DesktopApp {
+        id: id.to_string(),
+        name: String::new(),
+        icon: String::new(),
+        exec: String::new(),
+        categories: Vec::new(),
+        mimes: Vec::new(),
+        no_display: false,
+    };
     let mut local = None;
     let mut hidden = false;
     for line in text.lines() {
@@ -344,7 +352,11 @@ pub fn mime_types(lang: &str) -> Vec<MimeType> {
             }
             if let Ok(xml) = std::fs::read_to_string(d.join(format!("mime/{name}.xml"))) {
                 if mt.comment.is_empty() {
-                    mt.comment = (!lang.is_empty()).then(|| xml_text(&xml, "comment", Some(lang))).flatten().or_else(|| xml_text(&xml, "comment", None)).unwrap_or_default();
+                    mt.comment = (!lang.is_empty())
+                        .then(|| xml_text(&xml, "comment", Some(lang)))
+                        .flatten()
+                        .or_else(|| xml_text(&xml, "comment", None))
+                        .unwrap_or_default();
                 }
                 if mt.icon.is_empty()
                     && let Some(i) = xml.find("<icon name=\"")
@@ -370,7 +382,9 @@ pub fn write_type(name: &str, comment: &str, patterns: &[String], icon: &str) ->
     }
     let dir = data_home().join("mime/packages");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- ryfile: the user's own definition -->\n<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n");
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- ryfile: the user's own definition -->\n<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n",
+    );
     xml.push_str(&format!("  <mime-type type=\"{}\">\n", escape(name)));
     if !comment.is_empty() {
         xml.push_str(&format!("    <comment>{}</comment>\n", escape(comment)));
@@ -416,11 +430,23 @@ pub struct Component {
 
 /// KDE's list (kcm_componentchooser), the same types for each.
 pub const COMPONENTS: &[Component] = &[
-    Component { key: "browser", label: "Web browser", main: "x-scheme-handler/http", category: "WebBrowser", mimes: &["x-scheme-handler/http", "x-scheme-handler/https"] },
+    Component {
+        key: "browser",
+        label: "Web browser",
+        main: "x-scheme-handler/http",
+        category: "WebBrowser",
+        mimes: &["x-scheme-handler/http", "x-scheme-handler/https"],
+    },
     Component { key: "filemanager", label: "File manager", main: "inode/directory", category: "FileManager", mimes: &["inode/directory"] },
     Component { key: "email", label: "Email client", main: "x-scheme-handler/mailto", category: "Email", mimes: &["x-scheme-handler/mailto"] },
     Component { key: "terminal", label: "Terminal emulator", main: "", category: "TerminalEmulator", mimes: &[] },
-    Component { key: "texteditor", label: "Text editor", main: "text/plain", category: "TextEditor", mimes: &["text/plain", "text/x-cmake", "text/markdown", "application/x-docbook+xml", "application/json", "application/x-yaml"] },
+    Component {
+        key: "texteditor",
+        label: "Text editor",
+        main: "text/plain",
+        category: "TextEditor",
+        mimes: &["text/plain", "text/x-cmake", "text/markdown", "application/x-docbook+xml", "application/json", "application/x-yaml"],
+    },
     Component {
         key: "image",
         label: "Image viewer",
@@ -527,7 +553,8 @@ pub const COMPONENTS: &[Component] = &[
 pub fn candidates<'a>(c: &Component, apps: &'a [DesktopApp]) -> Vec<&'a DesktopApp> {
     apps.iter()
         .filter(|a| {
-            (!c.main.is_empty() && a.mimes.iter().any(|m| m == c.main)) || (!c.category.is_empty() && a.categories.iter().any(|x| x == c.category) && (c.main.is_empty() || !a.no_display))
+            (!c.main.is_empty() && a.mimes.iter().any(|m| m == c.main))
+                || (!c.category.is_empty() && a.categories.iter().any(|x| x == c.category) && (c.main.is_empty() || !a.no_display))
         })
         .collect()
 }
@@ -594,7 +621,9 @@ fn set_file_manager_service(app: &str, apps: &[DesktopApp]) -> Result<(), String
             for e in rd.flatten() {
                 let Ok(t) = std::fs::read_to_string(e.path()) else { continue };
                 let claims = t.lines().any(|l| l.trim() == "Name=org.freedesktop.FileManager1");
-                let runs = bin.as_deref().is_some_and(|b| t.lines().any(|l| l.starts_with("Exec=") && l.split_whitespace().next().is_some_and(|x| x.rsplit('/').next() == Some(b))));
+                let runs = bin
+                    .as_deref()
+                    .is_some_and(|b| t.lines().any(|l| l.starts_with("Exec=") && l.split_whitespace().next().is_some_and(|x| x.rsplit('/').next() == Some(b))));
                 if claims && runs {
                     found = Some(t);
                 }
@@ -620,7 +649,10 @@ fn set_file_manager_service(app: &str, apps: &[DesktopApp]) -> Result<(), String
 }
 
 fn dirs_data_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
 }
 
 // ---- the terminal ----
@@ -693,7 +725,8 @@ mod tests {
     #[test]
     fn mimeapps_edits_keep_the_rest() {
         let p = std::env::temp_dir().join(format!("ryfile-mimeapps-{}", std::process::id()));
-        std::fs::write(&p, "# mine\n[Default Applications]\ntext/plain=kate.desktop;\n\n[Added Associations]\nimage/png=gwenview.desktop;gimp.desktop;\n").unwrap();
+        std::fs::write(&p, "# mine\n[Default Applications]\ntext/plain=kate.desktop;\n\n[Added Associations]\nimage/png=gwenview.desktop;gimp.desktop;\n")
+            .unwrap();
         let mut m = MimeApps::at(p.clone());
         assert_eq!(m.get(ADDED, "image/png"), vec!["gwenview.desktop", "gimp.desktop"]);
         m.set(DEFAULTS, "text/plain", &["code.desktop".into()]);

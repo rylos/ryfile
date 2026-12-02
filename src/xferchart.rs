@@ -136,7 +136,16 @@ pub fn pct_text(pct: f64, done: bool) -> String {
 
 /// A count per second (items): two decimals below 1, one below 10, whole above.
 pub fn per_second(n: f64) -> String {
-    num(n, if n < 1.0 { 2 } else if n < 10.0 { 1 } else { 0 })
+    num(
+        n,
+        if n < 1.0 {
+            2
+        } else if n < 10.0 {
+            1
+        } else {
+            0
+        },
+    )
 }
 
 /// "1:05", "1:02:03": a moment of the chart.
@@ -570,15 +579,7 @@ mod tests {
 
     fn progress(samples: Vec<Sample>) -> Progress {
         let last = *samples.last().unwrap();
-        Progress {
-            status: Status::Running,
-            total_bytes: 100_000_000,
-            done_bytes: last[1],
-            free_bytes: last[4],
-            total_files: 1,
-            samples,
-            ..Default::default()
-        }
+        Progress { status: Status::Running, total_bytes: 100_000_000, done_bytes: last[1], free_bytes: last[4], total_files: 1, samples, ..Default::default() }
     }
 
     #[test]

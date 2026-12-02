@@ -115,7 +115,9 @@ fn answer(mut conn: TcpStream, fs: &Mutex<Box<dyn crate::remote::Fs>>, parts: &[
     };
     let n = if len == 0 { 0 } else { end.saturating_sub(start) + 1 };
     let hdr = if range.is_some() {
-        format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {n}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n")
+        format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: {n}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
+        )
     } else {
         format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nAccept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n")
     };

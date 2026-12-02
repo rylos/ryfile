@@ -92,7 +92,10 @@ pub fn open(f: &Found) -> std::io::Result<()> {
     let fd: OwnedFd = file.into();
     let usb = Usb::open(fd, f.interface).map_err(|e| {
         if e.to_string().contains("busy") || e.raw_os_error() == Some(libc::EBUSY) {
-            std::io::Error::new(std::io::ErrorKind::ResourceBusy, t!("the device is in use by another program (a gvfs or KDE file manager): close it there first"))
+            std::io::Error::new(
+                std::io::ErrorKind::ResourceBusy,
+                t!("the device is in use by another program (a gvfs or KDE file manager): close it there first"),
+            )
         } else {
             e
         }

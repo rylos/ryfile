@@ -32,10 +32,16 @@ fn broken(detail: impl std::fmt::Display) -> io::Error {
 /// The error the broker sent, as the file manager words it.
 fn device_error(e: io::Error) -> io::Error {
     match proto::errno_of(&e) {
-        Some(libc::ENOMEDIUM) => crate::rcore::fsops::coded(io::ErrorKind::PermissionDenied, crate::rcore::error_codes::DEVICE_LOCKED, t!("the device shows no storage: unlock it and allow file transfer")),
+        Some(libc::ENOMEDIUM) => crate::rcore::fsops::coded(
+            io::ErrorKind::PermissionDenied,
+            crate::rcore::error_codes::DEVICE_LOCKED,
+            t!("the device shows no storage: unlock it and allow file transfer"),
+        ),
         Some(libc::ENODEV) => broken(t!("the device was disconnected")),
         // a file past 4 GiB whose size the device cannot tell, or one its storage refuses
-        Some(libc::EFBIG) => crate::rcore::fsops::coded(io::ErrorKind::Other, crate::rcore::error_codes::PAYLOAD_TOO_LARGE, t!("the file is too large for the device")),
+        Some(libc::EFBIG) => {
+            crate::rcore::fsops::coded(io::ErrorKind::Other, crate::rcore::error_codes::PAYLOAD_TOO_LARGE, t!("the file is too large for the device"))
+        }
         Some(n) => io::Error::from_raw_os_error(n),
         None => e,
     }
@@ -321,4 +327,3 @@ impl Drop for MtpWriter {
         }
     }
 }
-

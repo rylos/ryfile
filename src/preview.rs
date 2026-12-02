@@ -20,8 +20,15 @@ pub type Line = Vec<(Color32, String)>;
 
 pub enum Content {
     Loading,
-    Image { tex: TextureHandle, w: u32, h: u32 },
-    Text { lines: Vec<Line>, truncated: bool },
+    Image {
+        tex: TextureHandle,
+        w: u32,
+        h: u32,
+    },
+    Text {
+        lines: Vec<Line>,
+        truncated: bool,
+    },
     Nothing(String),
     /// an archive: what is inside, at a glance (rynas's `.ql-archive`); Enter opens it
     Archive(ArchiveLook),
@@ -426,7 +433,13 @@ impl App {
                                 if i >= n {
                                     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), line_h), Sense::hover());
                                     if i == n + 1 {
-                                        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, format!("… {}", tr("Only the first megabyte is shown")), font.clone(), QL_SMALL);
+                                        ui.painter().text(
+                                            rect.left_center(),
+                                            Align2::LEFT_CENTER,
+                                            format!("… {}", tr("Only the first megabyte is shown")),
+                                            font.clone(),
+                                            QL_SMALL,
+                                        );
                                     }
                                     continue;
                                 }
@@ -476,7 +489,8 @@ impl App {
                             if resp.hovered() || pv.dragging {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                             }
-                            let (pressed, down, shift, ptr) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.interact_pos()));
+                            let (pressed, down, shift, ptr) =
+                                ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.interact_pos()));
                             if let Some(p) = ptr {
                                 if pressed && resp.hovered() {
                                     let at = pos_at(ui, p);
@@ -584,54 +598,57 @@ fn archive_look(ui: &mut egui::Ui, body: Rect, a: &ArchiveLook, entry: Option<&E
     let w = body.width().min(640.0);
     let area = Rect::from_min_size(Pos2::new(body.center().x - w / 2.0, body.top() + 8.0), Vec2::new(w, body.height() - 16.0));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
-    egui::Frame::NONE.fill(QL_PRE).stroke(Stroke::new(1.0, QL_BORDER)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(14)).show(&mut ui, |ui| {
-        ui.set_width(w - 28.0);
-        ui.horizontal(|ui| {
-            let glyph = entry.map(crate::icons::glyph).unwrap_or("@archive");
-            ui.label(egui::RichText::new(glyph).font(icon_font(30.0)).color(QL_ICON));
-            ui.vertical(|ui| {
-                let name = entry.map(|e| e.name.clone()).unwrap_or_default();
-                ui.label(egui::RichText::new(name).font(FontId::new(14.0, FontFamily::Name("bold".into()))).color(QL_TEXT));
-                let (files, dirs, bytes) = a.totals;
-                let sum = format!(
-                    "{} · {} · {}",
-                    crate::app::plural(files as usize, "file", "files"),
-                    crate::app::plural(dirs as usize, "folder", "folders"),
-                    trf("{} unpacked", &[&crate::fsx::human(bytes)])
-                );
-                ui.label(egui::RichText::new(sum).size(12.0).color(QL_SMALL));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = tr("Open as folder");
-                let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), Color32::WHITE);
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 44.0, 30.0), Sense::click());
-                let fill = if resp.hovered() { Color32::from_rgb(0x4c, 0x8d, 0xf6) } else { Color32::from_rgb(0x3b, 0x7d, 0xed) };
-                ui.painter().rect_filled(r, CornerRadius::same(7), fill);
-                crate::widgets::glyph(ui.painter(), r.left_center() + Vec2::new(16.0, 0.0), 14.0, "@forward", Color32::WHITE);
-                ui.painter().galley(Pos2::new(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
-                if resp.clicked() {
-                    clicked = true;
-                }
-            });
-        });
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            for e in &a.rows {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(crate::icons::glyph(e)).font(icon_font(15.0)).color(QL_ICON));
-                    ui.label(egui::RichText::new(&e.name).size(13.0).color(QL_TEXT));
-                    if !e.is_dir_like() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(crate::fsx::human(e.size)).size(12.0).color(QL_SMALL));
-                        });
+    egui::Frame::NONE.fill(QL_PRE).stroke(Stroke::new(1.0, QL_BORDER)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(14)).show(
+        &mut ui,
+        |ui| {
+            ui.set_width(w - 28.0);
+            ui.horizontal(|ui| {
+                let glyph = entry.map(crate::icons::glyph).unwrap_or("@archive");
+                ui.label(egui::RichText::new(glyph).font(icon_font(30.0)).color(QL_ICON));
+                ui.vertical(|ui| {
+                    let name = entry.map(|e| e.name.clone()).unwrap_or_default();
+                    ui.label(egui::RichText::new(name).font(FontId::new(14.0, FontFamily::Name("bold".into()))).color(QL_TEXT));
+                    let (files, dirs, bytes) = a.totals;
+                    let sum = format!(
+                        "{} · {} · {}",
+                        crate::app::plural(files as usize, "file", "files"),
+                        crate::app::plural(dirs as usize, "folder", "folders"),
+                        trf("{} unpacked", &[&crate::fsx::human(bytes)])
+                    );
+                    ui.label(egui::RichText::new(sum).size(12.0).color(QL_SMALL));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = tr("Open as folder");
+                    let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), Color32::WHITE);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 44.0, 30.0), Sense::click());
+                    let fill = if resp.hovered() { Color32::from_rgb(0x4c, 0x8d, 0xf6) } else { Color32::from_rgb(0x3b, 0x7d, 0xed) };
+                    ui.painter().rect_filled(r, CornerRadius::same(7), fill);
+                    crate::widgets::glyph(ui.painter(), r.left_center() + Vec2::new(16.0, 0.0), 14.0, "@forward", Color32::WHITE);
+                    ui.painter().galley(Pos2::new(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
+                    if resp.clicked() {
+                        clicked = true;
                     }
                 });
-            }
-            if a.more > 0 {
-                ui.label(egui::RichText::new(trf("{} more", &[&crate::fsx::human_count(a.more as u64)])).size(12.0).color(QL_SMALL));
-            }
-        });
-    });
+            });
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                for e in &a.rows {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(crate::icons::glyph(e)).font(icon_font(15.0)).color(QL_ICON));
+                        ui.label(egui::RichText::new(&e.name).size(13.0).color(QL_TEXT));
+                        if !e.is_dir_like() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(crate::fsx::human(e.size)).size(12.0).color(QL_SMALL));
+                            });
+                        }
+                    });
+                }
+                if a.more > 0 {
+                    ui.label(egui::RichText::new(trf("{} more", &[&crate::fsx::human_count(a.more as u64)])).size(12.0).color(QL_SMALL));
+                }
+            });
+        },
+    );
     clicked
 }
 
@@ -782,9 +799,7 @@ pub fn highlight(text: &str, name: &str, dark: bool) -> Vec<Line> {
             Ok(ranges) => out.push(
                 ranges
                     .into_iter()
-                    .map(|(st, s)| {
-                        (Color32::from_rgb(st.foreground.r, st.foreground.g, st.foreground.b), s.trim_end_matches(['\n', '\r']).to_string())
-                    })
+                    .map(|(st, s)| (Color32::from_rgb(st.foreground.r, st.foreground.g, st.foreground.b), s.trim_end_matches(['\n', '\r']).to_string()))
                     .collect(),
             ),
             Err(_) => out.push(vec![(Color32::PLACEHOLDER, line.trim_end().to_string())]),
@@ -800,7 +815,17 @@ mod tests {
     #[test]
     fn selection_copies_the_text_without_numbers() {
         let lines: Vec<Line> = vec![vec![(Color32::RED, "fn ".into()), (Color32::BLUE, "main()".into())], vec![(Color32::PLACEHOLDER, "\tx = 1;".into())]];
-        let mut pv = Preview { path: PathBuf::new(), content: Content::Text { lines, truncated: false }, rx: None, view: Default::default(), entry: None, place: None, looked: true, sel: None, dragging: false };
+        let mut pv = Preview {
+            path: PathBuf::new(),
+            content: Content::Text { lines, truncated: false },
+            rx: None,
+            view: Default::default(),
+            entry: None,
+            place: None,
+            looked: true,
+            sel: None,
+            dragging: false,
+        };
         assert_eq!(pv.selected_text(), None);
         pv.sel = Some(((1, 3), (0, 3)));
         assert_eq!(pv.selected_text().as_deref(), Some("main()\n\tx "));

@@ -758,7 +758,10 @@ pub fn usage(members: &[Member], path: &str) -> (u64, u64, u64) {
 
 /// The members a selection takes out: each one named and everything below the folders.
 pub fn wanted<'a>(members: &'a [Member], picked: &[String]) -> Vec<&'a Member> {
-    members.iter().filter(|m| picked.iter().any(|sel| m.path == *sel || (m.path.starts_with(sel.as_str()) && m.path.as_bytes().get(sel.len()) == Some(&b'/')))).collect()
+    members
+        .iter()
+        .filter(|m| picked.iter().any(|sel| m.path == *sel || (m.path.starts_with(sel.as_str()) && m.path.as_bytes().get(sel.len()) == Some(&b'/'))))
+        .collect()
 }
 
 /// The listing of `dir` when it is an archive or a folder inside one; None for any other

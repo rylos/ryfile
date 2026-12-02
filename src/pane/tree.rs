@@ -6,7 +6,6 @@
 
 use super::*;
 
-
 pub(crate) struct TreeMsg {
     generation: u64,
     path: PathBuf,

@@ -116,7 +116,14 @@ pub fn with<T>(id: &str, mut f: impl FnMut(&dyn Fs) -> io::Result<T>) -> io::Res
 /// Opens a connection; an SFTP server seen for the first time has its key remembered.
 fn open_conn(c: &Conn) -> io::Result<Box<dyn Fs>> {
     if c.kind == conns::Kind::Mtp {
-        let f = pool().mtp.read().unwrap().iter().find(|f| f.id == c.id).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, tr("the device was unplugged")))?;
+        let f = pool()
+            .mtp
+            .read()
+            .unwrap()
+            .iter()
+            .find(|f| f.id == c.id)
+            .cloned()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, tr("the device was unplugged")))?;
         crate::mtp::desktop::open(&f)?;
     }
     if c.kind == conns::Kind::Sftp {
@@ -277,7 +284,6 @@ pub fn read_head(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     }
 }
 
-
 /// A local copy of a remote file, to open it with an application or show it: in the cache,
 /// fetched again when the file changed. `max`: bigger files are refused.
 pub fn fetch(path: &Path, max: u64) -> io::Result<PathBuf> {
@@ -339,7 +345,12 @@ pub fn resolve_address(text: &str) -> Option<Result<PathBuf, Conn>> {
     }
     let want = crate::conns::parse_address(text)?;
     let all = connections();
-    let same = |c: &&Conn| c.kind == want.kind && c.host.eq_ignore_ascii_case(&want.host) && (want.port == 0 || c.port == want.port) && (want.user.is_empty() || c.user == want.user);
+    let same = |c: &&Conn| {
+        c.kind == want.kind
+            && c.host.eq_ignore_ascii_case(&want.host)
+            && (want.port == 0 || c.port == want.port)
+            && (want.user.is_empty() || c.user == want.user)
+    };
     let Some(c) = all.iter().find(same) else { return Some(Err(want)) };
     let parts: Vec<String> = want.path.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
     Some(Ok(crate::conns::join(&c.id, &parts)))

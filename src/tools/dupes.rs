@@ -523,7 +523,15 @@ impl App {
                     crate::widgets::seg(ui, &pal, &mut d.by, &[(By::Content, tr("the content (safe)")), (By::Name, tr("name and size (fast)"))]);
                     ui.add_space(10.0);
                     ui.label(RichText::new(tr("Minimum size")).color(pal.muted));
-                    let label = |m: u64| if m <= 1 { tr("any").to_string() } else if m >= 1 << 30 { format!("{} GiB", m >> 30) } else { format!("{} MiB", m >> 20) };
+                    let label = |m: u64| {
+                        if m <= 1 {
+                            tr("any").to_string()
+                        } else if m >= 1 << 30 {
+                            format!("{} GiB", m >> 30)
+                        } else {
+                            format!("{} MiB", m >> 20)
+                        }
+                    };
                     egui::ComboBox::from_id_salt("dupes-min").selected_text(label(d.min)).show_ui(ui, |ui| {
                         for m in MINS {
                             ui.selectable_value(&mut d.min, m, label(m));
@@ -616,7 +624,14 @@ impl App {
             };
             let mut go = None;
             let modal = crate::widgets::modal_block(ctx, egui::Id::unique("ryfile-dupes-confirm"), &pal, 480.0, |ui| {
-                crate::widgets::window_head(ui, &pal, "@trash", if remote { tr("Delete permanently?") } else { tr("Move to the trash?") }, crate::widgets::Tone::Danger, false);
+                crate::widgets::window_head(
+                    ui,
+                    &pal,
+                    "@trash",
+                    if remote { tr("Delete permanently?") } else { tr("Move to the trash?") },
+                    crate::widgets::Tone::Danger,
+                    false,
+                );
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let n = list.len();
                 if remote {

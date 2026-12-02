@@ -227,7 +227,12 @@ where
             }
             Packet::Extended(p) if p.request == "limits@openssh.com" => {
                 let (read, write) = script.limits.unwrap_or((0, 0));
-                let limits = russh_sftp::extensions::LimitsExtension { max_packet_len: script.packet_limit.unwrap_or(256 * 1024), max_read_len: read, max_write_len: write, max_open_handles: 16 };
+                let limits = russh_sftp::extensions::LimitsExtension {
+                    max_packet_len: script.packet_limit.unwrap_or(256 * 1024),
+                    max_read_len: read,
+                    max_write_len: write,
+                    max_open_handles: 16,
+                };
                 let data = russh_sftp::ser::to_bytes(&limits).expect("limits encode").to_vec();
                 Some(Packet::ExtendedReply(ExtendedReply { id: p.id, data }))
             }

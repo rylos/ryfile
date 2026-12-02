@@ -25,24 +25,56 @@ pub struct Entry {
 pub enum Req {
     /// the device's name and whether it can be written to
     Hello,
-    List { path: Vec<String> },
-    Stat { path: Vec<String> },
+    List {
+        path: Vec<String>,
+    },
+    Stat {
+        path: Vec<String>,
+    },
     /// a file to read: its handle and entry
-    Open { path: Vec<String> },
-    Read { handle: u32, offset: u64, len: u32 },
+    Open {
+        path: Vec<String>,
+    },
+    Read {
+        handle: u32,
+        offset: u64,
+        len: u32,
+    },
     /// a new empty file open for writing, replacing any: its handle
-    Create { path: Vec<String> },
+    Create {
+        path: Vec<String>,
+    },
     /// an existing file open for writing from `at`: its handle
-    Reopen { path: Vec<String>, at: u64 },
+    Reopen {
+        path: Vec<String>,
+        at: u64,
+    },
     /// the bytes of the frame, at `offset`
-    Write { handle: u32, offset: u64 },
-    Close { handle: u32 },
-    Mkdir { path: Vec<String> },
-    Rename { from: Vec<String>, to: Vec<String> },
-    Remove { path: Vec<String>, dir: bool },
-    Space { path: Vec<String> },
+    Write {
+        handle: u32,
+        offset: u64,
+    },
+    Close {
+        handle: u32,
+    },
+    Mkdir {
+        path: Vec<String>,
+    },
+    Rename {
+        from: Vec<String>,
+        to: Vec<String>,
+    },
+    Remove {
+        path: Vec<String>,
+        dir: bool,
+    },
+    Space {
+        path: Vec<String>,
+    },
     /// whether the device and the storage `path` is on can be written to
-    Writable { path: Vec<String> },
+    Writable {
+        path: Vec<String>,
+    },
 }
 
 /// An answer: `ok` with the value, or the error number and a message.

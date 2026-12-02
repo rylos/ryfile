@@ -31,14 +31,22 @@ pub enum Op {
     Move,
     Trash,
     Delete,
-    Compress { name: String, format: crate::archive::Format, level: crate::archive::Level },
-    Extract { into_folder: bool },
+    Compress {
+        name: String,
+        format: crate::archive::Format,
+        level: crate::archive::Level,
+    },
+    Extract {
+        into_folder: bool,
+    },
     /// items inside one archive (`sources`, paths below the archive file) taken out into
     /// `dest`, as rynas's copy out of an archive: an extraction of those members
     ExtractMembers,
     /// the synchronization of two folders: every source lies below `base` and lands at the
     /// same relative path below `dest`, over what is there (its old version to the trash)
-    Sync { base: PathBuf },
+    Sync {
+        base: PathBuf,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -437,7 +445,14 @@ impl Ctx<'_> {
             Ok(m) => m,
             Err(_) => return Ok(Some(dst.to_path_buf())),
         };
-        let info = ConflictInfo { src: shown.to_path_buf(), dst: dst.to_path_buf(), src_size: sm.len(), src_mtime: sm.mtime(), dst_size: dm.len(), dst_mtime: dm.mtime() };
+        let info = ConflictInfo {
+            src: shown.to_path_buf(),
+            dst: dst.to_path_buf(),
+            src_size: sm.len(),
+            src_mtime: sm.mtime(),
+            dst_size: dm.len(),
+            dst_mtime: dm.mtime(),
+        };
         let answer = self.ask(info)?;
         Ok(match answer {
             Answer::Overwrite => Some(dst.to_path_buf()),
@@ -1579,7 +1594,9 @@ fn extract_members(cx: &mut Ctx) -> R<()> {
     let work = if remote_dest { crate::config::cache_dir().join("ryfile/extract") } else { spec.dest.clone() };
     let staging = part_name(&work.join(&name));
     let list = staging.with_extension("list");
-    let made = fs::create_dir_all(&work).and_then(|_| fs::create_dir(&staging)).and_then(|_| fs::write(&list, wanted.iter().map(|m| format!("{}\n", m.raw)).collect::<String>()));
+    let made = fs::create_dir_all(&work)
+        .and_then(|_| fs::create_dir(&staging))
+        .and_then(|_| fs::write(&list, wanted.iter().map(|m| format!("{}\n", m.raw)).collect::<String>()));
     let tidy = || {
         let _ = crate::trash::remove_tree(&staging);
         let _ = fs::remove_file(&list);
@@ -1720,11 +1737,14 @@ fn extract_members(cx: &mut Ctx) -> R<()> {
         .collect();
     if remote_dest {
         // to the server from the hidden folder: the same copy as from this computer
-        let froms: Vec<PathBuf> = tops.iter().map(|(from, name)| {
-            let to = staging.join(".up").join(name);
-            let _ = fs::create_dir_all(staging.join(".up"));
-            if fsx::rename_noreplace(from, &to).is_ok() { to } else { from.clone() }
-        }).collect();
+        let froms: Vec<PathBuf> = tops
+            .iter()
+            .map(|(from, name)| {
+                let to = staging.join(".up").join(name);
+                let _ = fs::create_dir_all(staging.join(".up"));
+                if fsx::rename_noreplace(from, &to).is_ok() { to } else { from.clone() }
+            })
+            .collect();
         let r = rjobs::transfer_items(cx, &froms, &spec.dest, false);
         tidy();
         return r;
@@ -1867,7 +1887,13 @@ mod tests {
         fs::write(base.join("src/a.txt"), b"new").unwrap();
         let mut m = Manager::new(egui::Context::default());
         let p = wait(&m.start(
-            Spec { op: Op::Compress { name: "x.zip".into(), format: Default::default(), level: Default::default() }, sources: vec![base.join("src/a.txt")], dest: base.clone(), verify: false, policy: Conflict::Ask },
+            Spec {
+                op: Op::Compress { name: "x.zip".into(), format: Default::default(), level: Default::default() },
+                sources: vec![base.join("src/a.txt")],
+                dest: base.clone(),
+                verify: false,
+                policy: Conflict::Ask,
+            },
             0,
         ));
         assert_eq!(p.status, Status::Done);
@@ -1896,7 +1922,12 @@ mod tests {
         fs::write(base.join("src/d/y.txt"), b"y").unwrap();
         fs::write(base.join("src/top.txt"), b"new").unwrap();
         fs::write(base.join("src/other.txt"), b"o").unwrap();
-        let st = std::process::Command::new("7z").args(["a", "-bd", "../a.7z", "."]).current_dir(base.join("src")).stdout(std::process::Stdio::null()).status().unwrap();
+        let st = std::process::Command::new("7z")
+            .args(["a", "-bd", "../a.7z", "."])
+            .current_dir(base.join("src"))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
         assert!(st.success());
         let a = base.join("a.7z");
         crate::arcfs::remember(&a);
@@ -1905,7 +1936,10 @@ mod tests {
         fs::write(out.join("d/mine.txt"), b"m").unwrap();
         fs::write(out.join("top.txt"), b"old").unwrap();
         let mut m = Manager::new(egui::Context::default());
-        let p = wait(&m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("d"), a.join("top.txt")], dest: out.clone(), verify: false, policy: Conflict::Rename }, 0));
+        let p = wait(&m.start(
+            Spec { op: Op::ExtractMembers, sources: vec![a.join("d"), a.join("top.txt")], dest: out.clone(), verify: false, policy: Conflict::Rename },
+            0,
+        ));
         assert_eq!(p.status, Status::Done, "{:?}", p.errors);
         assert_eq!((p.total_files, p.total_bytes), (3, 5));
         assert_eq!(fs::read(out.join("d/sub/x.txt")).unwrap(), b"x");
@@ -1919,7 +1953,9 @@ mod tests {
         assert_eq!(names, ["d", "top (2).txt", "top.txt"]);
         assert!(!fs::read_dir(base).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("ryfile-part")));
         // one file deep inside, by itself
-        let p = wait(&m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("d/sub/x.txt")], dest: base.join("one"), verify: false, policy: Conflict::Ask }, 0));
+        let p = wait(
+            &m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("d/sub/x.txt")], dest: base.join("one"), verify: false, policy: Conflict::Ask }, 0),
+        );
         assert_eq!(p.status, Status::Done, "{:?}", p.errors);
         assert_eq!(fs::read(base.join("one/x.txt")).unwrap(), b"x");
     }
@@ -1937,8 +1973,17 @@ mod tests {
         fs::create_dir_all(base.join("src/d")).unwrap();
         fs::write(base.join("src/d/a.txt"), b"secret").unwrap();
         let mut made = Vec::new();
-        for (name, args) in [("p.7z", vec!["a", "-bd", "-pSECRET"]), ("ph.7z", vec!["a", "-bd", "-pSECRET", "-mhe=on"]), ("p.zip", vec!["a", "-bd", "-tzip", "-pSECRET"])] {
-            let st = std::process::Command::new("7z").args(&args).arg(format!("../{name}")).arg(".").current_dir(base.join("src")).stdout(std::process::Stdio::null()).status().unwrap();
+        for (name, args) in
+            [("p.7z", vec!["a", "-bd", "-pSECRET"]), ("ph.7z", vec!["a", "-bd", "-pSECRET", "-mhe=on"]), ("p.zip", vec!["a", "-bd", "-tzip", "-pSECRET"])]
+        {
+            let st = std::process::Command::new("7z")
+                .args(&args)
+                .arg(format!("../{name}"))
+                .arg(".")
+                .current_dir(base.join("src"))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
             assert!(st.success());
             made.push(base.join(name));
         }
@@ -1948,7 +1993,12 @@ mod tests {
             made.push(base.join("p.rar"));
         }
         // and one without a password, which comes out the first time
-        let st = std::process::Command::new("7z").args(["a", "-bd", "../open.7z", "."]).current_dir(base.join("src")).stdout(std::process::Stdio::null()).status().unwrap();
+        let st = std::process::Command::new("7z")
+            .args(["a", "-bd", "../open.7z", "."])
+            .current_dir(base.join("src"))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
         assert!(st.success());
         let out = base.join("out");
         fs::create_dir(&out).unwrap();
@@ -1994,7 +2044,15 @@ mod tests {
         fs::write(base.join("src/d/x.txt"), b"x").unwrap();
         fs::write(base.join("src/top.txt"), b"t").unwrap();
         for (name, extra) in [("a.7z", None), ("h.7z", Some("-mhe=on"))] {
-            let st = std::process::Command::new("7z").args(["a", "-bd", "-pSECRET"]).args(extra).arg(format!("../{name}")).arg(".").current_dir(base.join("src")).stdout(std::process::Stdio::null()).status().unwrap();
+            let st = std::process::Command::new("7z")
+                .args(["a", "-bd", "-pSECRET"])
+                .args(extra)
+                .arg(format!("../{name}"))
+                .arg(".")
+                .current_dir(base.join("src"))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
             assert!(st.success());
             let a = base.join(name);
             crate::arcfs::remember(&a);
@@ -2014,7 +2072,8 @@ mod tests {
             assert_eq!(p.status, Status::Done, "{name}: {:?}", p.errors);
             assert_eq!(fs::read(out.join("d/x.txt")).unwrap(), b"x", "{name}");
             // the password kept for the archive serves the next copy
-            let p = wait(&m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("top.txt")], dest: out.clone(), verify: false, policy: Conflict::Ask }, 0));
+            let p =
+                wait(&m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("top.txt")], dest: out.clone(), verify: false, policy: Conflict::Ask }, 0));
             assert_eq!(p.status, Status::Done, "{name}: {:?}", p.errors);
             assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"t", "{name}");
         }
@@ -2063,7 +2122,13 @@ mod tests {
         assert!(c.join("a/y (2).txt").exists());
         // compress
         let p = wait(&m.start(
-            Spec { op: Op::Compress { name: "out.zip".into(), format: Default::default(), level: Default::default() }, sources: vec![c.join("a")], dest: base.clone(), verify: false, policy: Conflict::Ask },
+            Spec {
+                op: Op::Compress { name: "out.zip".into(), format: Default::default(), level: Default::default() },
+                sources: vec![c.join("a")],
+                dest: base.clone(),
+                verify: false,
+                policy: Conflict::Ask,
+            },
             0,
         ));
         assert_eq!(p.status, Status::Done, "{:?}", p.errors);
@@ -2119,13 +2184,19 @@ mod tests {
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(p.moved.len(), 1);
         // down
-        let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![remote_dir.join("tree"), moved.join("sub")], dest: base.join("back"), verify: false, policy: Conflict::Ask }, 0));
+        let p = wait(&m.start(
+            Spec { op: Op::Copy, sources: vec![remote_dir.join("tree"), moved.join("sub")], dest: base.join("back"), verify: false, policy: Conflict::Ask },
+            0,
+        ));
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(fs::read(base.join("back/tree/big.bin")).unwrap(), big);
         assert_eq!(fs::read(base.join("back/sub/small.txt")).unwrap(), b"hello");
         // overwrite through a replace
         fs::write(base.join("tree/big.bin"), b"short now").unwrap();
-        let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![base.join("tree/big.bin")], dest: remote_dir.join("tree"), verify: false, policy: Conflict::Overwrite }, 0));
+        let p = wait(&m.start(
+            Spec { op: Op::Copy, sources: vec![base.join("tree/big.bin")], dest: remote_dir.join("tree"), verify: false, policy: Conflict::Overwrite },
+            0,
+        ));
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(crate::vfs::read_head(&remote_dir.join("tree/big.bin"), 100).unwrap(), b"short now");
         let names: Vec<String> = crate::vfs::list(&remote_dir.join("tree")).entries.into_iter().map(|e| e.name).collect();
@@ -2157,7 +2228,13 @@ mod tests {
         fs::write(a.join("x/y/f.txt"), b"f").unwrap();
         fs::write(a.join("whole/in/g.txt"), b"g").unwrap();
         let mut m = Manager::new(egui::Context::default());
-        let spec = Spec { op: Op::Sync { base: a.clone() }, sources: vec![a.join("x/y/f.txt"), a.join("whole")], dest: b.clone(), verify: false, policy: Conflict::Overwrite };
+        let spec = Spec {
+            op: Op::Sync { base: a.clone() },
+            sources: vec![a.join("x/y/f.txt"), a.join("whole")],
+            dest: b.clone(),
+            verify: false,
+            policy: Conflict::Overwrite,
+        };
         let p = wait(&m.start(spec, 0));
         assert_eq!(p.status, Status::Done, "{:?}", p.errors);
         assert_eq!(fs::read(b.join("x/y/f.txt")).unwrap(), b"f");
@@ -2185,7 +2262,10 @@ mod tests {
         }
         let out = base.join("out");
         fs::create_dir(&out).unwrap();
-        let p = wait(&m.start(Spec { op: Op::Extract { into_folder: true }, sources: vec![base.join("pack.tar.zst")], dest: out.clone(), verify: false, policy: Conflict::Ask }, 0));
+        let p = wait(&m.start(
+            Spec { op: Op::Extract { into_folder: true }, sources: vec![base.join("pack.tar.zst")], dest: out.clone(), verify: false, policy: Conflict::Ask },
+            0,
+        ));
         assert_eq!(p.status, Status::Done, "{:?}", p.errors);
         let run = out.join("pack/pack/sub/run.sh");
         assert_eq!(fs::read(&run).unwrap(), b"#!/bin/sh\necho hi\n");

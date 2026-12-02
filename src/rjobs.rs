@@ -88,7 +88,9 @@ impl Sides {
 
     fn children(&self, p: &Path) -> io::Result<Vec<(String, Meta)>> {
         match crate::vfs::split(p) {
-            Some((id, parts)) => Ok(self.get(&id).list(&parts)?.into_iter().filter(|e| remote::plain_name(&e.name)).map(|e| (e.name.clone(), remote_meta(&e))).collect()),
+            Some((id, parts)) => {
+                Ok(self.get(&id).list(&parts)?.into_iter().filter(|e| remote::plain_name(&e.name)).map(|e| (e.name.clone(), remote_meta(&e))).collect())
+            }
             None => {
                 let mut v = Vec::new();
                 for item in std::fs::read_dir(p)?.flatten() {
@@ -322,7 +324,13 @@ pub(super) fn transfer(cx: &mut Ctx) -> R<()> {
 
 /// Copies (or moves) `sources` into the folder `dest`, one side or both on a server.
 pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, moving: bool) -> R<()> {
-    let spec = super::Spec { op: if moving { Op::Move } else { Op::Copy }, sources: sources.to_vec(), dest: dest.to_path_buf(), verify: false, policy: cx.job.spec.policy };
+    let spec = super::Spec {
+        op: if moving { Op::Move } else { Op::Copy },
+        sources: sources.to_vec(),
+        dest: dest.to_path_buf(),
+        verify: false,
+        policy: cx.job.spec.policy,
+    };
     let mut sides = Sides { fss: HashMap::new() };
     for p in spec.sources.iter().chain(std::iter::once(&spec.dest)) {
         if let Err(e) = sides.ready(p) {

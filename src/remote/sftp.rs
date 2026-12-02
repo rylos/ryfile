@@ -416,7 +416,8 @@ where
     let mut session = RawSftpSession::new_with_config(Watched { inner: stream, watch: Arc::clone(&watch) }, config);
     let version = session.init().await.map_err(map)?;
     let ext = |name: &str, v: &str| version.extensions.get(name).is_some_and(|x| x == v);
-    let mut features = Features { fsync: ext(extensions::FSYNC, "1"), statvfs: ext(extensions::STATVFS, "2"), posix_rename: ext(POSIX_RENAME, "1"), ..Features::none() };
+    let mut features =
+        Features { fsync: ext(extensions::FSYNC, "1"), statvfs: ext(extensions::STATVFS, "2"), posix_rename: ext(POSIX_RENAME, "1"), ..Features::none() };
     if ext(extensions::LIMITS, "1") {
         match session.limits().await {
             Ok(l) => {
@@ -456,19 +457,20 @@ pub fn target(conn: &Conn) -> (String, u16, String, super::sshcfg::HostCfg) {
     let cfg = super::sshcfg::for_host(&name);
     let host = cfg.hostname.clone().unwrap_or(name);
     let port = if conn.port != 0 { conn.port } else { cfg.port.unwrap_or(22) };
-    let user = if !conn.user.is_empty() {
-        conn.user.clone()
-    } else {
-        cfg.user.clone().or_else(|| std::env::var("USER").ok()).unwrap_or_default()
-    };
+    let user = if !conn.user.is_empty() { conn.user.clone() } else { cfg.user.clone().or_else(|| std::env::var("USER").ok()).unwrap_or_default() };
     (host, port, user, cfg)
 }
 
 async fn try_key(session: &mut russh::client::Handle<Check>, user: &str, key: PrivateKey) -> io::Result<bool> {
     let key = Arc::new(key);
-    let hashes = if key.algorithm().is_rsa() { rsa_hashes(within(TIMEOUT, async { session.best_supported_rsa_hash().await.map_err(other) }).await?) } else { vec![None] };
+    let hashes = if key.algorithm().is_rsa() {
+        rsa_hashes(within(TIMEOUT, async { session.best_supported_rsa_hash().await.map_err(other) }).await?)
+    } else {
+        vec![None]
+    };
     for hash in hashes {
-        let result = within(TIMEOUT, async { session.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::clone(&key), hash)).await.map_err(other) }).await?;
+        let result =
+            within(TIMEOUT, async { session.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::clone(&key), hash)).await.map_err(other) }).await?;
         if result.success() {
             return Ok(true);
         }
@@ -509,7 +511,13 @@ async fn auto_auth(session: &mut russh::client::Handle<Check>, conn: &Conn, user
     Ok(false)
 }
 
-async fn ssh_session(conn: &Conn, host: &str, port: u16, config: Arc<russh::client::Config>, check: Check) -> io::Result<(russh::client::Handle<Check>, russh::ChannelStream<russh::client::Msg>)> {
+async fn ssh_session(
+    conn: &Conn,
+    host: &str,
+    port: u16,
+    config: Arc<russh::client::Config>,
+    check: Check,
+) -> io::Result<(russh::client::Handle<Check>, russh::ChannelStream<russh::client::Msg>)> {
     let (_, _, user, cfg) = target(conn);
     let stream = tcp(host, port).await?;
     let mut session = match tokio::time::timeout(TIMEOUT, russh::client::connect_stream(config, stream, check)).await {
@@ -529,11 +537,16 @@ async fn ssh_session(conn: &Conn, host: &str, port: u16, config: Arc<russh::clie
         // "auto": the keys first, the password last
         _ => {
             auto_auth(&mut session, conn, &user, &cfg).await?
-                || (!conn.password.is_empty() && within(TIMEOUT, async { session.authenticate_password(&user, &conn.password).await.map_err(other) }).await?.success())
+                || (!conn.password.is_empty()
+                    && within(TIMEOUT, async { session.authenticate_password(&user, &conn.password).await.map_err(other) }).await?.success())
         }
     };
     if !ok {
-        return Err(crate::rcore::fsops::coded(io::ErrorKind::PermissionDenied, crate::rcore::error_codes::REMOTE_AUTH_FAILED, t!("the server refuses the login: wrong user name, password or key")));
+        return Err(crate::rcore::fsops::coded(
+            io::ErrorKind::PermissionDenied,
+            crate::rcore::error_codes::REMOTE_AUTH_FAILED,
+            t!("the server refuses the login: wrong user name, password or key"),
+        ));
     }
     let channel = within(TIMEOUT, async { session.channel_open_session().await.map_err(other) }).await?;
     within(TIMEOUT, async { channel.request_subsystem(true, "sftp").await.map_err(other) }).await?;
@@ -582,7 +595,13 @@ impl Sftp {
         let dir = a.is_dir();
         Entry {
             name,
-            kind: if dir { 'd' } else if a.is_symlink() { 'l' } else { 'f' },
+            kind: if dir {
+                'd'
+            } else if a.is_symlink() {
+                'l'
+            } else {
+                'f'
+            },
             size: if dir { 0 } else { a.size.unwrap_or(0) },
             mtime: a.mtime.unwrap_or(0) as i64,
             mode: a.permissions.unwrap_or(0o644) & 0o7777,
@@ -675,7 +694,18 @@ impl Fs for Sftp {
         let len = meta.size.ok_or_else(|| other(t!("the server does not tell the size of this file")))?;
         let handle = self.run(self.sftp.raw.open(p, OpenFlags::READ, FileAttributes::empty())).map_err(map)?.handle;
         let ident = Ident { size: len, mtime: meta.mtime.unwrap_or(0) as i64, change: 0 };
-        Ok(Box::new(SftpReader { rt: Arc::clone(&self.rt), session: Arc::clone(&self.sftp), handle: Some(handle), ident, len, pos: 0, block: self.features.read_block, cur: Vec::new(), cur_from: 0, pump: None }))
+        Ok(Box::new(SftpReader {
+            rt: Arc::clone(&self.rt),
+            session: Arc::clone(&self.sftp),
+            handle: Some(handle),
+            ident,
+            len,
+            pos: 0,
+            block: self.features.read_block,
+            cur: Vec::new(),
+            cur_from: 0,
+            pump: None,
+        }))
     }
 
     fn writer(&self, path: &[String], at: Option<u64>) -> io::Result<Box<dyn Writer>> {
@@ -1041,8 +1071,19 @@ impl SftpWriter {
     fn new(sftp: &Sftp, handle: String, pos: u64) -> Self {
         let pace = Pace::new(WRITES_IN_FLIGHT, sftp.features.write_block as u64);
         let handed = sftp.sftp.watch.written.load(Ordering::Relaxed);
-        let shared = Arc::new(WriteShared { state: Mutex::new(WriteState { in_flight: 0, unconfirmed: BTreeMap::new(), error: None, pace, handed }), wake: Condvar::new() });
-        Self { rt: Arc::clone(&sftp.rt), session: Arc::clone(&sftp.sftp), handle: Some(handle), pos, block: sftp.features.write_block, fsync: sftp.features.fsync, shared }
+        let shared = Arc::new(WriteShared {
+            state: Mutex::new(WriteState { in_flight: 0, unconfirmed: BTreeMap::new(), error: None, pace, handed }),
+            wake: Condvar::new(),
+        });
+        Self {
+            rt: Arc::clone(&sftp.rt),
+            session: Arc::clone(&sftp.sftp),
+            handle: Some(handle),
+            pos,
+            block: sftp.features.write_block,
+            fsync: sftp.features.fsync,
+            shared,
+        }
     }
 
     /// Hands one block over, waiting for a free place in the window.
@@ -1184,7 +1225,12 @@ pub fn import_key(text: &str, passphrase: Option<&str>) -> Result<(String, Strin
     })?;
     let public = key.public_key();
     let comment = key.comment();
-    let info = format!("{} {}{}", public.algorithm().as_str(), public.fingerprint(HashAlg::Sha256), if comment.is_empty() { String::new() } else { format!(" {comment}") });
+    let info = format!(
+        "{} {}{}",
+        public.algorithm().as_str(),
+        public.fingerprint(HashAlg::Sha256),
+        if comment.is_empty() { String::new() } else { format!(" {comment}") }
+    );
     let private = key.to_openssh(LineEnding::LF).map_err(|e| e.to_string())?.to_string();
     Ok((private, info))
 }

@@ -67,7 +67,11 @@ impl App {
         let mut close = false;
         let mut reset = false;
         let mut assoc = false;
-        let frame = egui::Frame::window(&ctx.global_style()).fill(pal.surface).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, pal.border)).inner_margin(egui::Margin::ZERO);
+        let frame = egui::Frame::window(&ctx.global_style())
+            .fill(pal.surface)
+            .corner_radius(CornerRadius::same(12))
+            .stroke(Stroke::new(1.0, pal.border))
+            .inner_margin(egui::Margin::ZERO);
         egui::Window::new(tr("Settings"))
             .id(egui::Id::unique("settings-window"))
             .title_bar(false)
@@ -113,7 +117,13 @@ impl App {
                         let c = pal.muted.gamma_multiply(0.75);
                         let x = nav_rect.center().x;
                         let font = egui::FontId::proportional(11.0);
-                        ui.painter().text(egui::pos2(x, nav_rect.bottom() - 30.0), egui::Align2::CENTER_CENTER, format!("v{}", env!("CARGO_PKG_VERSION")), font.clone(), c);
+                        ui.painter().text(
+                            egui::pos2(x, nav_rect.bottom() - 30.0),
+                            egui::Align2::CENTER_CENTER,
+                            format!("v{}", env!("CARGO_PKG_VERSION")),
+                            font.clone(),
+                            c,
+                        );
                         let name = ui.painter().layout_no_wrap("Marco Ziliani".into(), font, c);
                         let w = name.size().x + 6.0 + 13.0;
                         let y = nav_rect.bottom() - 13.0;
@@ -133,7 +143,8 @@ impl App {
                     ui.painter().vline(nav_rect.right(), nav_rect.y_range(), Stroke::new(1.0, pal.border));
                     // the page
                     let (sec_rect, _) = ui.allocate_exact_size(Vec2::new(W - 170.0, body_h), Sense::hover());
-                    let mut sec = ui.new_child(egui::UiBuilder::new().max_rect(sec_rect.shrink2(Vec2::new(18.0, 4.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+                    let mut sec =
+                        ui.new_child(egui::UiBuilder::new().max_rect(sec_rect.shrink2(Vec2::new(18.0, 4.0))).layout(egui::Layout::top_down(egui::Align::Min)));
                     egui::ScrollArea::vertical().id_salt(("settings-page", page)).auto_shrink([false, false]).show(&mut sec, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
                         // room for the scroll bar on the right
@@ -154,7 +165,8 @@ impl App {
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     ui.add_space(18.0);
-                    if ui.add(egui::Button::new(RichText::new(tr("Reset to defaults")).color(pal.muted)).frame(false).min_size(Vec2::new(0.0, 32.0))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(tr("Reset to defaults")).color(pal.muted)).frame(false).min_size(Vec2::new(0.0, 32.0))).clicked()
+                    {
                         reset = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -358,7 +370,8 @@ impl App {
     fn transfers_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let c = &mut self.cfg;
         widgets::row(ui, pal, tr("When an item already exists"), tr("The starting choice for copies and moves"), false, |ui| {
-            let opts: Vec<(Conflict, &str)> = [Conflict::Ask, Conflict::Rename, Conflict::Skip, Conflict::Overwrite, Conflict::Newer].iter().map(|k| (*k, k.label())).collect();
+            let opts: Vec<(Conflict, &str)> =
+                [Conflict::Ask, Conflict::Rename, Conflict::Skip, Conflict::Overwrite, Conflict::Newer].iter().map(|k| (*k, k.label())).collect();
             select(ui, "conflict", &mut c.conflict, &opts);
         });
         let mut limit = c.speed_limit;

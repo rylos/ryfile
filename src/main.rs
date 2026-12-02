@@ -44,6 +44,7 @@ mod open;
 mod pane;
 mod preview;
 // the clients of rynas, kept whole: some of their API is not used here yet
+mod fm1;
 #[allow(dead_code)]
 mod rcore;
 #[allow(dead_code)]
@@ -53,14 +54,13 @@ mod settings;
 mod sidebar;
 mod sideorder;
 mod space;
+mod stream;
 mod theme;
 mod thumbs;
 mod tools;
 mod transfers;
 mod trash;
 mod ui;
-mod fm1;
-mod stream;
 mod vfs;
 mod views;
 #[allow(dead_code)]

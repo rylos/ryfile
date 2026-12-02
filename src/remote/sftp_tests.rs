@@ -289,7 +289,11 @@ fn a_server_that_answers_slowly_is_never_cut_off_reading() {
     let data = file(5 << 20);
     // each reply takes 150 ms, one after the other: replies keep coming for about 3 s while
     // the requests behind them wait far longer than the watchdog's second
-    let sftp = connected_with(Script { data: data.clone(), reply_delay: Some(Duration::from_millis(150)), ..Default::default() }, Seen::default(), Duration::from_secs(1));
+    let sftp = connected_with(
+        Script { data: data.clone(), reply_delay: Some(Duration::from_millis(150)), ..Default::default() },
+        Seen::default(),
+        Duration::from_secs(1),
+    );
     let mut r = sftp.reader(&path()).unwrap();
     let start = Instant::now();
     assert!(read_all(&mut r).unwrap() == data);

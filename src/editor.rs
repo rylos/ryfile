@@ -92,7 +92,10 @@ impl Editor {
             text,
             crlf,
             read_only,
-            message: (if read_only { tr("Read-only: you have no permission to change this file").into() } else { tr("Ctrl+G: the editor's keys").into() }, false),
+            message: (
+                if read_only { tr("Read-only: you have no permission to change this file").into() } else { tr("Ctrl+G: the editor's keys").into() },
+                false,
+            ),
             ask: Ask::None,
             input: String::new(),
             find: String::new(),
@@ -323,7 +326,8 @@ impl Editor {
     pub fn draw(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let ctx = ui.ctx().clone();
         let id = egui::Id::unique("ryfile-editor");
-        let cursor = egui::TextEdit::load_state(&ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0, r.secondary.index.0)).unwrap_or((0, 0));
+        let cursor =
+            egui::TextEdit::load_state(&ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0, r.secondary.index.0)).unwrap_or((0, 0));
         let (ca, cb) = cursor;
         let editing = self.ask == Ask::None && !self.help;
         // Some(false) for an undo key of this frame, Some(true) for a redo one
@@ -465,20 +469,26 @@ impl Editor {
         let mono = FontId::monospace(13.0);
         let row_h = ui.fonts_mut(|f| f.row_height(&mono));
         // the bars at the bottom: status, then the message line
-        egui::Panel::bottom("editor-message").exact_size(24.0).frame(egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
-            self.message_line(ui, pal, ca.max(cb));
-        });
-        egui::Panel::bottom("editor-status").exact_size(22.0).frame(egui::Frame::NONE.fill(pal.surface2).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
-            let (line, col) = line_col(&self.text, ca);
-            ui.horizontal(|ui| {
-                let left = format!("{}{}{}", self.label, if self.modified() { " +" } else { "" }, if self.read_only { tr("  [read-only]") } else { "" });
-                ui.label(RichText::new(left).font(FontId::monospace(12.5)).color(pal.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let enc = if self.crlf { "UTF-8 CRLF" } else { "UTF-8" };
-                    ui.label(RichText::new(format!("{line}:{col}  │  {}  │  {enc}", self.file_type)).font(FontId::monospace(12.5)).color(pal.muted));
+        egui::Panel::bottom("editor-message").exact_size(24.0).frame(egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(8, 3))).show(
+            ui,
+            |ui| {
+                self.message_line(ui, pal, ca.max(cb));
+            },
+        );
+        egui::Panel::bottom("editor-status").exact_size(22.0).frame(egui::Frame::NONE.fill(pal.surface2).inner_margin(egui::Margin::symmetric(8, 3))).show(
+            ui,
+            |ui| {
+                let (line, col) = line_col(&self.text, ca);
+                ui.horizontal(|ui| {
+                    let left = format!("{}{}{}", self.label, if self.modified() { " +" } else { "" }, if self.read_only { tr("  [read-only]") } else { "" });
+                    ui.label(RichText::new(left).font(FontId::monospace(12.5)).color(pal.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let enc = if self.crlf { "UTF-8 CRLF" } else { "UTF-8" };
+                        ui.label(RichText::new(format!("{line}:{col}  │  {}  │  {enc}", self.file_type)).font(FontId::monospace(12.5)).color(pal.muted));
+                    });
                 });
-            });
-        });
+            },
+        );
         let (top, bottom) = self.changed();
         let n_lines = self.text.split('\n').count();
         let cur_line = line_col(&self.text, ca).0;
@@ -701,7 +711,9 @@ impl Editor {
         ui.horizontal(|ui| match self.ask {
             Ask::Find | Ask::Line => {
                 ui.label(RichText::new(if self.ask == Ask::Find { tr("Find: ") } else { tr("Line: ") }).font(FontId::monospace(12.5)).color(pal.accent));
-                let r = ui.add(egui::TextEdit::singleline(&mut self.input).font(FontId::monospace(12.5)).frame(egui::Frame::NONE).desired_width(ui.available_width()));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.input).font(FontId::monospace(12.5)).frame(egui::Frame::NONE).desired_width(ui.available_width()),
+                );
                 r.request_focus();
                 let (enter, esc, shift) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape), i.modifiers.shift));
                 if esc {
@@ -754,19 +766,26 @@ impl Editor {
             .corner_radius(10)
             .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 12 })
             .shadow(egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(90) });
-        egui::Window::new(tr("Editor keys")).id(egui::Id::unique("editor-keys")).title_bar(false).frame(frame).collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_TOP, [-10.0, 44.0]).show(ctx, |ui| {
-            ui.label(RichText::new(tr("Editor keys")).font(crate::widgets::bold(12.5)).color(pal.text));
-            ui.add_space(6.0);
-            egui::Grid::new("ed-keys").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
-                for (k, v) in rows {
-                    ui.label(RichText::new(k).font(FontId::monospace(12.5)).color(pal.subtle));
-                    ui.label(RichText::new(v).size(12.5).color(pal.text));
-                    ui.end_row();
-                }
+        egui::Window::new(tr("Editor keys"))
+            .id(egui::Id::unique("editor-keys"))
+            .title_bar(false)
+            .frame(frame)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, [-10.0, 44.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new(tr("Editor keys")).font(crate::widgets::bold(12.5)).color(pal.text));
+                ui.add_space(6.0);
+                egui::Grid::new("ed-keys").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
+                    for (k, v) in rows {
+                        ui.label(RichText::new(k).font(FontId::monospace(12.5)).color(pal.subtle));
+                        ui.label(RichText::new(v).size(12.5).color(pal.text));
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr("Esc or Ctrl+G closes this")).small().color(pal.subtle));
             });
-            ui.add_space(4.0);
-            ui.label(RichText::new(tr("Esc or Ctrl+G closes this")).small().color(pal.subtle));
-        });
     }
 }
 

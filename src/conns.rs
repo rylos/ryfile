@@ -380,7 +380,10 @@ mod tests {
     #[test]
     fn parses_addresses() {
         let c = parse_address("smb://LIFTINGITALIA%5Cmziliani@srv01/inventario$/").unwrap();
-        assert_eq!((c.kind, c.domain.as_str(), c.user.as_str(), c.host.as_str(), c.path.as_str()), (Kind::Smb, "LIFTINGITALIA", "mziliani", "srv01", "inventario$"));
+        assert_eq!(
+            (c.kind, c.domain.as_str(), c.user.as_str(), c.host.as_str(), c.path.as_str()),
+            (Kind::Smb, "LIFTINGITALIA", "mziliani", "srv01", "inventario$")
+        );
         let c = parse_address(r"\\nas\Film\2024").unwrap();
         assert_eq!((c.kind, c.host.as_str(), c.path.as_str()), (Kind::Smb, "nas", "Film/2024"));
         let c = parse_address("sftp://marco@home.example.net:2222/opt/").unwrap();

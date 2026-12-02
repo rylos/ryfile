@@ -737,7 +737,8 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
             }
         }
         if started.elapsed() > Duration::from_secs(120) {
-            let _ = tx.send(LoadMsg::Batch { generation, entries: std::mem::take(&mut batch), done: true, error: Some(tr("Stopped after two minutes").into()) });
+            let _ =
+                tx.send(LoadMsg::Batch { generation, entries: std::mem::take(&mut batch), done: true, error: Some(tr("Stopped after two minutes").into()) });
             return;
         }
     }
@@ -1191,7 +1192,13 @@ impl Pane {
     pub(crate) fn rename_box(&mut self, ui: &mut egui::Ui, r: Rect) {
         let Some(edit) = &mut self.rename else { return };
         let id = egui::Id::unique(("rename", &edit.path));
-        let px = if r.height() >= 28.0 { 16.0 } else if r.height() <= 21.0 { 13.0 } else { 14.0 };
+        let px = if r.height() >= 28.0 {
+            16.0
+        } else if r.height() <= 21.0 {
+            13.0
+        } else {
+            14.0
+        };
         let resp = ui.put(r, egui::TextEdit::singleline(&mut edit.text).id(id).font(FontId::proportional(px)).margin(Vec2::new(4.0, 2.0)));
         if edit.fresh {
             edit.fresh = false;

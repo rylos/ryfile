@@ -55,7 +55,10 @@ impl Usb {
     pub fn open(fd: OwnedFd, number: u8) -> io::Result<Self> {
         let dev = nusb::Device::from_fd(fd).wait().map_err(io::Error::other)?;
         let cfg = dev.active_configuration().map_err(io::Error::other)?;
-        let alt = cfg.interface_alt_settings().find(|a| a.interface_number() == number).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such USB interface"))?;
+        let alt = cfg
+            .interface_alt_settings()
+            .find(|a| a.interface_number() == number)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such USB interface"))?;
         let (mut out_ep, mut in_ep) = (None, None);
         for ep in alt.endpoints() {
             if ep.transfer_type() != nusb::descriptors::TransferType::Bulk {

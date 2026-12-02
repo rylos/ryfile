@@ -88,7 +88,11 @@ pub fn mktime(f: [i32; 6]) -> Option<i64> {
 
 /// The name a storage shows under: its description, made a plain name and unique.
 fn storage_name(desc: &str, label: &str, id: u32, taken: &[Storage]) -> String {
-    let base = [desc, label].into_iter().map(|s| s.replace(['/', '\0'], "-").trim().to_string()).find(|s| !s.is_empty() && s != "." && s != "..").unwrap_or_else(|| format!("Storage {id:08X}"));
+    let base = [desc, label]
+        .into_iter()
+        .map(|s| s.replace(['/', '\0'], "-").trim().to_string())
+        .find(|s| !s.is_empty() && s != "." && s != "..")
+        .unwrap_or_else(|| format!("Storage {id:08X}"));
     let mut name = base.clone();
     let mut n = 2;
     while taken.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
@@ -345,7 +349,9 @@ impl<T: Transport> Device<T> {
     pub fn stat(&mut self, path: &[String]) -> io::Result<Entry> {
         match self.resolve(path)? {
             Node::Top => Ok(Entry { name: String::new(), dir: true, size: 0, mtime: 0 }),
-            Node::Storage(id) => Ok(Entry { name: self.storages.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default(), dir: true, size: 0, mtime: 0 }),
+            Node::Storage(id) => {
+                Ok(Entry { name: self.storages.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default(), dir: true, size: 0, mtime: 0 })
+            }
             Node::Object(h) => Ok(Self::entry(&self.objects[&h])),
         }
     }

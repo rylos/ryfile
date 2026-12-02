@@ -302,7 +302,11 @@ impl App {
                                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                                     let mut job = egui::text::LayoutJob::default();
                                     job.append(&shown.done, 0.0, egui::TextFormat { font_id: widgets::bold(12.5), color: pal.text, ..Default::default() });
-                                    job.append(&shown.of_total, 4.0, egui::TextFormat { font_id: FontId::proportional(12.5), color: pal.muted, ..Default::default() });
+                                    job.append(
+                                        &shown.of_total,
+                                        4.0,
+                                        egui::TextFormat { font_id: FontId::proportional(12.5), color: pal.muted, ..Default::default() },
+                                    );
                                     ui.label(job);
                                     ui.label(RichText::new(&shown.files).size(11.0).color(pal.muted));
                                 });
@@ -355,105 +359,144 @@ impl App {
                     // the item being copied (`.xf-current`)
                     if !p.current.is_empty() && !p.status.finished() {
                         ui.add_space(2.0);
-                        egui::Frame::NONE.fill(pal.surface2).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(7)).inner_margin(egui::Margin::symmetric(9, 5)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let name = std::path::Path::new(&p.current).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.current.clone());
-                            ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(13.0)).color(pal.text)).truncate());
-                            ui.add(egui::Label::new(RichText::new(&p.current).size(10.5).family(egui::FontFamily::Monospace).color(pal.subtle)).truncate());
-                            if p.cur_size > 0 && p.total_files > 1 {
-                                ui.add_space(4.0);
-                                let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
-                                widgets::pbar(ui, &pal, bar, p.cur_done as f32 / p.cur_size.max(1) as f32, bar_state(&p));
-                            }
-                        });
+                        egui::Frame::NONE
+                            .fill(pal.surface2)
+                            .stroke(Stroke::new(1.0, pal.border))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(egui::Margin::symmetric(9, 5))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let name =
+                                    std::path::Path::new(&p.current).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.current.clone());
+                                ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(13.0)).color(pal.text)).truncate());
+                                ui.add(egui::Label::new(RichText::new(&p.current).size(10.5).family(egui::FontFamily::Monospace).color(pal.subtle)).truncate());
+                                if p.cur_size > 0 && p.total_files > 1 {
+                                    ui.add_space(4.0);
+                                    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
+                                    widgets::pbar(ui, &pal, bar, p.cur_done as f32 / p.cur_size.max(1) as f32, bar_state(&p));
+                                }
+                            });
                     }
                     if let Some(c) = &p.conflict {
                         ui.add_space(8.0);
-                        egui::Frame::NONE.fill(pal.warn_soft()).stroke(Stroke::new(1.0, pal.warn)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(RichText::new(tr("This name exists already")).font(widgets::bold(14.0)).color(pal.warn));
-                            ui.add(egui::Label::new(RichText::new(c.dst.display().to_string()).font(widgets::bold(13.0)).color(pal.text)).wrap());
-                            ui.add(egui::Label::new(RichText::new(trf("from {}", &[&c.src.parent().map(|p| p.display().to_string()).unwrap_or_default()])).size(11.5).color(pal.subtle)).wrap());
-                            ui.add_space(8.0);
-                            let half = (ui.available_width() - 8.0) / 2.0;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                cmp_card(ui, &pal, half, tr("New"), c.src_size, c.src_mtime, c.src_mtime > c.dst_mtime);
-                                cmp_card(ui, &pal, half, tr("Existing"), c.dst_size, c.dst_mtime, c.dst_mtime > c.src_mtime);
+                        egui::Frame::NONE
+                            .fill(pal.warn_soft())
+                            .stroke(Stroke::new(1.0, pal.warn))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(RichText::new(tr("This name exists already")).font(widgets::bold(14.0)).color(pal.warn));
+                                ui.add(egui::Label::new(RichText::new(c.dst.display().to_string()).font(widgets::bold(13.0)).color(pal.text)).wrap());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(trf("from {}", &[&c.src.parent().map(|p| p.display().to_string()).unwrap_or_default()]))
+                                            .size(11.5)
+                                            .color(pal.subtle),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(8.0);
+                                let half = (ui.available_width() - 8.0) / 2.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    cmp_card(ui, &pal, half, tr("New"), c.src_size, c.src_mtime, c.src_mtime > c.dst_mtime);
+                                    cmp_card(ui, &pal, half, tr("Existing"), c.dst_size, c.dst_mtime, c.dst_mtime > c.src_mtime);
+                                });
+                                let all_id = egui::Id::unique(("apply-all", id));
+                                let mut all = ui.ctx().data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
+                                widgets::check(ui, &pal, &mut all, tr("Do the same for the next conflicts"));
+                                ui.ctx().data_mut(|d| d.insert_temp(all_id, all));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                    if widgets::btn(ui, &pal, None, tr("Overwrite"), widgets::Btn::Danger, true, true).clicked() {
+                                        job.answer(Answer::Overwrite, all);
+                                    }
+                                    if widgets::btn(ui, &pal, None, tr("Skip"), widgets::Btn::Normal, true, true).clicked() {
+                                        job.answer(Answer::Skip, all);
+                                    }
+                                    if widgets::btn(ui, &pal, None, tr("Keep both"), widgets::Btn::Primary, true, true).clicked() {
+                                        job.answer(Answer::Rename, all);
+                                    }
+                                    if widgets::btn(ui, &pal, None, tr("Replace if newer"), widgets::Btn::Normal, true, true).clicked() {
+                                        job.answer(Answer::Newer, all);
+                                    }
+                                });
                             });
-                            let all_id = egui::Id::unique(("apply-all", id));
-                            let mut all = ui.ctx().data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
-                            widgets::check(ui, &pal, &mut all, tr("Do the same for the next conflicts"));
-                            ui.ctx().data_mut(|d| d.insert_temp(all_id, all));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                if widgets::btn(ui, &pal, None, tr("Overwrite"), widgets::Btn::Danger, true, true).clicked() {
-                                    job.answer(Answer::Overwrite, all);
-                                }
-                                if widgets::btn(ui, &pal, None, tr("Skip"), widgets::Btn::Normal, true, true).clicked() {
-                                    job.answer(Answer::Skip, all);
-                                }
-                                if widgets::btn(ui, &pal, None, tr("Keep both"), widgets::Btn::Primary, true, true).clicked() {
-                                    job.answer(Answer::Rename, all);
-                                }
-                                if widgets::btn(ui, &pal, None, tr("Replace if newer"), widgets::Btn::Normal, true, true).clicked() {
-                                    job.answer(Answer::Newer, all);
-                                }
-                            });
-                        });
                     }
                     if !p.errors.is_empty() {
                         ui.add_space(8.0);
-                        egui::Frame::NONE.stroke(Stroke::new(1.0, pal.crit_soft())).corner_radius(CornerRadius::same(9)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new(trf("{} errors", &[&p.errors.len()])).font(widgets::bold(12.5)).color(pal.crit));
-                            ui.add_space(4.0);
-                            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                                for (path, e) in &p.errors {
-                                    ui.add(egui::Label::new(RichText::new(path.display().to_string()).size(12.0).family(egui::FontFamily::Monospace).color(pal.text)).truncate());
-                                    ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.crit)).wrap());
-                                    ui.add_space(3.0);
-                                }
+                        egui::Frame::NONE
+                            .stroke(Stroke::new(1.0, pal.crit_soft()))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(egui::Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(trf("{} errors", &[&p.errors.len()])).font(widgets::bold(12.5)).color(pal.crit));
+                                ui.add_space(4.0);
+                                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                                    for (path, e) in &p.errors {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(path.display().to_string()).size(12.0).family(egui::FontFamily::Monospace).color(pal.text),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.crit)).wrap());
+                                        ui.add_space(3.0);
+                                    }
+                                });
                             });
-                        });
                     }
                     // rynas's `need_password` summary: the shield, the archive wants its
                     // password, a field and Extract, which runs the job again with it
                     if finished && !p.locked.is_empty() {
                         ui.add_space(8.0);
-                        egui::Frame::NONE.fill(pal.crit_soft()).stroke(Stroke::new(1.0, pal.crit)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                let (g, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                                widgets::glyph(ui.painter(), g.center(), 20.0, crate::dialogs::G_SHIELD, pal.crit);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.label(RichText::new(tr("The archive is protected by a password")).font(widgets::bold(13.5)).color(pal.text));
-                                    let names: Vec<String> = p.locked.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
-                                    ui.add(egui::Label::new(RichText::new(names.join(", ")).size(11.5).family(egui::FontFamily::Monospace).color(pal.muted)).truncate());
-                                    if p.wrong_password {
-                                        ui.label(RichText::new(tr("Wrong password")).size(12.0).color(pal.crit));
+                        egui::Frame::NONE
+                            .fill(pal.crit_soft())
+                            .stroke(Stroke::new(1.0, pal.crit))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    let (g, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                                    widgets::glyph(ui.painter(), g.center(), 20.0, crate::dialogs::G_SHIELD, pal.crit);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.label(RichText::new(tr("The archive is protected by a password")).font(widgets::bold(13.5)).color(pal.text));
+                                        let names: Vec<String> =
+                                            p.locked.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+                                        ui.add(
+                                            egui::Label::new(RichText::new(names.join(", ")).size(11.5).family(egui::FontFamily::Monospace).color(pal.muted))
+                                                .truncate(),
+                                        );
+                                        if p.wrong_password {
+                                            ui.label(RichText::new(tr("Wrong password")).size(12.0).color(pal.crit));
+                                        }
+                                    });
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let id = egui::Id::unique(("job-pw", id));
+                                    let edit = egui::TextEdit::singleline(&mut self.job_view.password)
+                                        .id(id)
+                                        .password(true)
+                                        .hint_text(widgets::placeholder(&pal, tr("Password")));
+                                    let r = widgets::input(ui, &pal, edit, ui.available_width() - 90.0);
+                                    if !r.has_focus() && !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+                                        r.request_focus();
+                                    }
+                                    let go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let filled = !self.job_view.password.is_empty();
+                                    if (widgets::btn(ui, &pal, None, tr("Extract"), widgets::Btn::Primary, filled, true).clicked() || go) && filled {
+                                        retry = Some(std::mem::take(&mut self.job_view.password));
                                     }
                                 });
                             });
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let id = egui::Id::unique(("job-pw", id));
-                                let edit = egui::TextEdit::singleline(&mut self.job_view.password).id(id).password(true).hint_text(widgets::placeholder(&pal, tr("Password")));
-                                let r = widgets::input(ui, &pal, edit, ui.available_width() - 90.0);
-                                if !r.has_focus() && !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
-                                    r.request_focus();
-                                }
-                                let go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                let filled = !self.job_view.password.is_empty();
-                                if (widgets::btn(ui, &pal, None, tr("Extract"), widgets::Btn::Primary, filled, true).clicked() || go) && filled {
-                                    retry = Some(std::mem::take(&mut self.job_view.password));
-                                }
-                            });
-                        });
                     }
                 });
                 // the foot (`.xf-foot`): the speed limit on the left, the actions on the right
@@ -529,43 +572,48 @@ impl App {
             .stroke(Stroke::new(1.0, pal.border_strong))
             .corner_radius(CornerRadius::same(12))
             .shadow(egui::Shadow { offset: [0, 10], blur: 40, spread: 0, color: Color32::from_black_alpha(if pal.dark { 140 } else { 46 }) });
-        egui::Area::new(egui::Id::unique("transfers-drawer")).order(egui::Order::Foreground).anchor(Align2::RIGHT_TOP, Vec2::new(-10.0, 44.0)).show(ctx, |ui| {
-            frame.show(ui, |ui| {
-                ui.set_width(400.0);
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                // the head: the title, clear and close
-                let head = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 7)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr("Transfers")).font(widgets::bold(14.0)).color(pal.text));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            close = widgets::icon_btn_sized(ui, &pal, crate::ui::G_CLOSE, tr("Close"), true, false, 28.0).clicked();
-                            if self.jobs.jobs.iter().any(|j| j.prog.lock().unwrap().status.finished()) && widgets::btn(ui, &pal, None, tr("Clear finished"), widgets::Btn::Ghost, true, true).clicked() {
-                                self.jobs.clear_finished();
+        egui::Area::new(egui::Id::unique("transfers-drawer")).order(egui::Order::Foreground).anchor(Align2::RIGHT_TOP, Vec2::new(-10.0, 44.0)).show(
+            ctx,
+            |ui| {
+                frame.show(ui, |ui| {
+                    ui.set_width(400.0);
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    // the head: the title, clear and close
+                    let head = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 7)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(tr("Transfers")).font(widgets::bold(14.0)).color(pal.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                close = widgets::icon_btn_sized(ui, &pal, crate::ui::G_CLOSE, tr("Close"), true, false, 28.0).clicked();
+                                if self.jobs.jobs.iter().any(|j| j.prog.lock().unwrap().status.finished())
+                                    && widgets::btn(ui, &pal, None, tr("Clear finished"), widgets::Btn::Ghost, true, true).clicked()
+                                {
+                                    self.jobs.clear_finished();
+                                }
+                            });
+                        });
+                    });
+                    let r = head.response.rect;
+                    ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, pal.border));
+                    if self.jobs.jobs.is_empty() {
+                        ui.add_space(28.0);
+                        ui.vertical_centered(|ui| ui.label(RichText::new(tr("No transfers")).color(pal.subtle)));
+                        ui.add_space(28.0);
+                        return;
+                    }
+                    egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                        egui::Frame::NONE.inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            for j in self.jobs.jobs.clone().iter().rev() {
+                                if job_card(ui, &pal, j) {
+                                    self.job_window = Some(j.id);
+                                }
                             }
                         });
                     });
                 });
-                let r = head.response.rect;
-                ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, pal.border));
-                if self.jobs.jobs.is_empty() {
-                    ui.add_space(28.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new(tr("No transfers")).color(pal.subtle)));
-                    ui.add_space(28.0);
-                    return;
-                }
-                egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-                    egui::Frame::NONE.inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        for j in self.jobs.jobs.clone().iter().rev() {
-                            if job_card(ui, &pal, j) {
-                                self.job_window = Some(j.id);
-                            }
-                        }
-                    });
-                });
-            });
-        });
+            },
+        );
         if close {
             self.drawer_open = false;
         }
@@ -627,22 +675,27 @@ fn stat(ui: &mut egui::Ui, pal: &crate::theme::Palette, w: f32, k: &str, v: &str
 /// One side of a name conflict (`.cmp > div`): its size and date, "newer" in green.
 #[allow(clippy::too_many_arguments)]
 fn cmp_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, w: f32, title: &str, size: u64, mtime: i64, newer: bool) {
-    egui::Frame::NONE.fill(pal.surface).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
-        ui.set_width(w - 22.0);
-        ui.horizontal(|ui| {
-            let g = widgets::caps(ui, title, 10.5, 0.05, pal.subtle, false);
-            let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-            ui.painter().galley(r.min, g, pal.subtle);
-            if newer {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(tr(" newer").trim()).font(widgets::bold(10.5)).color(pal.ok));
-                });
-            }
+    egui::Frame::NONE
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(w - 22.0);
+            ui.horizontal(|ui| {
+                let g = widgets::caps(ui, title, 10.5, 0.05, pal.subtle, false);
+                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                ui.painter().galley(r.min, g, pal.subtle);
+                if newer {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(tr(" newer").trim()).font(widgets::bold(10.5)).color(pal.ok));
+                    });
+                }
+            });
+            ui.add_space(3.0);
+            ui.label(RichText::new(fsx::human(size)).size(12.5).color(pal.text));
+            ui.label(RichText::new(fsx::iso_date(mtime)).size(12.5).color(if newer { pal.ok } else { pal.text }));
         });
-        ui.add_space(3.0);
-        ui.label(RichText::new(fsx::human(size)).size(12.5).color(pal.text));
-        ui.label(RichText::new(fsx::iso_date(mtime)).size(12.5).color(if newer { pal.ok } else { pal.text }));
-    });
 }
 
 /// A transfer's card in the drawer (`.jcard`); true when clicked.
@@ -914,12 +967,22 @@ fn chart(ui: &mut egui::Ui, view: &mut JobView, p: &Progress, st: &Stats, active
         painter.rect_filled(r, CornerRadius::ZERO, alpha(pal.accent, 0.16 * 0.45));
     } else {
         painter.text(Pos2::new(rect.left() + pl, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, xferchart::fmt_time(0.0), FontId::proportional(10.5), faint);
-        painter.text(Pos2::new(rect.left() + pl + wpx, rect.bottom() - 2.0), Align2::RIGHT_BOTTOM, xferchart::fmt_time(xmax), FontId::proportional(10.5), faint);
+        painter.text(
+            Pos2::new(rect.left() + pl + wpx, rect.bottom() - 2.0),
+            Align2::RIGHT_BOTTOM,
+            xferchart::fmt_time(xmax),
+            FontId::proportional(10.5),
+            faint,
+        );
         // pauses (holes in the samples), shaded
         for (a, b) in xferchart::pauses(s) {
             if a < head_t {
                 let (xa, xb) = (x_of(a, 0.0), x_of(b.min(head_t), 0.0));
-                painter.rect_filled(Rect::from_min_max(Pos2::new(xa, inner_top), Pos2::new(xa + (xb - xa).max(1.0), base)), CornerRadius::ZERO, alpha(faint, 0.12));
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(xa, inner_top), Pos2::new(xa + (xb - xa).max(1.0), base)),
+                    CornerRadius::ZERO,
+                    alpha(faint, 0.12),
+                );
             }
         }
     }

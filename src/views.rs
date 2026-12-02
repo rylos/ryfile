@@ -94,14 +94,12 @@ impl App {
                     _ => {
                         if per && let Loc::Dir(d) = &now.0 {
                             let key = d.to_string_lossy();
-                            let (view, sort, ascending) = self
-                                .cfg
-                                .folder_views
-                                .iter()
-                                .rev()
-                                .find(|v| v.path == key)
-                                .map(|v| (v.view, v.sort, v.ascending))
-                                .unwrap_or((self.cfg.view, self.cfg.sort, self.cfg.ascending));
+                            let (view, sort, ascending) =
+                                self.cfg.folder_views.iter().rev().find(|v| v.path == key).map(|v| (v.view, v.sort, v.ascending)).unwrap_or((
+                                    self.cfg.view,
+                                    self.cfg.sort,
+                                    self.cfg.ascending,
+                                ));
                             let p = &mut self.tabs[t].panes[s];
                             if (p.view, p.sort, p.ascending) != (view, sort, ascending) {
                                 p.view = if view == ViewMode::Columns && p.flat { ViewMode::List } else { view };
@@ -141,7 +139,8 @@ impl App {
     }
 
     fn vim(&mut self, c: char, ctx: &egui::Context) {
-        let step = if self.pane().view == ViewMode::Grid { ctx.memory(|m| m.data.get_temp::<usize>(egui::Id::unique("grid-cols"))).unwrap_or(1) as isize } else { 1 };
+        let step =
+            if self.pane().view == ViewMode::Grid { ctx.memory(|m| m.data.get_temp::<usize>(egui::Id::unique("grid-cols"))).unwrap_or(1) as isize } else { 1 };
         let p = self.pane_mut();
         let cur = p.cursor as isize;
         match c {
@@ -210,31 +209,50 @@ impl App {
         let mut clicked = None;
         let mut folders = false;
         let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(row.right_top() + egui::vec2(4.0, -5.0)).constrain(true).show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(egui::CornerRadius::same(10)).stroke(egui::Stroke::new(1.0, pal.border)).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                let item = |ui: &mut egui::Ui, label: &str, on: bool, mark: &str| -> bool {
-                    let (rect, r) = ui.allocate_exact_size(egui::vec2(200.0, 30.0), egui::Sense::click());
-                    if r.hovered() {
-                        ui.painter().rect_filled(rect, egui::CornerRadius::same(6), pal.sel);
+            egui::Frame::menu(ui.style())
+                .fill(pal.surface2)
+                .corner_radius(egui::CornerRadius::same(10))
+                .stroke(egui::Stroke::new(1.0, pal.border))
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let item = |ui: &mut egui::Ui, label: &str, on: bool, mark: &str| -> bool {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(200.0, 30.0), egui::Sense::click());
+                        if r.hovered() {
+                            ui.painter().rect_filled(rect, egui::CornerRadius::same(6), pal.sel);
+                        }
+                        if on {
+                            crate::widgets::glyph(ui.painter(), rect.left_center() + egui::vec2(16.0, 0.0), 14.0, "@check", pal.accent);
+                        }
+                        ui.painter().text(
+                            rect.left_center() + egui::vec2(34.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            egui::FontId::proportional(14.0),
+                            pal.text,
+                        );
+                        if !mark.is_empty() {
+                            ui.painter().text(
+                                rect.right_center() - egui::vec2(12.0, 0.0),
+                                egui::Align2::RIGHT_CENTER,
+                                mark,
+                                egui::FontId::proportional(12.0),
+                                pal.muted,
+                            );
+                        }
+                        r.clicked()
+                    };
+                    for (key, label) in
+                        [(SortKey::Name, tr("Name")), (SortKey::Size, tr("Size")), (SortKey::Modified, tr("Modified")), (SortKey::Kind, tr("Kind"))]
+                    {
+                        let mark = if sort == key { if asc { "▲" } else { "▼" } } else { "" };
+                        if item(ui, label, sort == key, mark) {
+                            clicked = Some(key);
+                        }
                     }
-                    if on {
-                        crate::widgets::glyph(ui.painter(), rect.left_center() + egui::vec2(16.0, 0.0), 14.0, "@check", pal.accent);
-                    }
-                    ui.painter().text(rect.left_center() + egui::vec2(34.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), pal.text);
-                    if !mark.is_empty() {
-                        ui.painter().text(rect.right_center() - egui::vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, mark, egui::FontId::proportional(12.0), pal.muted);
-                    }
-                    r.clicked()
-                };
-                for (key, label) in [(SortKey::Name, tr("Name")), (SortKey::Size, tr("Size")), (SortKey::Modified, tr("Modified")), (SortKey::Kind, tr("Kind"))] {
-                    let mark = if sort == key { if asc { "▲" } else { "▼" } } else { "" };
-                    if item(ui, label, sort == key, mark) {
-                        clicked = Some(key);
-                    }
-                }
-                ui.separator();
-                folders = item(ui, tr("Folders first"), self.cfg.folders_first, "");
-            });
+                    ui.separator();
+                    folders = item(ui, tr("Folders first"), self.cfg.folders_first, "");
+                });
         });
         let inside = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.response.rect.expand(4.0).contains(p));
         ctx.memory_mut(|m| m.data.insert_temp(open_id, inside || row_hovered));

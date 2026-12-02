@@ -15,9 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use smb::{
-    Client, ClientConfig, CreateOptions, FileAccessMask, FileAttributes, FileBasicInformation, FileCreateArgs,
-    FileDispositionInformation, FileFsFullSizeInformation, FileRenameInformation, IoctlBuffer, PipeTransceiveRequest, Resource,
-    UncPath,
+    Client, ClientConfig, CreateOptions, FileAccessMask, FileAttributes, FileBasicInformation, FileCreateArgs, FileDispositionInformation,
+    FileFsFullSizeInformation, FileRenameInformation, IoctlBuffer, PipeTransceiveRequest, Resource, UncPath,
 };
 
 use smb::binrw_util::prelude::FileTime;
@@ -177,7 +176,9 @@ impl Smb {
             }
         }
         let pipe = self.client.open_pipe(&self.server, "srvsvc").map_err(map)?;
-        let call = |data: Vec<u8>, max: u32| pipe.handle().fsctl_with_options(PipeTransceiveRequest::from(IoctlBuffer::from(data)), max).map(|r| r.to_vec()).map_err(map);
+        let call = |data: Vec<u8>, max: u32| {
+            pipe.handle().fsctl_with_options(PipeTransceiveRequest::from(IoctlBuffer::from(data)), max).map(|r| r.to_vec()).map_err(map)
+        };
         let resp = call(srvsvc::bind(), 4096).and_then(|_| call(srvsvc::share_enum(&self.server), 1 << 20));
         let _ = pipe.handle().close();
         let list = srvsvc::stub(&resp?).and_then(|s| srvsvc::parse(&s)).map_err(io::Error::other)?;
@@ -384,7 +385,11 @@ fn map(e: smb::Error) -> io::Error {
         0xC000_0034 | 0xC000_003A | 0xC000_00CC | 0xC000_0056 | 0xC000_000F => libc::ENOENT,
         0xC000_0022 | 0xC000_0061 => libc::EACCES,
         0xC000_006D | 0xC000_006E | 0xC000_0070 | 0xC000_0071 | 0xC000_0072 | 0xC000_0234 | 0xC000_0064 => {
-            return crate::rcore::fsops::coded(io::ErrorKind::PermissionDenied, crate::rcore::error_codes::REMOTE_AUTH_FAILED, t!("the server refuses the login: wrong user name or password"));
+            return crate::rcore::fsops::coded(
+                io::ErrorKind::PermissionDenied,
+                crate::rcore::error_codes::REMOTE_AUTH_FAILED,
+                t!("the server refuses the login: wrong user name or password"),
+            );
         }
         0xC000_0035 => libc::EEXIST,
         0xC000_0101 => libc::ENOTEMPTY,
@@ -1132,7 +1137,8 @@ mod tests {
         let mut buf = io::Cursor::new(Vec::new());
         binrw::BinWrite::write_le(&smb::ChainedItemList::<DirEntry, { smb::QueryDirectoryInfo::CHAINED_ALIGNMENT }>::from(listing.clone()), &mut buf).unwrap();
         buf.set_position(0);
-        let back: Vec<DirEntry> = <smb::ChainedItemList<DirEntry, { smb::QueryDirectoryInfo::CHAINED_ALIGNMENT }> as binrw::BinRead>::read_le(&mut buf).unwrap().into();
+        let back: Vec<DirEntry> =
+            <smb::ChainedItemList<DirEntry, { smb::QueryDirectoryInfo::CHAINED_ALIGNMENT }> as binrw::BinRead>::read_le(&mut buf).unwrap().into();
         assert_eq!(back, listing);
         let links: Vec<(&str, bool)> = back.iter().map(|e| (e.name.as_str(), e.entry().link)).collect();
         assert_eq!(
@@ -1164,9 +1170,13 @@ mod tests {
         let junction = dir_entry("Application Data", FileAttributes::new().with_directory(true).with_reparse_point(true), IO_REPARSE_TAG_MOUNT_POINT);
         let plain = dir_entry("Documents", FileAttributes::new().with_directory(true), 0);
         let mut buf = io::Cursor::new(Vec::new());
-        binrw::BinWrite::write_le(&smb::ChainedItemList::<DirEntry, { smb::QueryDirectoryInfo::CHAINED_ALIGNMENT }>::from(vec![junction, plain]), &mut buf).unwrap();
+        binrw::BinWrite::write_le(&smb::ChainedItemList::<DirEntry, { smb::QueryDirectoryInfo::CHAINED_ALIGNMENT }>::from(vec![junction, plain]), &mut buf)
+            .unwrap();
         buf.set_position(0);
-        let theirs: Vec<smb::FileFullDirectoryInformation> = <smb::ChainedItemList<smb::FileFullDirectoryInformation, { smb::QueryDirectoryInfo::CHAINED_ALIGNMENT }> as binrw::BinRead>::read_le(&mut buf).unwrap().into();
+        let theirs: Vec<smb::FileFullDirectoryInformation> =
+            <smb::ChainedItemList<smb::FileFullDirectoryInformation, { smb::QueryDirectoryInfo::CHAINED_ALIGNMENT }> as binrw::BinRead>::read_le(&mut buf)
+                .unwrap()
+                .into();
         assert_eq!(theirs[0].file_name.to_string(), "Application Data");
         assert_eq!(theirs[0].reparse_tag, Some(smb::ReparseTag::MountPoint));
         assert_eq!((theirs[0].end_of_file, *theirs[0].last_write_time), (3, *filetime(1_700_000_000)));
@@ -1287,7 +1297,10 @@ mod tests {
         let parts: Vec<&str> = spec.splitn(4, '/').collect();
         let [addr, share, user, password] = parts[..] else { panic!("RYNAS_TEST_SMBD=host:port/share/user/password") };
         let (host, port) = addr.rsplit_once(':').expect("RYNAS_TEST_SMBD: host:port");
-        (Conn { host: host.into(), port: port.parse().expect("RYNAS_TEST_SMBD: port"), user: user.into(), password: password.into(), ..Default::default() }, share.into())
+        (
+            Conn { host: host.into(), port: port.parse().expect("RYNAS_TEST_SMBD: port"), user: user.into(), password: password.into(), ..Default::default() },
+            share.into(),
+        )
     }
 
     /// A TCP relay in front of the server: `rate` bytes per second from the server (0: no
@@ -1416,10 +1429,7 @@ mod tests {
         eprintln!("tampered answer refused: {e}");
         // refused for its signature or its encryption tag, not by some other failure
         let text = e.to_string();
-        assert!(
-            text.contains("SignVerify") || text.contains("failed authentication"),
-            "not a signature or authentication failure: {text}"
-        );
+        assert!(text.contains("SignVerify") || text.contains("failed authentication"), "not a signature or authentication failure: {text}");
         assert!(super::super::retryable(&e), "{e}");
         assert!(back.len() < data.len() && back[..] == data[..back.len()], "the tampered bytes reached the caller");
         drop(tampered);

@@ -254,19 +254,21 @@ impl Config {
     pub fn load() -> Config {
         let path = config_dir().join("config.toml");
         match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).map(|mut c: Config| {
-                // the older "reopen the tabs of the last session" switch
-                if !text.contains("start_in") && text.lines().any(|l| l.replace(' ', "") == "restore_session=false") {
-                    c.start_in = StartIn::Home;
-                }
-                c
-            }).unwrap_or_else(|e| {
-                // kept aside, so that the next save does not throw away favorites and tabs
-                let bad = path.with_extension("toml.bad");
-                eprintln!("ryfile: {}: {e}; using the defaults, the file is kept as {}", path.display(), bad.display());
-                let _ = std::fs::rename(&path, &bad);
-                Config::default()
-            }),
+            Ok(text) => toml::from_str(&text)
+                .map(|mut c: Config| {
+                    // the older "reopen the tabs of the last session" switch
+                    if !text.contains("start_in") && text.lines().any(|l| l.replace(' ', "") == "restore_session=false") {
+                        c.start_in = StartIn::Home;
+                    }
+                    c
+                })
+                .unwrap_or_else(|e| {
+                    // kept aside, so that the next save does not throw away favorites and tabs
+                    let bad = path.with_extension("toml.bad");
+                    eprintln!("ryfile: {}: {e}; using the defaults, the file is kept as {}", path.display(), bad.display());
+                    let _ = std::fs::rename(&path, &bad);
+                    Config::default()
+                }),
             Err(_) => Config::default(),
         }
     }

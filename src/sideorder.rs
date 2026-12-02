@@ -205,9 +205,15 @@ mod tests {
     #[test]
     fn reorders_keeping_labels_and_remote_lines() {
         let order = [p("/home/u/My Docs"), p("/home/u/Work"), p("/home/u/Music")];
-        assert_eq!(reorder_bookmarks(FILE, &order), "file:///home/u/My%20Docs Documenti miei\nsmb://nas/share NAS\nfile:///home/u/Work Lavoro\nsftp://u@srv/ Server\nfile:///home/u/Music\n");
+        assert_eq!(
+            reorder_bookmarks(FILE, &order),
+            "file:///home/u/My%20Docs Documenti miei\nsmb://nas/share NAS\nfile:///home/u/Work Lavoro\nsftp://u@srv/ Server\nfile:///home/u/Music\n"
+        );
         // folders missing from the order keep their rank, after the others
-        assert_eq!(reorder_bookmarks(FILE, &[p("/home/u/Music")]), "file:///home/u/Music\nsmb://nas/share NAS\nfile:///home/u/Work Lavoro\nsftp://u@srv/ Server\nfile:///home/u/My%20Docs Documenti miei\n");
+        assert_eq!(
+            reorder_bookmarks(FILE, &[p("/home/u/Music")]),
+            "file:///home/u/Music\nsmb://nas/share NAS\nfile:///home/u/Work Lavoro\nsftp://u@srv/ Server\nfile:///home/u/My%20Docs Documenti miei\n"
+        );
         // the same order: the same text, without a final newline too
         let order = [p("/home/u/Work"), p("/home/u/Music"), p("/home/u/My Docs")];
         assert_eq!(reorder_bookmarks(FILE, &order), FILE);
@@ -218,7 +224,10 @@ mod tests {
     #[test]
     fn relabels_and_removes() {
         let t = relabel_bookmark(FILE, Path::new("/home/u/Music"), "  Musica ");
-        assert_eq!(t, "file:///home/u/Work Lavoro\nsmb://nas/share NAS\nfile:///home/u/Music Musica\nsftp://u@srv/ Server\nfile:///home/u/My%20Docs Documenti miei\n");
+        assert_eq!(
+            t,
+            "file:///home/u/Work Lavoro\nsmb://nas/share NAS\nfile:///home/u/Music Musica\nsftp://u@srv/ Server\nfile:///home/u/My%20Docs Documenti miei\n"
+        );
         // an empty label: back to the folder's name
         let t = relabel_bookmark(&t, Path::new("/home/u/Work"), "");
         assert!(t.starts_with("file:///home/u/Work\nsmb://nas/share NAS\n"));

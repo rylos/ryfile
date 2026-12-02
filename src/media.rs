@@ -401,5 +401,20 @@ fn ffprobe(path: &std::ffi::OsStr, out: &mut Facts) {
 /// The names of the facts, English keys translated where the info panel shows them
 /// (the translation test checks them).
 #[cfg(test)]
-pub(crate) const FACTS: &[&str] =
-    &["Resolution", "Taken", "Camera", "Lens", "Exposure", "Location", "Duration", "Recorded", "Video", "Audio", "Subtitles", "Bitrate", "Title", "Artist", "Album"];
+pub(crate) const FACTS: &[&str] = &[
+    "Resolution",
+    "Taken",
+    "Camera",
+    "Lens",
+    "Exposure",
+    "Location",
+    "Duration",
+    "Recorded",
+    "Video",
+    "Audio",
+    "Subtitles",
+    "Bitrate",
+    "Title",
+    "Artist",
+    "Album",
+];

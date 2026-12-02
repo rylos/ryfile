@@ -39,7 +39,8 @@ pub fn row(ui: &mut egui::Ui, pal: &Palette, label: &str, hint: &str, last: bool
     // the height the row had: the control is centred on it (a frame late when it changes)
     let prev_h = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(24.0);
     let ctl_rect = Rect::from_min_max(Pos2::new(left, top + PAD), Pos2::new(left + w, top + PAD + prev_h));
-    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl_rect).id_salt(("set-row-ctl", label)).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let mut cui =
+        ui.new_child(egui::UiBuilder::new().max_rect(ctl_rect).id_salt(("set-row-ctl", label)).layout(egui::Layout::right_to_left(egui::Align::Center)));
     control(&mut cui);
     let used = cui.min_rect();
     let text_w = (w - used.width() - 20.0).max(80.0);
@@ -74,7 +75,8 @@ pub fn seg<T: PartialEq + Clone>(ui: &mut egui::Ui, pal: &Palette, value: &mut T
 pub fn seg_sized<T: PartialEq + Clone>(ui: &mut egui::Ui, pal: &Palette, value: &mut T, options: &[(T, &str)], size: f32, pad: f32, h: f32) -> bool {
     let mut changed = false;
     let font = FontId::proportional(size);
-    let widths: Vec<f32> = options.iter().map(|(_, l)| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), font.clone(), Color32::WHITE).size().x) + 2.0 * pad).collect();
+    let widths: Vec<f32> =
+        options.iter().map(|(_, l)| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), font.clone(), Color32::WHITE).size().x) + 2.0 * pad).collect();
     let total: f32 = widths.iter().sum();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(total, h), Sense::hover());
     ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, pal.border), StrokeKind::Inside);
@@ -204,11 +206,12 @@ pub enum Tone {
 
 /// rynas's dialog frame: the surface, a strong border, 14 px corners and the popup shadow.
 pub fn dlg_frame(pal: &Palette) -> egui::Frame {
-    egui::Frame::NONE
-        .fill(pal.surface)
-        .stroke(Stroke::new(1.0, pal.border_strong))
-        .corner_radius(CornerRadius::same(14))
-        .shadow(egui::Shadow { offset: [0, 10], blur: 40, spread: 0, color: Color32::from_black_alpha(if pal.dark { 140 } else { 46 }) })
+    egui::Frame::NONE.fill(pal.surface).stroke(Stroke::new(1.0, pal.border_strong)).corner_radius(CornerRadius::same(14)).shadow(egui::Shadow {
+        offset: [0, 10],
+        blur: 40,
+        spread: 0,
+        color: Color32::from_black_alpha(if pal.dark { 140 } else { 46 }),
+    })
 }
 
 /// A modal dialog over a dimmed window (`dialog.dlg` and its backdrop), `width` wide (less on
@@ -314,7 +317,14 @@ pub fn input(ui: &mut egui::Ui, pal: &Palette, edit: egui::TextEdit<'_>, width: 
 }
 
 /// A drop-down (`.field select`): the input's look, a list of choices. True when changed.
-pub fn select<T: PartialEq + Clone>(ui: &mut egui::Ui, pal: &Palette, id: impl std::hash::Hash + std::fmt::Debug, value: &mut T, options: &[(T, &str)], width: f32) -> bool {
+pub fn select<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut T,
+    options: &[(T, &str)],
+    width: f32,
+) -> bool {
     let w = if width > 0.0 { width } else { ui.available_width() };
     let cur = options.iter().find(|(v, _)| v == value).map(|(_, l)| *l).unwrap_or("");
     let mut changed = false;
@@ -749,7 +759,13 @@ pub fn menu_row(ui: &mut egui::Ui, pal: &Palette, glyph_name: &str, label: &str,
     }
     ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), fg);
     if !key.is_empty() {
-        ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, FontId::monospace(11.5), if hot { pal.muted } else { pal.subtle });
+        ui.painter().text(
+            rect.right_center() - Vec2::new(10.0, 0.0),
+            Align2::RIGHT_CENTER,
+            key,
+            FontId::monospace(11.5),
+            if hot { pal.muted } else { pal.subtle },
+        );
     }
     r
 }
