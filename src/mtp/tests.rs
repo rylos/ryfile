@@ -206,7 +206,7 @@ fn letting_go_of_the_device_ends_the_edits_and_the_session() {
     let worker_tx = tx.clone();
     let device = std::thread::spawn(move || {
         let mut d = Device::new(Session::open(fake).unwrap(), |_| None);
-        super::broker::serve(&mut d, rx);
+        let _ = super::broker::serve(&mut d, rx);
     });
     std::thread::spawn(move || super::broker::client(theirs, worker_tx));
     let fs = crate::remote::mtp::Mtp::over(Arc::new(crate::remote::mtp::Client::new(ours).unwrap()));
@@ -235,7 +235,7 @@ fn the_file_manager_side_through_the_broker() {
         let mut d = Device::new(Session::open(fake).unwrap(), |_| None);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || super::broker::client(theirs, tx));
-        super::broker::serve(&mut d, rx);
+        let _ = super::broker::serve(&mut d, rx);
     });
     let fs = crate::remote::mtp::Mtp::over(Arc::new(crate::remote::mtp::Client::new(ours).unwrap()));
     assert!(fs.is_top(&[]));

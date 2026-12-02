@@ -105,7 +105,7 @@ pub fn open(f: &Found) -> std::io::Result<()> {
     let (tx, rx) = mpsc::channel::<Job>();
     let id = f.id.clone();
     std::thread::Builder::new().name("ryfile-mtp".into()).spawn(move || {
-        broker::serve(&mut dev, rx);
+        let _ = broker::serve(&mut dev, rx);
         // the device went away or was let go
         open_ones().lock().unwrap().remove(&id);
         crate::remote::mtp::unregister(&id);
