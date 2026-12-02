@@ -24,11 +24,14 @@ enum Ask {
     SaveFirst,
 }
 
+/// A line, its coloured pieces, and the parser's state after it.
+type ColoredLine = (String, Vec<(Color32, std::ops::Range<usize>)>, syntect::parsing::ParseState, syntect::highlighting::HighlightState);
+
 struct Colors {
     syntax: Option<&'static syntect::parsing::SyntaxReference>,
     dark: bool,
     /// per line: its text, its coloured pieces, the parser's state after it
-    lines: Vec<(String, Vec<(Color32, std::ops::Range<usize>)>, syntect::parsing::ParseState, syntect::highlighting::HighlightState)>,
+    lines: Vec<ColoredLine>,
 }
 
 pub struct Editor {

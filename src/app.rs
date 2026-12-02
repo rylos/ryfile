@@ -147,6 +147,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, start: Vec<PathBuf>) -> Self {
         crate::trace("window and GL ready");
         let ctx = cc.egui_ctx.clone();
+        crate::instance::set_window(Some(ctx.clone()));
         let cfg = Config::load();
         crate::trace("config");
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
@@ -234,8 +235,8 @@ impl App {
             s.spacing.button_padding = egui::vec2(8.0, 4.0);
             s.spacing.interact_size.y = 24.0;
             s.interaction.selectable_labels = false;
-            s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(13.5));
-            s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
+            s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+            s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
             s.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
             s.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(18.0));
             s.text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.5));
@@ -1547,6 +1548,22 @@ impl eframe::App for App {
         if let Some(s) = &mut self.space {
             s.poll();
         }
+        // folders another `ryfile` handed over: new tabs, and the window to the front
+        for req in crate::instance::take() {
+            if req.paths.is_empty() {
+                self.add_tab(Loc::Dir(fsx::home()), None);
+            }
+            for p in req.paths {
+                if p.is_dir() {
+                    self.add_tab(Loc::Dir(p), None);
+                } else {
+                    let dir = p.parent().map(Path::to_path_buf).unwrap_or_else(fsx::home);
+                    self.add_tab(Loc::Dir(dir), None);
+                    self.tab_mut().pane_mut().select_after = Some(vec![p]);
+                }
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         if ctx.cumulative_frame_nr() < 3 {
             crate::trace(&format!("frame {}", ctx.cumulative_frame_nr()));
         }
@@ -1710,6 +1727,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::instance::set_window(None);
         self.save_session();
         for j in &self.jobs.jobs {
             j.cancel();

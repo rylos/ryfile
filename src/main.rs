@@ -16,6 +16,7 @@ mod editor;
 mod fsx;
 mod icons;
 mod info;
+mod instance;
 mod jobs;
 mod media;
 #[allow(dead_code)]
@@ -56,60 +57,53 @@ pub fn trace(what: &str) {
     }
 }
 
+/// rynas's fonts, in the binary: Inter (variable, 400-700) and JetBrains Mono, Latin and
+/// Cyrillic (OFL); the system's own fonts follow for every other script.
+const INTER_LATIN: &[u8] = include_bytes!("../assets/fonts/Inter-latin.ttf");
+const INTER_CYRILLIC: &[u8] = include_bytes!("../assets/fonts/Inter-cyrillic.ttf");
+const MONO_LATIN: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-latin.ttf");
+const MONO_CYRILLIC: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-cyrillic.ttf");
+
 pub fn setup_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("icons".into(), Arc::new(egui::FontData::from_static(ICONS)));
-    let ui_fonts = [
-        "/usr/share/fonts/inter/Inter.ttc",
-        "/usr/share/fonts/inter/InterVariable.ttf",
+    use egui::{FontData, FontFamily, FontTweak, epaint::text::VariationCoords};
+    let mut fonts = egui::FontDefinitions::empty();
+    let weight = |w: f32| FontTweak { coords: VariationCoords::new([(b"wght", w)]), ..Default::default() };
+    let put = |fonts: &mut egui::FontDefinitions, key: &str, data: &'static [u8], tweak: FontTweak| {
+        fonts.font_data.insert(key.into(), Arc::new(FontData::from_static(data).tweak(tweak)));
+    };
+    put(&mut fonts, "inter", INTER_LATIN, weight(400.0));
+    put(&mut fonts, "inter-cyr", INTER_CYRILLIC, weight(400.0));
+    put(&mut fonts, "inter-bold", INTER_LATIN, weight(700.0));
+    put(&mut fonts, "inter-bold-cyr", INTER_CYRILLIC, weight(700.0));
+    put(&mut fonts, "mono", MONO_LATIN, FontTweak::default());
+    put(&mut fonts, "mono-cyr", MONO_CYRILLIC, FontTweak::default());
+    fonts.font_data.insert("icons".into(), Arc::new(FontData::from_static(ICONS)));
+    // every other script, arrows and symbols: what the system has
+    let mut fallback = Vec::new();
+    for p in [
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
-        "/usr/share/fonts/cantarell/Cantarell-VF.otf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    ];
-    let mono_fonts = [
-        "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
-        "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
-        "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-    ];
-    let mut bold = None;
-    if let Some((path, data)) = ui_fonts.iter().find_map(|p| std::fs::read(p).ok().map(|d| (*p, d))) {
-        fonts.font_data.insert("system-ui".into(), Arc::new(egui::FontData::from_owned(data)));
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "system-ui".into());
-        // the bold face of the same family, for eza's bold names
-        let candidates = [path.replace("-Regular", "-Medium"), path.replace("-Regular", "-SemiBold"), path.replace("-Regular", "-Bold"), path.replace(".ttf", "-Bold.ttf")];
-        bold = candidates.iter().filter(|c| c.as_str() != path).find_map(|c| std::fs::read(c).ok());
-    }
-    if let Some(data) = mono_fonts.iter().find_map(|p| std::fs::read(p).ok()) {
-        fonts.font_data.insert("system-mono".into(), Arc::new(egui::FontData::from_owned(data)));
-        fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "system-mono".into());
-    }
-    // a wide fallback for arrows and symbols the UI font may lack
-    for p in ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf", "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf"]
-    {
+        "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+    ] {
         if let Ok(data) = std::fs::read(p) {
-            let key = format!("fallback-{p}");
-            fonts.font_data.insert(key.clone(), Arc::new(egui::FontData::from_owned(data)));
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().push(key.clone());
-            fonts.families.entry(egui::FontFamily::Monospace).or_default().push(key);
+            let key = format!("system-{p}");
+            fonts.font_data.insert(key.clone(), Arc::new(FontData::from_owned(data)));
+            fallback.push(key);
         }
     }
-    let prop = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    let mut bold_fam = Vec::new();
-    if let Some(data) = bold {
-        fonts.font_data.insert("system-ui-bold".into(), Arc::new(egui::FontData::from_owned(data)));
-        bold_fam.push("system-ui-bold".to_string());
-    }
-    bold_fam.extend(prop.iter().cloned());
-    bold_fam.push("icons".into());
-    fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_fam);
+    let fam = |first: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = first.iter().map(|s| s.to_string()).collect();
+        v.extend(fallback.iter().cloned());
+        v.push("icons".into());
+        v
+    };
+    fonts.families.insert(FontFamily::Proportional, fam(&["inter", "inter-cyr"]));
+    fonts.families.insert(FontFamily::Monospace, fam(&["mono", "mono-cyr", "inter", "inter-cyr"]));
+    fonts.families.insert(FontFamily::Name("bold".into()), fam(&["inter-bold", "inter-bold-cyr"]));
     let mut icons = vec!["icons".to_string()];
-    icons.extend(prop);
-    fonts.families.insert(egui::FontFamily::Name("icons".into()), icons);
-    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts.families.entry(fam).or_default().push("icons".into());
-    }
+    icons.extend(fam(&["inter", "inter-cyr"]));
+    fonts.families.insert(FontFamily::Name("icons".into()), icons);
     ctx.set_fonts(fonts);
 }
 
@@ -117,8 +111,9 @@ fn usage() {
     println!(
         "ryfile {} — a fast file manager for the Linux desktop\n\n\
          Usage: ryfile [FOLDER|FILE]...\n\n\
-         Each folder opens in a tab; a file opens its folder with the file selected.\n\n\
-         Options:\n  -h, --help       this help\n  -V, --version    the version",
+         Each folder opens in a tab; a file opens its folder with the file selected.\n\
+         One ryfile stays in memory and opens the next windows at once.\n\n\
+         Options:\n  --no-daemon      a window of this process only\n  -h, --help       this help\n  -V, --version    the version",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -189,6 +184,37 @@ fn main() -> eframe::Result {
             }
         }
     }
+    let daemon = std::env::args().any(|a| a == "--daemon");
+    let direct = std::env::args().any(|a| a == "--no-daemon") || !config::Config::load().stay_in_memory;
+    if !daemon && !direct && instance::hand_over(&start) {
+        return Ok(());
+    }
+    if !daemon {
+        return run_window(start);
+    }
+    // the ryfile in memory: a window for each request, until "stay in memory" is turned off
+    if instance::listen().is_err() {
+        return Ok(());
+    }
+    loop {
+        let Some(req) = instance::wait() else { return Ok(()) };
+        if let Some(t) = req.token {
+            // SAFETY: read by the window system when the window is made, on this thread;
+            // the other threads of this process do not touch the environment
+            unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", t) };
+        }
+        let r = run_window(req.paths);
+        if instance::stale() {
+            return r;
+        }
+        if r.is_err() || !config::Config::load().stay_in_memory {
+            instance::remove_socket();
+            return r;
+        }
+    }
+}
+
+fn run_window(start: Vec<PathBuf>) -> eframe::Result {
     let icon = image::load_from_memory(include_bytes!("../assets/ryfile.png")).ok().map(|img| {
         let rgba = img.to_rgba8();
         egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
@@ -203,7 +229,6 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(Arc::new(i));
     }
     trace("icon decoded");
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
-    let start: Vec<PathBuf> = start;
+    let options = eframe::NativeOptions { viewport, run_and_return: true, ..Default::default() };
     eframe::run_native("ryfile", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start)))))
 }

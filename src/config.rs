@@ -67,6 +67,8 @@ pub struct Config {
     pub thumbnails: bool,
     pub terminal: String,
     pub restore_session: bool,
+    /// one ryfile stays in memory after its window closes: the next one opens at once
+    pub stay_in_memory: bool,
     pub favorites: Vec<PathBuf>,
     pub notify: bool,
     /// opens the transfer window for a copy that is still running after a second
@@ -113,6 +115,7 @@ impl Default for Config {
             thumbnails: true,
             terminal: String::new(),
             restore_session: true,
+            stay_in_memory: true,
             favorites: Vec::new(),
             notify: true,
             open_transfer_window: true,

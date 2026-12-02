@@ -912,7 +912,7 @@ impl Pane {
             let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(right - 6.0, rect.max.y)).intersect(painter.clip_rect()));
             let mut name = e.name.clone();
             // eza's bold classes in a real bold face
-            let font = if tint.bold() && cfg.colors { FontId::new(13.5, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(13.5) };
+            let font = if tint.bold() && cfg.colors { FontId::new(14.0, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(14.0) };
             let mut galley = painter.layout_no_wrap(name.clone(), font.clone(), color);
             if galley.size().x > name_max && name_max > 30.0 {
                 // ellipsis in the middle keeps the extension visible
@@ -996,7 +996,7 @@ impl Pane {
     fn rename_box(&mut self, ui: &mut egui::Ui, r: Rect) {
         let Some(edit) = &mut self.rename else { return };
         let id = egui::Id::unique(("rename", &edit.path));
-        let resp = ui.put(r, egui::TextEdit::singleline(&mut edit.text).id(id).font(FontId::proportional(13.5)).margin(Vec2::new(4.0, 2.0)));
+        let resp = ui.put(r, egui::TextEdit::singleline(&mut edit.text).id(id).font(FontId::proportional(14.0)).margin(Vec2::new(4.0, 2.0)));
         if edit.fresh {
             edit.fresh = false;
             resp.request_focus();

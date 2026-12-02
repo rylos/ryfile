@@ -482,20 +482,38 @@ impl App {
         let any_archive = entries.iter().any(|e| crate::icons::is_archive(&e.name));
         let mut close = false;
         let area = egui::Area::new(egui::Id::unique("ctx-menu")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).fill(pal.surface2).show(ui, |ui| {
-                ui.set_min_width(230.0);
+            egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(egui::Stroke::new(1.0, pal.border)).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
+                ui.set_min_width(270.0);
+                ui.set_max_width(300.0);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                let mut item = |ui: &mut egui::Ui, label: &str, key: &str| -> bool {
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(label))
-                            .shortcut_text(RichText::new(key).color(pal.subtle))
-                            .frame(false)
-                            .min_size(Vec2::new(220.0, 24.0)),
-                    );
+                // rynas's menu rows: the row under the pointer filled with the selection
+                // colour, red ones for what deletes
+                let mut row = |ui: &mut egui::Ui, label: &str, key: &str, danger: bool| -> bool {
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(270.0, 300.0), 30.0), egui::Sense::click());
+                    let hot = r.hovered();
+                    if hot {
+                        let fill = if danger { pal.crit.gamma_multiply(0.18) } else { pal.sel };
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+                    }
+                    let fg = if danger { pal.crit } else { pal.text };
+                    let icon = menu_icon(label);
+                    if !icon.is_empty() {
+                        let ic = if danger { pal.crit } else if hot { pal.text } else { pal.muted };
+                        ui.painter().text(rect.left_center() + Vec2::new(19.0, 0.0), Align2::CENTER_CENTER, icon, FontId::new(15.0, FontFamily::Name("icons".into())), ic);
+                    }
+                    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), fg);
+                    if !key.is_empty() {
+                        let kc = if hot { pal.muted } else { pal.subtle };
+                        ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, egui::FontId::monospace(11.5), kc);
+                    }
                     if r.clicked() {
                         close = true;
                     }
                     r.clicked()
+                };
+                let mut item = |ui: &mut egui::Ui, label: &str, key: &str| -> bool {
+                    let danger = label.starts_with("Delete") || label.starts_with("Move to trash") || label.starts_with("Empty the trash");
+                    row(ui, label, key, danger)
                 };
                 if in_trash {
                     if target.is_some() {
@@ -876,6 +894,7 @@ impl App {
                 ui.end_row();
                 ui.label("Start");
                 ui.checkbox(&mut c.restore_session, "Reopen the tabs of the last session");
+                ui.checkbox(&mut c.stay_in_memory, "Stay in memory after the window closes (the next window opens at once)");
                 ui.end_row();
             });
         });
@@ -977,3 +996,37 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("Window", &[("Ctrl+J", "Transfers"), ("Ctrl+, ", "Settings"), ("Ctrl+= / Ctrl+- / Ctrl+0", "Interface size"), ("F1, ?", "This help")]),
 ];
+
+/// The icon of a context menu row (the glyphs rynas's menus show).
+fn menu_icon(label: &str) -> &'static str {
+    match label {
+        "Open" => "\u{f0142}",
+        "Open in new tab" => "\u{f0415}",
+        "Open with…" => "\u{f03cc}",
+        "Edit" => "\u{f03ed}",
+        "Quick preview" => "\u{f06d0}",
+        "Cut" => "\u{f0190}",
+        "Copy" | "Copy to other pane" | "Copy to…" => "\u{f018f}",
+        "Paste" | "Paste into folder" => "\u{f0192}",
+        "Paste with verification" => "\u{f0cc8}",
+        "Move to other pane" | "Move to…" => "\u{f0054}",
+        "Copy path" => "\u{f0339}",
+        "Rename…" | "Rename all…" => "\u{f0cb6}",
+        "Compress to zip…" => "\u{f120e}",
+        "Extract here" | "Extract to folder" => "\u{f03d5}",
+        "Add to favorites" | "Remove from favorites" => "\u{f04d2}",
+        "Analyze space" => "\u{f07af}",
+        "Open terminal here" => "\u{f018d}",
+        "Properties" => "\u{f02fd}",
+        "Move to trash" | "Delete permanently" | "Empty the trash" => "\u{f0a7a}",
+        "Restore" => "\u{f099b}",
+        "New folder…" => "\u{f0b9d}",
+        "New file…" => "\u{f0eed}",
+        "Select all" => "\u{f0486}",
+        "Select by pattern…" => "\u{f0233}",
+        "Show hidden files" => "\u{f06d0}",
+        "Hide hidden files" => "\u{f06d1}",
+        "Reload" => "\u{f0450}",
+        _ => "",
+    }
+}
