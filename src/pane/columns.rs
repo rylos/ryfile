@@ -70,9 +70,10 @@ impl ColState {
         true
     }
 
-    /// Every listing read again (the pane reloads); the old one stays until then.
-    pub(super) fn refresh_all(&mut self, ctx: &egui::Context) {
-        let paths: Vec<PathBuf> = self.cache.keys().cloned().collect();
+    /// The listings of the folders inside `dir` read again (the pane reloads: one of them
+    /// may be the one peeked at); the old one stays until then.
+    pub(super) fn refresh_inside(&mut self, dir: &Path, ctx: &egui::Context) {
+        let paths: Vec<PathBuf> = self.cache.keys().filter(|p| p.parent() == Some(dir)).cloned().collect();
         for p in paths {
             self.load(&p, ctx);
         }
@@ -90,6 +91,9 @@ impl ColState {
         while self.order.len() > KEEP {
             let old = self.order.remove(0);
             self.cache.remove(&old);
+        }
+        if self.scrolled.len() > 4 * KEEP {
+            self.scrolled.clear();
         }
     }
 }

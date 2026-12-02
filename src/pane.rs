@@ -318,8 +318,10 @@ impl Pane {
         let c = ctx.clone();
         self.watch(ctx);
         self.reload_tree(ctx);
-        if self.view == ViewMode::Columns {
-            self.cols.refresh_all(ctx);
+        if self.view == ViewMode::Columns
+            && let Some(d) = self.loc.path()
+        {
+            self.cols.refresh_inside(d, ctx);
         }
         if let Some(d) = self.dir() {
             self.free = if crate::vfs::is_remote(d) { None } else { fsx::space(d) };
@@ -1170,15 +1172,12 @@ impl Pane {
                         None if cfg.relative_dates => crate::views::relative_date(e.mtime, cfg.full_dates),
                         None => fsx::eza_date(e.mtime, cfg.full_dates),
                     };
-                    // today's dates in the accent colour (rynas's "Highlight today's dates")
-                    let col = if cfg.today_highlight && e.trash.is_none() && crate::views::is_today(e.mtime) {
-                        pal.accent
-                    } else if cfg.colors {
-                        pal.t_blue
+                    if cfg.today_highlight && e.trash.is_none() && crate::views::is_today(e.mtime) {
+                        // today's dates in the accent colour and bold (rynas's "Highlight today's dates")
+                        painter.text(r.left_center(), Align2::LEFT_CENTER, text, FontId::new(col_px, FontFamily::Name("bold".into())), pal.accent);
                     } else {
-                        pal.muted
-                    };
-                    painter.text(r.left_center(), Align2::LEFT_CENTER, text, small.clone(), col);
+                        painter.text(r.left_center(), Align2::LEFT_CENTER, text, small.clone(), if cfg.colors { pal.t_blue } else { pal.muted });
+                    }
                 }
             }
         }
