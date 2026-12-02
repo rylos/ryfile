@@ -224,6 +224,24 @@ impl App {
         app.apply_style();
         if !start.is_empty() {
             for p in start {
+                // on a server: opened as it is, an archive in the path taken as one (no
+                // round trip to the server before the window shows)
+                if let Some((id, parts)) = crate::vfs::split(&p) {
+                    if let Some(i) = parts.iter().position(|x| crate::arcfs::format(x).is_some()) {
+                        crate::arcfs::remember(&crate::conns::join(&id, &parts[..=i]));
+                    }
+                    app.add_tab(Loc::Dir(p), None);
+                    continue;
+                }
+                // an archive, or a folder inside one, opens as a folder (rynas's File does
+                // when it is asked to show one)
+                if !p.is_dir()
+                    && let Some((root, _)) = crate::arcfs::locate(&p)
+                {
+                    crate::arcfs::remember(&root);
+                    app.add_tab(Loc::Dir(p), None);
+                    continue;
+                }
                 let (dir, select) = if p.is_dir() { (p, None) } else { (p.parent().map(Path::to_path_buf).unwrap_or_else(fsx::home), Some(p)) };
                 app.add_tab(Loc::Dir(dir), None);
                 if let Some(s) = select {

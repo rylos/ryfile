@@ -139,7 +139,8 @@ fn usage() {
     println!(
         "ryfile {} — a fast file manager for the Linux desktop\n\n\
          Usage: ryfile [FOLDER|FILE]...\n\n\
-         Each folder opens in a tab; a file opens its folder with the file selected.\n\
+         Each folder opens in a tab, an archive too (zip, 7z, rar, tar, iso…);\n\
+         a file opens its folder with the file selected.\n\
          One ryfile stays in memory and opens the next windows at once.\n\n\
          Options:\n  --no-daemon      a window of this process only\n  -h, --help       this help\n  -V, --version    the version",
         env!("CARGO_PKG_VERSION")
@@ -224,6 +225,12 @@ fn main() -> eframe::Result {
             }
             // org.freedesktop.FileManager1 style and desktop file arguments
             s if s.starts_with('-') => {}
+            // a server's address (smb://, sftp://, \\server\share) of a saved connection
+            s if s.contains("://") || s.starts_with("\\\\") => {
+                if let Some(Ok(p)) = vfs::resolve_address(s) {
+                    start.push(p);
+                }
+            }
             s => {
                 let p = fsx::expand_tilde(s);
                 let p = if p.is_absolute() { p } else { std::env::current_dir().unwrap_or_default().join(p) };
