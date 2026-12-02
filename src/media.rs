@@ -28,7 +28,7 @@ pub fn describe(path: &Path) -> Facts {
     }
     if !out.iter().any(|(k, _)| k == "Resolution")
         && crate::icons::is_image(&name)
-        && let Ok((w, h)) = image::image_dimensions(path)
+        && let Some((w, h)) = if crate::heif::is_heif(&name) { crate::heif::dimensions(path) } else { image::image_dimensions(path).ok() }
     {
         out.insert(0, ("Resolution".into(), format!("{w} × {h}")));
     }

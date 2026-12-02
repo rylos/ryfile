@@ -174,7 +174,11 @@ fn remote_thumb(path: &Path, mtime: i64) -> Option<ColorImage> {
         return Some(img);
     }
     let bytes = crate::vfs::read_head(path, 32 << 20).ok()?;
-    let img = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
+    let img = if crate::heif::is_heif(&name) {
+        crate::heif::decode(&bytes, SIZE)?
+    } else {
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?
+    };
     let t = img.thumbnail(SIZE, SIZE).to_rgba8();
     if let Some(d) = cached.parent() {
         let _ = std::fs::create_dir_all(d);
@@ -216,9 +220,20 @@ fn make(path: &Path, mtime: i64) -> Option<ColorImage> {
     made
 }
 
-fn image_thumb(path: &Path, mtime: i64, cached: &Path) -> Option<ColorImage> {
+/// A picture file decoded and turned upright: HEIC/HEIF through libheif (at most `max`
+/// pixels on its long side, from the thumbnail it keeps when that is enough), the other
+/// formats with the image crate.
+pub fn decode_file(path: &Path, max: u32) -> Option<image::DynamicImage> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if crate::heif::is_heif(&name) {
+        return crate::heif::open(path, max);
+    }
     let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
-    let img = orient(img, path);
+    Some(orient(img, path))
+}
+
+fn image_thumb(path: &Path, mtime: i64, cached: &Path) -> Option<ColorImage> {
+    let img = decode_file(path, SIZE)?;
     let t = img.thumbnail(SIZE, SIZE).to_rgba8();
     // the shared cache, with the keys the spec asks for
     if let Some(d) = cached.parent() {

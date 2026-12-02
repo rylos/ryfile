@@ -897,7 +897,9 @@ impl Pane {
         let mut x = rect.left() + 10.0;
         let cy = rect.center().y;
         if cfg.icons {
-            painter.text(Pos2::new(x + 8.0, cy), Align2::CENTER_CENTER, icons::glyph(e), icon_font(15.0), color);
+            let ic = icons::icon_color(e, color, pal);
+            let ic = if cut && ic != color { ic.gamma_multiply(0.45) } else { ic };
+            painter.text(Pos2::new(x + 8.0, cy), Align2::CENTER_CENTER, icons::glyph(e), icon_font(15.0), ic);
             x += 24.0;
         }
         // the columns, from the right
@@ -1100,7 +1102,10 @@ impl Pane {
             drawn = true;
         }
         if !drawn {
-            painter.text(img_rect.center(), Align2::CENTER_CENTER, icons::glyph(&e), icon_font(size * 0.55), color);
+            let cut = dc.cut.contains(&e.path);
+            let ic = icons::icon_color(&e, color, pal);
+            let ic = if cut && ic != color { ic.gamma_multiply(0.45) } else { ic };
+            painter.text(img_rect.center(), Align2::CENTER_CENTER, icons::glyph(&e), icon_font(size * 0.55), ic);
         }
         let renaming = self.rename.as_ref().is_some_and(|r| r.path == e.path);
         let label_rect = Rect::from_min_max(Pos2::new(inner.left() + 4.0, img_rect.bottom() + 4.0), Pos2::new(inner.right() - 4.0, inner.bottom()));

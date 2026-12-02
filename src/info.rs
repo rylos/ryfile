@@ -180,6 +180,16 @@ impl InfoState {
     }
 }
 
+/// What a total size computed for a selection belongs to: the selected paths, hashed.
+pub fn selection_key(p: &crate::pane::Pane) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut v: Vec<&PathBuf> = p.selected.iter().collect();
+    v.sort();
+    v.hash(&mut h);
+    h.finish()
+}
+
 impl App {
     pub fn draw_info(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
@@ -187,16 +197,7 @@ impl App {
         let p = self.pane();
         let multi = p.selected.len() > 1;
         let (sel_n, sel_bytes) = if multi { p.selection_summary() } else { (0, 0) };
-        let sel_key: u64 = if multi {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            let mut v: Vec<&PathBuf> = p.selected.iter().collect();
-            v.sort();
-            v.hash(&mut h);
-            h.finish()
-        } else {
-            0
-        };
+        let sel_key: u64 = if multi { selection_key(p) } else { 0 };
         let entry = if !multi { p.cursor_entry().cloned() } else { None };
         egui::Panel::right("info")
             .resizable(true)
@@ -234,6 +235,7 @@ impl App {
                     // a large icon or the thumbnail
                     let tint = crate::icons::tint(&e);
                     let color = if self.cfg.colors { pal.tint(tint) } else { pal.text };
+                    let mut pick = None;
                     ui.vertical_centered(|ui| {
                         let mut shown = false;
                         if self.cfg.thumbnails
@@ -246,12 +248,33 @@ impl App {
                             shown = true;
                         }
                         if !shown {
-                            ui.label(crate::ui::icon_text(crate::icons::glyph(&e), 64.0, color));
+                            let ic = crate::icons::icon_color(&e, color, &pal);
+                            // a folder's icon opens the icon picker (rynas's .preview-box.pick)
+                            let pickable = e.is_dir_like() && e.trash.is_none();
+                            let label = egui::Label::new(crate::ui::icon_text(crate::icons::glyph(&e), 64.0, ic)).sense(if pickable { egui::Sense::click() } else { egui::Sense::hover() });
+                            if pickable {
+                                ui.add_space(7.0);
+                            }
+                            let r = ui.add(label);
+                            if pickable {
+                                let boxed = r.rect.expand2(Vec2::new(14.0, 6.0));
+                                let stroke = if r.hovered() { pal.accent } else { pal.border };
+                                ui.painter().rect_stroke(boxed, egui::CornerRadius::same(10), egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+                                if r.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if r.on_hover_text(tr("Change icon")).clicked() {
+                                    pick = Some((e.path.clone(), boxed));
+                                }
+                            }
                         }
                         ui.add_space(4.0);
                         ui.label(RichText::new(&e.name).strong().size(14.5).color(color));
                         ui.label(RichText::new(crate::icons::kind_label(&e)).color(pal.subtle));
                     });
+                    if let Some((path, anchor)) = pick {
+                        self.pick_icon(path, anchor);
+                    }
                     ui.add_space(8.0);
                     let mut rows: Vec<(String, String)> = Vec::new();
                     if e.is_dir_like() {

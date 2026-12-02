@@ -80,6 +80,8 @@ pub struct Config {
     pub speed_limit: u64,
     pub session: Vec<SessionTab>,
     pub session_current: usize,
+    /// folder icons chosen by hand (iconpick.rs): by path and by name
+    pub folder_icons: crate::iconpick::FolderIcons,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -126,6 +128,7 @@ impl Default for Config {
             speed_limit: 0,
             session: Vec::new(),
             session_current: 0,
+            folder_icons: Default::default(),
         }
     }
 }
