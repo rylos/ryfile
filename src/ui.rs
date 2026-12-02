@@ -129,6 +129,7 @@ impl App {
             }
             let mut close = None;
             let mut select = None;
+            let mut reorder = None;
             let mut x = left;
             for (i, &tab_w) in widths.iter().enumerate() {
                 let title = self.tabs[i].pane().title();
@@ -145,7 +146,22 @@ impl App {
                 let h = if active { 34.0 } else { 33.0 };
                 let rect = Rect::from_min_size(Pos2::new(x, bar.bottom() - h), Vec2::new(tab_w, h));
                 x += tab_w + 2.0;
-                let resp = ui.interact(rect, ui.scope_id().with(("tab", i)), Sense::click());
+                let resp = ui.interact(rect, ui.scope_id().with(("tab", i)), Sense::click_and_drag());
+                // a tab dragged along the bar moves (rynas's tabs): a line shows where it lands
+                resp.dnd_set_drag_payload(TabDrag(i));
+                if let Some(d) = resp.dnd_hover_payload::<TabDrag>()
+                    && d.0 != i
+                {
+                    let after = ui.ctx().pointer_latest_pos().is_some_and(|p| p.x > rect.center().x);
+                    let lx = if after { rect.right() + 1.0 } else { rect.left() - 1.0 };
+                    ui.painter().vline(lx, rect.y_range().shrink(4.0), Stroke::new(2.0, pal.accent));
+                    if resp.dnd_release_payload::<TabDrag>().is_some() {
+                        reorder = Some((d.0, crate::sideorder::drop_index(d.0, i, after)));
+                    }
+                }
+                if resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
                 let radius = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
                 if active {
                     ui.painter().rect_filled(rect, radius, pal.surface);
@@ -196,6 +212,14 @@ impl App {
             }
             if let Some(i) = select {
                 self.cur = i;
+            }
+            if let Some((from, to)) = reorder {
+                let current = self.cur;
+                let mut order: Vec<usize> = (0..self.tabs.len()).collect();
+                if crate::sideorder::move_in(&mut order, from, to) {
+                    crate::sideorder::move_in(&mut self.tabs, from, to);
+                    self.cur = order.iter().position(|&k| k == current).unwrap_or(0);
+                }
             }
             if let Some(i) = close {
                 self.close_tab(i);
@@ -1127,3 +1151,6 @@ pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
 fn menu_icon(label: &str) -> &'static str {
     MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, g)| *g).unwrap_or("")
 }
+
+/// The payload of a tab dragged along the tab bar: its index.
+struct TabDrag(usize);
