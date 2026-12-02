@@ -929,20 +929,31 @@ impl App {
             return;
         }
         let pal = self.pal;
-        egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
-            ui.heading(tr("Transfers are running"));
-            ui.label(trf("{} will be cancelled if ryfile closes now.", &[&plural(n, "transfer", "transfers")]));
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new(tr("Quit and cancel")).color(pal.crit))).clicked() {
-                    self.quitting = true;
-                    self.confirm_quit = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                if ui.button(tr("Keep running")).clicked() {
-                    self.confirm_quit = false;
-                }
-            });
+        let modal = crate::widgets::modal(ctx, egui::Id::unique("quit"), &pal, crate::widgets::DLG_W, |ui| {
+            use crate::widgets::{Btn, Tone};
+            crate::widgets::head(ui, &pal, crate::dialogs::G_ALERT, tr("Transfers are running"), Tone::Danger);
+            crate::widgets::body(ui, |ui| crate::widgets::para(ui, &pal, &trf("{} will be cancelled if ryfile closes now.", &[&plural(n, "transfer", "transfers")])));
+            let (mut quit, mut keep) = (false, false);
+            crate::widgets::foot(
+                ui,
+                |_| {},
+                |ui| {
+                    quit = crate::widgets::button(ui, &pal, tr("Quit and cancel"), Btn::Danger).clicked();
+                    keep = crate::widgets::button(ui, &pal, tr("Keep running"), Btn::Normal).clicked();
+                },
+            );
+            if quit {
+                self.quitting = true;
+                self.confirm_quit = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            if keep {
+                self.confirm_quit = false;
+            }
         });
+        if modal.should_close() {
+            self.confirm_quit = false;
+        }
     }
 
     /// Reloads the panes showing a server's folder: no watcher tells them of a change.

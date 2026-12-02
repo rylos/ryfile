@@ -864,4 +864,16 @@ pub static IT: &[(&str, &str)] = &[
     ("{} selected", "{} selezionati"),
     ("SMB or SFTP servers: \\\\server in the path bar, or the +", "Server SMB o SFTP: \\\\server nel percorso, o il +"),
     ("Subfolders", "Sottocartelle"),
+    // the transfers in rynas's look
+    ("Elapsed", "Trascorso"),
+    ("Remaining", "Rimanente"),
+    ("{} of {} items", "{} di {} elementi"),
+    ("Limit", "Limite"),
+    ("queued", "in coda"),
+    ("needs you", "da decidere"),
+    ("complete", "completato"),
+    ("failed", "non riuscito"),
+    ("canceled", "annullato"),
+    ("paused", "in pausa"),
+    ("running", "in corso"),
 ];

@@ -884,18 +884,28 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(500));
         let pal = self.pal;
         let rect = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -40.0)).show(ctx, |ui| {
-            ui.set_max_width(rect.width() * 0.6);
+        // rynas's toasts: at the bottom in the middle, the raised surface, a strong border (red
+        // for an error, with its icon), 10 px corners and the popup shadow
+        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -16.0)).show(ctx, |ui| {
+            ui.set_max_width((rect.width() * 0.8).min(560.0));
+            ui.spacing_mut().item_spacing.y = 8.0;
             for t in self.toasts.iter().rev().take(4) {
                 egui::Frame::NONE
-                    .fill(if t.error { mix(pal.surface2, pal.crit, 0.18) } else { pal.surface2 })
-                    .stroke(Stroke::new(1.0, if t.error { pal.crit } else { pal.border }))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .fill(pal.surface3)
+                    .stroke(Stroke::new(1.0, if t.error { pal.crit } else { pal.border_strong }))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin { left: 14, right: 12, top: 9, bottom: 9 })
+                    .shadow(egui::Shadow { offset: [0, 10], blur: 40, spread: 0, color: Color32::from_black_alpha(if pal.dark { 140 } else { 46 }) })
                     .show(ui, |ui| {
-                        ui.label(RichText::new(&t.text).color(if t.error { pal.crit } else { pal.text }));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if t.error {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                crate::widgets::glyph(ui.painter(), r.center(), 16.0, "@x", pal.crit);
+                            }
+                            ui.add(egui::Label::new(RichText::new(&t.text).size(14.0).color(pal.text)).wrap());
+                        });
                     });
-                ui.add_space(4.0);
             }
         });
     }
@@ -923,15 +933,26 @@ impl App {
 
     pub fn draw_settings(&mut self, ctx: &egui::Context) {
         if self.about_open {
-            let mut open = true;
-            egui::Window::new(tr("About ryfile")).id(egui::Id::unique("about")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.heading(format!("ryfile {}", env!("CARGO_PKG_VERSION")));
-                ui.label(tr("A fast file manager for the Linux desktop, in pure Rust."));
-                ui.label(tr("The desktop sibling of the rynas file manager."));
-                ui.hyperlink("https://github.com/rylos/ryfile");
-                ui.label(RichText::new(tr("AGPL-3.0-or-later · icons and colours from eza (MIT)")).color(self.pal.subtle));
+            use crate::widgets::{self, Btn, Tone};
+            let pal = self.pal;
+            let mut close = false;
+            let modal = widgets::modal(ctx, egui::Id::unique("about"), &pal, 460.0, |ui| {
+                widgets::head(ui, &pal, "@info", &format!("ryfile {}", env!("CARGO_PKG_VERSION")), Tone::Accent);
+                widgets::body(ui, |ui| {
+                    widgets::para(ui, &pal, tr("A fast file manager for the Linux desktop, in pure Rust."));
+                    widgets::para(ui, &pal, tr("The desktop sibling of the rynas file manager."));
+                    ui.add_space(4.0);
+                    if widgets::link(ui, &pal, "https://github.com/rylos/ryfile").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/rylos/ryfile"));
+                    }
+                    ui.add_space(10.0);
+                    widgets::hint(ui, &pal, tr("AGPL-3.0-or-later · icons and colours from eza (MIT)"));
+                });
+                widgets::foot(ui, |_| {}, |ui| close = widgets::button(ui, &pal, tr("Close"), Btn::Primary).clicked());
             });
-            self.about_open = open;
+            if close || modal.should_close() {
+                self.about_open = false;
+            }
         }
         self.draw_settings_window(ctx);
     }

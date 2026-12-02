@@ -944,7 +944,8 @@ impl Pane {
     }
 
     fn draw_header(&mut self, ui: &mut egui::Ui, dc: &DrawCtx, cols: &[(Col, f32)]) -> bool {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+        // rynas's `.list-head`: 28 px, labels in small capitals (11 px, spaced .05 em), faint
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
         let p = ui.painter();
         p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, dc.pal.border));
         let mut changed = false;
@@ -967,20 +968,17 @@ impl Pane {
         for (r, label, key, align) in cells {
             let resp = ui.interact(r, ui.scope_id().with(("hdr", label)), Sense::click());
             let active = key == Some(self.sort);
-            let color = if active {
-                dc.pal.accent
-            } else if resp.hovered() && key.is_some() {
-                dc.pal.text
-            } else {
-                dc.pal.subtle
-            };
-            let pos = if align == Align2::RIGHT_CENTER { r.right_center() } else { r.left_center() };
+            let color = if resp.hovered() && key.is_some() { dc.pal.text } else { dc.pal.subtle };
             // the English label is the id of the header cell: translated only here
-            let text_r = ui.painter().text(pos, align, tr(label), FontId::proportional(12.0), color);
+            let g = crate::widgets::caps(ui, tr(label), 11.0, 0.05, color, false);
+            let gw = g.size().x;
+            let x0 = if align == Align2::RIGHT_CENTER { r.right() - gw } else { r.left() };
+            ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).galley(Pos2::new(x0.max(r.left()), r.center().y - g.size().y / 2.0), g, color);
             if active {
-                let arrow = if self.ascending { "\u{f005d}" } else { "\u{f0045}" };
-                let ax = if align == Align2::RIGHT_CENTER { text_r.left() - 8.0 } else { text_r.right() + 8.0 };
-                ui.painter().text(Pos2::new(ax, r.center().y), Align2::CENTER_CENTER, arrow, icon_font(11.0), color);
+                // rynas's ▲ / ▼ in the accent colour, 4 px from the label
+                let arrow = if self.ascending { "▲" } else { "▼" };
+                let (ax, al) = if align == Align2::RIGHT_CENTER { (x0 - 4.0, Align2::RIGHT_CENTER) } else { (x0 + gw + 4.0, Align2::LEFT_CENTER) };
+                ui.painter().text(Pos2::new(ax, r.center().y), al, arrow, FontId::proportional(9.0), dc.pal.accent);
             }
             if resp.clicked()
                 && let Some(k) = key
