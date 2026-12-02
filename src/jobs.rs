@@ -83,14 +83,6 @@ pub enum Answer {
     Newer,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Sample {
-    pub t: f32,
-    pub speed: f64,
-    /// a stretch where nothing was really copied (skipped, cloned)
-    pub free: bool,
-}
-
 #[derive(Clone, Debug)]
 pub struct Progress {
     pub status: Status,
@@ -104,9 +96,14 @@ pub struct Progress {
     pub current: String,
     pub cur_size: u64,
     pub cur_done: u64,
-    pub samples: Vec<Sample>,
-    pub peak: f64,
+    /// the cumulative counters every [`SAMPLE_EVERY`] while running, `[ms since the start,
+    /// done_bytes, done_files, verify_bytes, free_bytes]` (rynas's samples): none while paused
+    /// or waiting for an answer, so a pause is a hole with nothing moved across it
+    pub samples: Vec<crate::xferchart::Sample>,
+    /// bytes read by the verification (of the copy: each file counts once)
     pub verify_bytes: u64,
+    /// bytes no verification will read (skipped, renamed, failed): counted as verified
+    pub verify_skip: u64,
     pub errors: Vec<(PathBuf, String)>,
     pub conflict: Option<ConflictInfo>,
     pub paused: bool,
@@ -118,6 +115,8 @@ pub struct Progress {
     pub started: Option<Instant>,
     pub finished: Option<Instant>,
     pub paused_for: Duration,
+    /// paused or waiting for an answer since then
+    pub halted_since: Option<Instant>,
 }
 
 impl Default for Progress {
@@ -134,8 +133,8 @@ impl Default for Progress {
             cur_size: 0,
             cur_done: 0,
             samples: Vec::new(),
-            peak: 0.0,
             verify_bytes: 0,
+            verify_skip: 0,
             errors: Vec::new(),
             conflict: None,
             paused: false,
@@ -146,42 +145,28 @@ impl Default for Progress {
             started: None,
             finished: None,
             paused_for: Duration::ZERO,
+            halted_since: None,
         }
     }
 }
 
 impl Progress {
     pub fn elapsed(&self) -> f32 {
-        match self.started {
-            Some(s) => (self.finished.unwrap_or_else(Instant::now) - s).saturating_sub(self.paused_for).as_secs_f32(),
-            None => 0.0,
+        (self.active_ms() / 1000.0) as f32
+    }
+
+    /// The time it has run, in ms: pauses and questions left out (the current one too).
+    pub fn active_ms(&self) -> f64 {
+        let Some(s) = self.started else { return 0.0 };
+        let end = self.finished.or(self.halted_since).unwrap_or_else(Instant::now);
+        end.saturating_duration_since(s).saturating_sub(self.paused_for).as_secs_f64() * 1000.0
+    }
+
+    /// The end of a pause or a question: its time is left out of the active time.
+    fn resume(&mut self) {
+        if let Some(h) = self.halted_since.take() {
+            self.paused_for += h.elapsed();
         }
-    }
-
-    pub fn average(&self) -> f64 {
-        let e = self.elapsed() as f64;
-        if e <= 0.1 { 0.0 } else { (self.done_bytes.saturating_sub(self.free_bytes)) as f64 / e }
-    }
-
-    pub fn speed(&self) -> f64 {
-        self.samples.last().map(|s| s.speed).unwrap_or(0.0)
-    }
-
-    pub fn fraction(&self) -> f32 {
-        if self.total_bytes > 0 {
-            (self.done_bytes as f64 / self.total_bytes as f64).min(1.0) as f32
-        } else if self.total_files > 0 {
-            (self.done_files as f64 / self.total_files as f64).min(1.0) as f32
-        } else {
-            0.0
-        }
-    }
-
-    pub fn eta(&self) -> Option<f64> {
-        let left = self.total_bytes.saturating_sub(self.done_bytes);
-        let recent: Vec<f64> = self.samples.iter().rev().take(12).filter(|s| !s.free).map(|s| s.speed).collect();
-        let speed = if recent.is_empty() { self.average() } else { recent.iter().sum::<f64>() / recent.len() as f64 };
-        if speed > 1.0 && left > 0 { Some(left as f64 / speed) } else { None }
     }
 }
 
@@ -310,12 +295,9 @@ fn title_of(spec: &Spec) -> String {
 struct Ctx<'a> {
     job: &'a Job,
     policy: Option<Answer>,
-    last_sample: Instant,
-    last_bytes: u64,
-    last_free: u64,
+    last_sample: Option<Instant>,
     window_start: Instant,
     window_bytes: u64,
-    pause_started: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -335,26 +317,7 @@ impl Ctx<'_> {
         if self.job.cancel.load(Ordering::SeqCst) {
             return Err(Stop::Cancelled);
         }
-        if self.job.pause.load(Ordering::SeqCst) {
-            let started = Instant::now();
-            self.p().paused = true;
-            self.job.repaint();
-            let mut g = self.job.answer.lock().unwrap();
-            while self.job.pause.load(Ordering::SeqCst) && !self.job.cancel.load(Ordering::SeqCst) {
-                g = self.job.cv.wait_timeout(g, Duration::from_millis(200)).unwrap().0;
-            }
-            drop(g);
-            let mut p = self.p();
-            p.paused = false;
-            p.paused_for += started.elapsed();
-            drop(p);
-            self.last_sample = Instant::now();
-            self.window_start = Instant::now();
-            self.window_bytes = 0;
-            if self.job.cancel.load(Ordering::SeqCst) {
-                return Err(Stop::Cancelled);
-            }
-        }
+        // the speed limit first: the bytes just moved take their time before a pause's sample
         let limit = self.job.limit.load(Ordering::Relaxed);
         if limit > 0 && just > 0 {
             self.window_bytes += just;
@@ -368,33 +331,60 @@ impl Ctx<'_> {
                 self.window_bytes = 0;
             }
         }
+        if self.job.pause.load(Ordering::SeqCst) {
+            // a sample where the pause starts and one where it ends: the chart finds the
+            // pause as a gap with nothing moved across it
+            self.sample(true);
+            {
+                let mut p = self.p();
+                p.paused = true;
+                p.halted_since = Some(Instant::now());
+            }
+            self.job.repaint();
+            let mut g = self.job.answer.lock().unwrap();
+            while self.job.pause.load(Ordering::SeqCst) && !self.job.cancel.load(Ordering::SeqCst) {
+                g = self.job.cv.wait_timeout(g, Duration::from_millis(200)).unwrap().0;
+            }
+            drop(g);
+            let mut p = self.p();
+            p.paused = false;
+            p.resume();
+            drop(p);
+            self.sample(true);
+            self.window_start = Instant::now();
+            self.window_bytes = 0;
+            if self.job.cancel.load(Ordering::SeqCst) {
+                return Err(Stop::Cancelled);
+            }
+        }
         self.sample(false);
         Ok(())
     }
 
+    /// Records the counters (rynas's `Job::sample`): at most every [`SAMPLE_EVERY`], at once
+    /// with `force` (where a pause or a question starts and ends, at the end).
     fn sample(&mut self, force: bool) {
-        let el = self.last_sample.elapsed();
-        if el < SAMPLE_EVERY && !force {
+        let mut p = self.job.prog.lock().unwrap();
+        let Some(start) = p.started else { return };
+        // what moved after a pause or a question was asked belongs to the sample where it
+        // started: no progress across the pause
+        if !force && (p.paused || p.status == Status::Waiting) {
+            let row = [p.done_bytes, p.done_files, p.verify_bytes, p.free_bytes];
+            if let Some(last) = p.samples.last_mut() {
+                last[1..].copy_from_slice(&row);
+            }
             return;
         }
-        let mut p = self.job.prog.lock().unwrap();
-        let real = (p.done_bytes - self.last_bytes).saturating_sub(p.free_bytes - self.last_free);
-        let free = p.free_bytes > self.last_free && real == 0;
-        let speed = real as f64 / el.as_secs_f64().max(0.001);
-        let t = p.elapsed();
-        p.samples.push(Sample { t, speed, free });
-        if p.samples.len() > 4000 {
-            // keep the chart light: every other old sample
-            let keep: Vec<Sample> = p.samples.iter().enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, s)| s.clone()).collect();
-            p.samples = keep;
+        if !force && self.last_sample.is_some_and(|t| t.elapsed() < SAMPLE_EVERY) {
+            return;
         }
-        if speed > p.peak {
-            p.peak = speed;
+        self.last_sample = Some(Instant::now());
+        let row = [start.elapsed().as_millis() as u64, p.done_bytes, p.done_files, p.verify_bytes, p.free_bytes];
+        p.samples.push(row);
+        if p.samples.len() > MAX_SAMPLES {
+            thin_samples(&mut p.samples);
         }
-        self.last_bytes = p.done_bytes;
-        self.last_free = p.free_bytes;
         drop(p);
-        self.last_sample = Instant::now();
         self.job.repaint();
     }
 
@@ -434,13 +424,14 @@ impl Ctx<'_> {
             return Ok(a);
         }
         *self.job.answer.lock().unwrap() = None;
+        self.sample(true);
         {
             let mut p = self.p();
             p.status = Status::Waiting;
             p.conflict = Some(info);
+            p.halted_since = Some(Instant::now());
         }
         self.job.ctx.request_repaint();
-        let started = Instant::now();
         let mut g = self.job.answer.lock().unwrap();
         while g.is_none() && !self.job.cancel.load(Ordering::SeqCst) {
             g = self.job.cv.wait_timeout(g, Duration::from_millis(200)).unwrap().0;
@@ -451,9 +442,9 @@ impl Ctx<'_> {
             let mut p = self.p();
             p.conflict = None;
             p.status = Status::Running;
-            p.paused_for += started.elapsed();
+            p.resume();
         }
-        self.last_sample = Instant::now();
+        self.sample(true);
         let Some((a, all)) = got else { return Err(Stop::Cancelled) };
         if all {
             self.policy = Some(a);
@@ -462,12 +453,62 @@ impl Ctx<'_> {
     }
 
     fn skip_bytes(&mut self, n: u64, files: u64) {
+        self.free(n, false);
         let mut p = self.p();
-        p.done_bytes += n;
-        p.free_bytes += n;
         p.done_files += files;
         p.skipped += files;
     }
+
+    /// A verification pass read from `prev` to `now` of a file; it started at `from` of the
+    /// file's two passes, which together count the file's size once.
+    fn verified(&mut self, from: u64, prev: u64, now: u64) {
+        self.p().verify_bytes += (from + now) / 2 - (from + prev) / 2;
+    }
+
+    /// `n` bytes done without moving data (skipped, cloned, renamed, failed): free for the
+    /// speed; verified too, unless a verification will read them (`checked`).
+    fn free(&mut self, n: u64, checked: bool) {
+        let verify = self.job.spec.verify;
+        let mut p = self.p();
+        p.done_bytes += n;
+        p.free_bytes += n;
+        if verify && !checked {
+            p.verify_skip += n;
+        }
+    }
+}
+
+/// Speed series cap per job: past it the older samples are thinned ([`thin_samples`]).
+const MAX_SAMPLES: usize = 2400;
+
+/// Brings a speed series back under [`MAX_SAMPLES`] (rynas's `thin_samples`): the most recent
+/// quarter stays sharp, the older samples keep an even spacing (the first one always stays),
+/// the smallest power-of-two multiple of [`SAMPLE_EVERY`] that fits them in half the cap. The
+/// spacing only grows with the job, so a long job keeps its whole history at one resolution.
+fn thin_samples(samples: &mut Vec<crate::xferchart::Sample>) {
+    let recent = MAX_SAMPLES / 4;
+    if samples.len() <= recent + 1 {
+        return;
+    }
+    let cut = samples.len() - recent;
+    let span = samples[cut - 1][0].saturating_sub(samples[0][0]);
+    let mut grain = SAMPLE_EVERY.as_millis() as u64;
+    while span / grain > (MAX_SAMPLES / 2) as u64 - 1 {
+        grain *= 2;
+    }
+    // both ends of a pause (a gap wider than the spacing with nothing moved) always stay,
+    // so the chart still finds it
+    let still = |a: &[u64; 5], b: &[u64; 5]| a[1..] == b[1..] && b[0] > a[0] + grain;
+    let old = &samples[..cut];
+    let mut kept: Vec<[u64; 5]> = Vec::with_capacity(MAX_SAMPLES / 2 + recent + 1);
+    for (i, s) in old.iter().enumerate() {
+        let edge = old.get(i + 1).is_some_and(|n| still(s, n)) || (i > 0 && still(&old[i - 1], s));
+        if edge || kept.last().is_none_or(|k| s[0] >= k[0] + grain) {
+            kept.push(*s);
+        }
+    }
+    kept.extend_from_slice(&samples[cut..]);
+    *samples = kept;
 }
 
 fn run(job: &Job) {
@@ -486,14 +527,12 @@ fn run(job: &Job) {
             Conflict::Rename => Some(Answer::Rename),
             Conflict::Newer => Some(Answer::Newer),
         },
-        last_sample: Instant::now(),
-        last_bytes: 0,
-        last_free: 0,
+        last_sample: None,
         window_start: Instant::now(),
         window_bytes: 0,
-        pause_started: None,
     };
-    let _ = cx.pause_started;
+    // the first sample, where the job starts
+    cx.sample(true);
     let remote = job.spec.sources.iter().any(|p| crate::vfs::is_remote(p)) || crate::vfs::is_remote(&job.spec.dest);
     let result = match &job.spec.op {
         Op::Copy | Op::Move if remote => rjobs::transfer(&mut cx),
@@ -618,10 +657,9 @@ fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
     let size = tree_size(src, sm);
     match fsx::rename_noreplace(src, dst) {
         Ok(()) => {
+            cx.free(size.0, false);
             let mut p = cx.p();
             p.moved.push((src.to_path_buf(), dst.to_path_buf()));
-            p.done_bytes += size.0;
-            p.free_bytes += size.0;
             p.done_files += size.1;
             return Ok(());
         }
@@ -656,10 +694,9 @@ fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
                 }
                 match fs::rename(src, &target) {
                     Ok(()) => {
+                        cx.free(size.0, false);
                         let mut p = cx.p();
                         p.moved.push((src.to_path_buf(), target.clone()));
-                        p.done_bytes += size.0;
-                        p.free_bytes += size.0;
                         p.done_files += size.1;
                     }
                     Err(e) => cx.error(src, fsx::describe(&e)),
@@ -667,10 +704,9 @@ fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
             } else {
                 match fsx::rename_noreplace(src, &target) {
                     Ok(()) => {
+                        cx.free(size.0, false);
                         let mut p = cx.p();
                         p.moved.push((src.to_path_buf(), target.clone()));
-                        p.done_bytes += size.0;
-                        p.free_bytes += size.0;
                         p.done_files += size.1;
                     }
                     Err(e) => cx.error(src, fsx::describe(&e)),
@@ -884,6 +920,12 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
         drop(output);
         let _ = fs::remove_file(&part);
         cx.error(src, fsx::describe(&e));
+        // what was copied is read by no verification; the rest is done without data
+        let copied = cx.p().cur_done.min(sm.len());
+        if cx.job.spec.verify {
+            cx.p().verify_skip += copied;
+        }
+        cx.free(sm.len() - copied, false);
         return Ok(false);
     }
     let _ = output.set_permissions(fs::Permissions::from_mode(sm.mode() & 0o7777));
@@ -895,16 +937,25 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
         drop(output);
         let _ = fs::remove_file(&part);
         cx.error(dst, fsx::describe(&e));
+        if cx.job.spec.verify {
+            cx.p().verify_skip += sm.len();
+        }
         return Ok(false);
     }
     drop(output);
     if cx.job.spec.verify {
         cx.p().status = Status::Verifying;
-        let same = match (hash_file(cx, src), hash_file(cx, &part)) {
+        let before = cx.p().verify_bytes;
+        // the original and the copy each count half of the file's verification
+        let same = match (hash_file(cx, src, 0), hash_file(cx, &part, sm.len())) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
-        cx.p().status = Status::Running;
+        {
+            let mut p = cx.p();
+            p.status = Status::Running;
+            p.verify_bytes = before + sm.len();
+        }
         if cx.job.cancel.load(Ordering::SeqCst) {
             let _ = fs::remove_file(&part);
             return Err(Stop::Cancelled);
@@ -924,12 +975,15 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
     Ok(true)
 }
 
-fn hash_file(cx: &mut Ctx, p: &Path) -> io::Result<u128> {
+/// The xxh3 of a file, read for a verification: its pause and samples as the copy's. `from`:
+/// where this pass starts in the file's two passes (0, then the size): each counts half.
+fn hash_file(cx: &mut Ctx, p: &Path, from: u64) -> io::Result<u128> {
     let mut f = File::open(p)?;
     let mut h = xxhash_rust::xxh3::Xxh3::new();
     let mut buf = vec![0u8; 1 << 20];
+    let mut got = 0u64;
     loop {
-        if cx.job.cancel.load(Ordering::SeqCst) {
+        if cx.checkpoint(0).is_err() {
             return Err(io::Error::other("cancelled"));
         }
         let n = f.read(&mut buf)?;
@@ -937,7 +991,8 @@ fn hash_file(cx: &mut Ctx, p: &Path) -> io::Result<u128> {
             break;
         }
         h.update(&buf[..n]);
-        cx.p().verify_bytes += n as u64;
+        cx.verified(from, got, got + n as u64);
+        got += n as u64;
     }
     Ok(h.digest128())
 }
@@ -947,10 +1002,9 @@ fn copy_data(cx: &mut Ctx, input: &File, output: &File, size: u64) -> R<io::Resu
     // SAFETY: two open descriptors
     let rc = unsafe { libc::ioctl(output.as_raw_fd(), FICLONE as _, input.as_raw_fd()) };
     if rc == 0 {
-        let mut p = cx.p();
-        p.done_bytes += size;
-        p.free_bytes += size;
-        p.cur_done = size;
+        // the verification reads it after
+        cx.free(size, true);
+        cx.p().cur_done = size;
         return Ok(Ok(()));
     }
     let mut done = 0u64;
@@ -1001,12 +1055,8 @@ fn copy_data(cx: &mut Ctx, input: &File, output: &File, size: u64) -> R<io::Resu
         cx.checkpoint(n as u64)?;
     }
     // a file that shrank or grew during the copy: the progress follows what was read
-    if done != size {
-        let mut p = cx.p();
-        if done < size {
-            p.done_bytes += size - done;
-            p.free_bytes += size - done;
-        }
+    if done < size {
+        cx.free(size - done, false);
     }
     Ok(Ok(()))
 }
@@ -1365,6 +1415,50 @@ fn extract(cx: &mut Ctx, into_folder: bool) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hours of samples every 250 ms, thinned as the job goes: the series stays under the
+    /// cap, the oldest stretch keeps even samples, and the recent quarter stays sharp.
+    #[test]
+    fn a_long_job_keeps_its_whole_history() {
+        let mut s: Vec<[u64; 5]> = Vec::new();
+        for i in 0..(3 * 3600 * 4u64) {
+            s.push([i * 250, i * 16_000_000, i / 400, 0, 0]);
+            if s.len() > MAX_SAMPLES {
+                thin_samples(&mut s);
+            }
+            assert!(s.len() <= MAX_SAMPLES);
+        }
+        assert_eq!(s[0][0], 0);
+        let widest = s.windows(2).map(|w| w[1][0] - w[0][0]).max().unwrap();
+        assert!(widest <= 16_000, "widest gap {widest} ms");
+        assert!(s.len() > MAX_SAMPLES / 2, "{} samples", s.len());
+        let tail = &s[s.len() - MAX_SAMPLES / 4..];
+        assert!(tail.windows(2).all(|w| w[1][0] - w[0][0] == 250));
+    }
+
+    /// A ten-minute pause early in a long job: after hours of thinning both of its ends are
+    /// still there, with nothing moved between them.
+    #[test]
+    fn thinning_keeps_both_ends_of_a_pause() {
+        let mut s: Vec<[u64; 5]> = Vec::new();
+        let (mut t, mut bytes) = (0u64, 0u64);
+        for i in 0..(3 * 3600 * 4u64) {
+            if i == 2000 {
+                s.push([t, bytes, 0, 0, 0]);
+                t += 600_000;
+                s.push([t, bytes, 0, 0, 0]);
+            }
+            t += 250;
+            bytes += 16_000_000;
+            s.push([t, bytes, 0, 0, 0]);
+            if s.len() > MAX_SAMPLES {
+                thin_samples(&mut s);
+            }
+        }
+        let pause = s.windows(2).find(|w| w[1][0] - w[0][0] >= 600_000).expect("the pause is still a gap");
+        assert_eq!(pause[0][1], pause[1][1], "nothing moved across it");
+        assert_eq!(crate::xferchart::pauses(&s).len(), 1, "the chart finds it");
+    }
 
     fn wait(job: &Arc<Job>) -> Progress {
         for _ in 0..30_000 {

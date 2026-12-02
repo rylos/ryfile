@@ -462,10 +462,8 @@ fn move_on_server(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: M
     cx.p().current = name_of(src);
     match sides.rename(src, &target) {
         Ok(()) => {
+            cx.free(if sm.dir { 0 } else { sm.size }, false);
             let mut p = cx.p();
-            let n = if sm.dir { 0 } else { sm.size };
-            p.done_bytes += n;
-            p.free_bytes += n;
             p.done_files += 1;
             p.moved.push((src.to_path_buf(), target));
             Ok(true)
@@ -599,14 +597,11 @@ fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) 
                 // back to where the file started, for the next try or the totals
                 {
                     let mut p = cx.p();
-                    let sent = p.done_bytes - before;
                     p.done_bytes = before;
                     p.cur_done = 0;
-                    if tries >= TRIES || !remote::retryable(&e) {
-                        p.done_bytes += sm.size;
-                        p.free_bytes += sm.size;
-                    }
-                    let _ = sent;
+                }
+                if tries >= TRIES || !remote::retryable(&e) {
+                    cx.free(sm.size, false);
                 }
                 if tries < TRIES && remote::retryable(&e) {
                     for id in [crate::vfs::split(src), crate::vfs::split(dst)].into_iter().flatten().map(|(id, _)| id) {
@@ -626,11 +621,17 @@ fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) 
     }
     if cx.job.spec.verify {
         cx.p().status = Status::Verifying;
-        let same = match (hash(cx, sides, src), hash(cx, sides, &part)) {
+        let before = cx.p().verify_bytes;
+        // the original and the copy each count half of the file's verification
+        let same = match (hash(cx, sides, src, 0), hash(cx, sides, &part, sm.size)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
-        cx.p().status = Status::Running;
+        {
+            let mut p = cx.p();
+            p.status = Status::Running;
+            p.verify_bytes = before + sm.size;
+        }
         if cx.job.cancel.load(Ordering::SeqCst) {
             let _ = sides.remove(&part, false);
             return Err(Stop::Cancelled);
@@ -693,19 +694,19 @@ fn copy_once(cx: &mut Ctx, sides: &Sides, src: &Path, part: &Path, sm: Meta) -> 
         return Ok(Err(e));
     }
     if done < sm.size {
-        let mut p = cx.p();
-        p.done_bytes += sm.size - done;
-        p.free_bytes += sm.size - done;
+        cx.free(sm.size - done, true);
     }
     Ok(Ok(()))
 }
 
-fn hash(cx: &mut Ctx, sides: &Sides, p: &Path) -> io::Result<u128> {
+/// The xxh3 of a file, read for a verification (`from`: see `jobs::hash_file`).
+fn hash(cx: &mut Ctx, sides: &Sides, p: &Path, from: u64) -> io::Result<u128> {
     let mut r = sides.reader(p)?;
     let mut h = xxhash_rust::xxh3::Xxh3::new();
     let mut buf = Vec::with_capacity(BLOCK);
+    let mut got = 0u64;
     loop {
-        if cx.job.cancel.load(Ordering::SeqCst) {
+        if cx.checkpoint(0).is_err() {
             return Err(io::Error::other("cancelled"));
         }
         let n = r.next_block(&mut buf)?;
@@ -713,7 +714,8 @@ fn hash(cx: &mut Ctx, sides: &Sides, p: &Path) -> io::Result<u128> {
             break;
         }
         h.update(&buf[..n]);
-        cx.p().verify_bytes += n as u64;
+        cx.verified(from, got, got + n as u64);
+        got += n as u64;
     }
     Ok(h.digest128())
 }

@@ -61,6 +61,7 @@ mod vfs;
 mod views;
 #[allow(dead_code)]
 mod widgets;
+mod xferchart;
 mod zip;
 mod zoom;
 
