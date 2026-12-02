@@ -282,7 +282,8 @@ pub fn launch(app: &App, files: &[PathBuf]) -> Result<(), String> {
     let words = split_exec(&app.exec);
     let mut argv: Vec<String> = Vec::new();
     let mut used = false;
-    let uris: Vec<String> = files.iter().map(|p| crate::fsx::file_uri(p)).collect();
+    // a file played from a server is a URL already (stream.rs)
+    let uris: Vec<String> = files.iter().map(|p| if is_url(p) { p.to_string_lossy().into_owned() } else { crate::fsx::file_uri(p) }).collect();
     let paths: Vec<String> = files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     let mut multi_one_by_one = false;
     for w in &words {
@@ -366,6 +367,11 @@ pub fn spawn(argv: &[String], dir: Option<&Path>) -> Result<(), String> {
         }
         Err(e) => Err(format!("{}: {}", argv[0], crate::fsx::describe(&e))),
     }
+}
+
+fn is_url(p: &Path) -> bool {
+    let s = p.as_os_str().as_encoded_bytes();
+    s.starts_with(b"http://") || s.starts_with(b"https://")
 }
 
 /// Opens files with their default application.

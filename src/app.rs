@@ -411,12 +411,22 @@ impl App {
     /// Remote files and files inside an archive open from a local copy fetched in the
     /// background (`app`: with that application, otherwise the default one).
     pub fn open_remote(&mut self, files: Vec<PathBuf>, app: Option<crate::open::App>) {
-        self.toast(trf("Fetching {}…", &[&plural(files.len(), "file", "files")]), false);
+        // fetched first only what can be opened no other way (see `direct`)
+        let fetch = files.iter().filter(|f| crate::arcfs::inside(f) || !crate::stream::streams(f)).count();
+        if fetch > 0 {
+            self.toast(trf("Fetching {}…", &[&plural(fetch, "file", "files")]), false);
+        }
         self.in_background(move || {
             let mut local = Vec::new();
             for f in &files {
+                if let Some(p) = direct(f) {
+                    local.push(p);
+                    continue;
+                }
                 match crate::arcfs::local_copy(f, 4 << 30) {
                     Ok(p) => local.push(p),
+                    // the archive's password is asked: they open once it is given
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && crate::arcfs::inside(f) => return vec![BgDone::OpenAfterPassword(files.clone(), app.clone())],
                     Err(e) => return vec![BgDone::Toast(format!("{}: {}", f.file_name().unwrap_or_default().to_string_lossy(), crate::vfs::describe(&e)), true)],
                 }
             }
@@ -1941,4 +1951,30 @@ fn same_place(a: &Path, b: &Path) -> bool {
         (None, None) => fsx::same_fs(a, b),
         _ => false,
     }
+}
+
+/// A file on a server opened where it is, as Dolphin does: on an SMB share mounted on this
+/// computer (cifs, gvfs, autofs's /smb) its path there, whatever it is; sound and video
+/// played over the network (stream.rs). None: it has to be fetched first.
+fn direct(f: &Path) -> Option<PathBuf> {
+    if crate::arcfs::inside(f) {
+        return None;
+    }
+    let (id, parts) = crate::vfs::split(f)?;
+    let c = crate::vfs::connection(&id)?;
+    if c.kind == crate::conns::Kind::Smb
+        && parts.len() > 1
+        && let Some(mut local) = crate::open::smb_local(&c.host, &parts[0])
+    {
+        for p in &parts[1..] {
+            local.push(p);
+        }
+        if local.exists() {
+            return Some(local);
+        }
+    }
+    if c.kind != crate::conns::Kind::Mtp && crate::stream::streams(f) {
+        return crate::stream::serve(f).ok().map(PathBuf::from);
+    }
+    None
 }

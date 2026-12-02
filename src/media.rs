@@ -169,7 +169,7 @@ fn serve_ranges(fs: Box<dyn crate::remote::Fs>, parts: Vec<String>) -> Option<(S
     Some((url, stop))
 }
 
-fn is_av(ext: &str) -> bool {
+pub fn is_av(ext: &str) -> bool {
     matches!(
         ext,
         "mp4"

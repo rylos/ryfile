@@ -59,6 +59,7 @@ mod tools;
 mod transfers;
 mod trash;
 mod ui;
+mod stream;
 mod vfs;
 mod views;
 #[allow(dead_code)]
@@ -196,6 +197,24 @@ fn main() -> eframe::Result {
                         eprintln!("error: {}", vfs::describe(&e));
                         std::process::exit(1);
                     }
+                }
+            }
+            // diagnostics: a remote file served as the player gets it, until Ctrl+C
+            "--stream" => {
+                let p = std::env::args().skip_while(|a| a != "--stream").nth(1).unwrap_or_default();
+                let Some(Ok(path)) = vfs::resolve_address(&p) else {
+                    eprintln!("no saved connection for {p}");
+                    std::process::exit(2);
+                };
+                match stream::serve(&path) {
+                    Ok(url) => println!("{url}"),
+                    Err(e) => {
+                        eprintln!("error: {}", vfs::describe(&e));
+                        std::process::exit(1);
+                    }
+                }
+                loop {
+                    std::thread::park();
                 }
             }
             // diagnostics: the facts the info panel shows about a file (a remote one as /:<id>/…)
