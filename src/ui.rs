@@ -269,9 +269,23 @@ impl App {
                     if r.lost_focus() {
                         let go = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let target = fsx::expand_tilde(text);
+                        let address = crate::vfs::resolve_address(text);
+                        let typed = text.clone();
                         p.path_edit = None;
-                        if go {
-                            if target.is_dir() {
+                        if go && let Some(a) = address {
+                            match a {
+                                Ok(dir) => p.go(Loc::Dir(dir), &ctx),
+                                Err(conn) => {
+                                    // a server not saved yet: the form, filled in
+                                    let mut f = crate::dialogs::ConnForm::new(None);
+                                    f.address = typed.clone();
+                                    f.port = if conn.port == 0 { String::new() } else { conn.port.to_string() };
+                                    f.conn = crate::conns::Conn { id: String::new(), ..conn };
+                                    self.dialog = crate::app::Dialog::Connect(Box::new(f));
+                                }
+                            }
+                        } else if go {
+                            if crate::vfs::is_remote(&target) || target.is_dir() {
                                 p.go(Loc::Dir(target), &ctx);
                             } else if target.exists() {
                                 let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(fsx::home);
@@ -365,6 +379,16 @@ impl App {
         let mut parts: Vec<(String, PathBuf)> = Vec::new();
         match &p.loc {
             Loc::Trash => parts.push(("Trash".into(), PathBuf::new())),
+            Loc::Dir(d) if crate::vfs::is_remote(d) => {
+                if let Some((id, rest)) = crate::vfs::split(d) {
+                    let mut acc = crate::conns::join(&id, &[]);
+                    parts.push((crate::vfs::conn_name(d).unwrap_or_default(), acc.clone()));
+                    for s in rest {
+                        acc.push(&s);
+                        parts.push((s, acc.clone()));
+                    }
+                }
+            }
             Loc::Dir(d) => {
                 let home = fsx::home();
                 let mut acc = PathBuf::new();
@@ -395,7 +419,7 @@ impl App {
         ui.painter().rect_filled(rect, CornerRadius::same(6), pal.bg_sunken.gamma_multiply(0.6));
         if bg.clicked() {
             let p = &mut self.tabs[tab].panes[side];
-            p.path_edit = Some(p.dir().map(|d| d.display().to_string()).unwrap_or_default());
+            p.path_edit = Some(p.dir().map(crate::vfs::display).unwrap_or_default());
             events.push(Event::Focus);
             return;
         }
@@ -488,8 +512,9 @@ impl App {
                     }
                     return;
                 }
+                let remote = self.pane().dir().is_some_and(crate::vfs::is_remote);
                 if let Some(t) = &target {
-                    let is_dir = t.is_dir();
+                    let is_dir = if remote { entries.iter().any(|e| &e.path == t && e.is_dir_like()) } else { t.is_dir() };
                     if item(ui, "Open", "Enter") {
                         self.open_selection();
                     }
@@ -535,10 +560,10 @@ impl App {
                     if item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
                         self.start_rename();
                     }
-                    if item(ui, "Compress to zip…", "Ctrl+E") {
+                    if !remote && item(ui, "Compress to zip…", "Ctrl+E") {
                         self.compress_selection();
                     }
-                    if any_archive {
+                    if any_archive && !remote {
                         if item(ui, "Extract here", "") {
                             self.extract_selection(false);
                         }
@@ -551,10 +576,11 @@ impl App {
                         if item(ui, if self.cfg.favorites.contains(t) { "Remove from favorites" } else { "Add to favorites" }, "") {
                             self.toggle_favorite(t.clone());
                         }
-                        if item(ui, "Analyze space", "") {
+                        if !remote && item(ui, "Analyze space", "") {
                             self.space_of(t.clone());
                         }
-                        if item(ui, "Open terminal here", "")
+                        if !remote
+                            && item(ui, "Open terminal here", "")
                             && let Err(e) = crate::open::open_terminal(t, &self.cfg.terminal)
                         {
                             self.toast(e, true);
@@ -564,7 +590,7 @@ impl App {
                         self.cfg.info_panel = true;
                     }
                     ui.separator();
-                    if item(ui, "Move to trash", "Del") {
+                    if !remote && item(ui, "Move to trash", "Del") {
                         self.trash_selection(false);
                     }
                     if item(ui, "Delete permanently", "Shift+Del") {
@@ -591,11 +617,11 @@ impl App {
                         self.dialog = Dialog::SelectPattern { add: true, pattern: "*".into(), fresh: true };
                     }
                     ui.separator();
-                    if item(ui, "Open terminal here", "F4") {
+                    if !remote && item(ui, "Open terminal here", "F4") {
                         self.terminal_here();
                     }
                     if let Some(d) = self.pane().dir().map(Path::to_path_buf) {
-                        if item(ui, "Analyze space", "") {
+                        if !remote && item(ui, "Analyze space", "") {
                             self.space_of(d.clone());
                         }
                         if item(ui, if self.cfg.favorites.contains(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {

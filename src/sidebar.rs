@@ -16,6 +16,10 @@ enum Click {
     RemoveFavorite(PathBuf),
     EmptyTrash,
     Drop(PathBuf, Vec<PathBuf>),
+    NewConn,
+    OpenConn(String, bool),
+    EditConn(String),
+    Disconnect(String),
 }
 
 impl App {
@@ -58,6 +62,36 @@ impl App {
                             let extra = if ours { Some(Click::RemoveFavorite(p.clone())) } else { None };
                             item(ui, if exists { g } else { G_STAR }, &label, exists.then(|| Loc::Dir(p.clone())), &current, &pal, &mut clicks, None, extra);
                         }
+                    }
+                    // the remote servers (SMB, SFTP)
+                    ui.add_space(10.0);
+                    section(ui, "Network", &pal);
+                    for c in crate::vfs::connections() {
+                        let connected = crate::vfs::is_connected(&c.id);
+                        let extra = connected.then(|| Click::Disconnect(c.id.clone()));
+                        // a click opens it where it starts (connecting on a thread): no loc here
+                        let r = item(ui, G_NET, &c.name, None, &current, &pal, &mut clicks, None, extra);
+                        if r.clicked() {
+                            clicks.push(Click::OpenConn(c.id.clone(), false));
+                        }
+                        if r.middle_clicked() {
+                            clicks.push(Click::OpenConn(c.id.clone(), true));
+                        }
+                        let r = r.on_hover_text(c.uri());
+                        r.context_menu(|ui| {
+                            if ui.button("Edit connection…").clicked() {
+                                clicks.push(Click::EditConn(c.id.clone()));
+                                ui.close();
+                            }
+                            if connected && ui.button("Disconnect").clicked() {
+                                clicks.push(Click::Disconnect(c.id.clone()));
+                                ui.close();
+                            }
+                        });
+                    }
+                    let r = item(ui, G_PLUS, "Connect to server…", None, &current, &pal, &mut clicks, None, None);
+                    if r.clicked() {
+                        clicks.push(Click::NewConn);
                     }
                     let devices = self.devices.clone();
                     if !devices.is_empty() {
@@ -120,6 +154,34 @@ impl App {
                     });
                 }
                 Click::RemoveFavorite(p) => self.toggle_favorite(p),
+                Click::OpenConn(id, new_tab) => {
+                    let name = crate::vfs::connection(&id).map(|c| c.name).unwrap_or_default();
+                    if !crate::vfs::is_connected(&id) {
+                        self.toast(format!("Connecting to {name}…"), false);
+                    }
+                    self.in_background(move || match crate::vfs::start_of(&id) {
+                        Ok(p) if new_tab => vec![crate::app::BgDone::NewTab(p)],
+                        Ok(p) => vec![crate::app::BgDone::Navigate(p)],
+                        Err(e) => vec![crate::app::BgDone::Toast(format!("{name}: {}", crate::vfs::describe(&e)), true)],
+                    });
+                }
+                Click::NewConn => self.dialog = crate::app::Dialog::Connect(Box::new(crate::dialogs::ConnForm::new(None))),
+                Click::EditConn(id) => {
+                    if let Some(c) = crate::vfs::connection(&id) {
+                        self.dialog = crate::app::Dialog::Connect(Box::new(crate::dialogs::ConnForm::new(Some(c))));
+                    }
+                }
+                Click::Disconnect(id) => {
+                    let root = crate::conns::join(&id, &[]);
+                    for t in &mut self.tabs {
+                        for p in &mut t.panes {
+                            if p.dir().is_some_and(|d| d.starts_with(&root)) {
+                                p.go(Loc::Dir(fsx::home()), &ctx);
+                            }
+                        }
+                    }
+                    crate::vfs::disconnect(&id);
+                }
                 Click::EmptyTrash => self.dialog = crate::app::Dialog::ConfirmEmptyTrash,
                 Click::Drop(target, paths) => {
                     let mods = ctx.input(|i| i.modifiers);
@@ -197,10 +259,11 @@ fn item(
     }
     let mut extra_clicked = false;
     if let Some(x) = &extra
-        && (resp.hovered() || matches!(x, Click::Unmount(..)))
+        && (resp.hovered() || matches!(x, Click::Unmount(..) | Click::Disconnect(_)))
     {
         let (glyph, tip) = match x {
             Click::Unmount(..) => (G_EJECT, "Unmount and power off"),
+            Click::Disconnect(_) => (G_EJECT, "Disconnect"),
             Click::RemoveFavorite(_) => (G_CLOSE, "Remove from favorites"),
             Click::EmptyTrash => ("", ""),
             _ => ("", ""),

@@ -7,6 +7,96 @@ use crate::jobs::{Op, Spec};
 use crate::rename::Case;
 use std::path::PathBuf;
 
+/// The form of "Connect to server" and "Edit connection".
+pub struct ConnForm {
+    pub conn: crate::conns::Conn,
+    pub editing: bool,
+    pub address: String,
+    pub port: String,
+    pub key_path: String,
+    pub passphrase: String,
+    pub forget_key: bool,
+    pub confirm_delete: bool,
+    pub error: Option<String>,
+    pub test: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    pub tested: Option<Result<String, String>>,
+}
+
+impl ConnForm {
+    pub fn new(c: Option<crate::conns::Conn>) -> Self {
+        let editing = c.is_some();
+        let conn = c.unwrap_or_else(|| crate::conns::Conn { auth: "auto".into(), ..Default::default() });
+        ConnForm {
+            address: if editing { conn.uri() } else { String::new() },
+            port: if conn.port == 0 { String::new() } else { conn.port.to_string() },
+            conn,
+            editing,
+            key_path: String::new(),
+            passphrase: String::new(),
+            forget_key: false,
+            confirm_delete: false,
+            error: None,
+            test: None,
+            tested: None,
+        }
+    }
+
+    /// The connection as typed, checked.
+    fn built(&mut self) -> Result<crate::conns::Conn, String> {
+        let mut c = self.conn.clone();
+        c.name = c.name.trim().to_string();
+        c.host = c.host.trim().to_string();
+        c.user = c.user.trim().to_string();
+        c.path = c.path.trim().trim_matches('/').to_string();
+        if c.host.is_empty() {
+            return Err("Type the server's name or address".into());
+        }
+        c.port = if self.port.trim().is_empty() { 0 } else { self.port.trim().parse().map_err(|_| "The port is a number".to_string())? };
+        if c.name.is_empty() {
+            c.name = if c.kind == crate::conns::Kind::Smb && !c.path.is_empty() { format!("{} on {}", c.path.rsplit('/').next().unwrap_or(&c.path), c.host) } else { c.host.clone() };
+        }
+        if c.kind == crate::conns::Kind::Sftp && c.auth == "own" && !self.key_path.trim().is_empty() {
+            let text = std::fs::read_to_string(crate::fsx::expand_tilde(self.key_path.trim())).map_err(|e| format!("The key file: {}", crate::fsx::describe(&e)))?;
+            let pass = (!self.passphrase.is_empty()).then_some(self.passphrase.as_str());
+            let (private, info) = crate::remote::sftp::import_key(&text, pass)?;
+            c.ssh_key = private;
+            c.key_info = info;
+        }
+        if c.kind == crate::conns::Kind::Sftp && c.auth == "own" && c.ssh_key.is_empty() {
+            return Err("Choose the private key file".into());
+        }
+        if self.forget_key {
+            c.host_key.clear();
+        }
+        if c.kind == crate::conns::Kind::Smb {
+            c.auth.clear();
+        } else if c.auth.is_empty() {
+            c.auth = "auto".into();
+        }
+        if c.id.is_empty() {
+            c.id = crate::conns::new_id();
+        }
+        Ok(c)
+    }
+}
+
+/// The remote GTK bookmarks (smb://, sftp://) not saved as connections yet.
+fn importable() -> Vec<(crate::conns::Conn, String)> {
+    let have = crate::vfs::connections();
+    let text = std::fs::read_to_string(crate::fsx::home().join(".config/gtk-3.0/bookmarks")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let (uri, label) = l.split_once(' ').map(|(u, n)| (u, n.trim().to_string())).unwrap_or((l, String::new()));
+            let mut c = crate::conns::parse_address(uri)?;
+            if !label.is_empty() {
+                c.name = label;
+            }
+            let dup = have.iter().any(|h| h.kind == c.kind && h.host.eq_ignore_ascii_case(&c.host) && h.path == c.path && h.user == c.user);
+            (!dup).then(|| (c, uri.to_string()))
+        })
+        .collect()
+}
+
 enum Done {
     Keep,
     Close,
@@ -133,6 +223,186 @@ impl App {
                         }
                     });
                 }
+                Dialog::Connect(f) => {
+                    ui.heading(if f.editing { "Edit connection" } else { "Connect to server" });
+                    if !f.editing {
+                        ui.label(RichText::new("An address fills in the fields: smb://server/share, \\\\server\\share, sftp://user@host:port/path").color(pal.subtle));
+                        let r = ui.add_sized([480.0, 26.0], egui::TextEdit::singleline(&mut f.address).hint_text("smb://server/share  or  sftp://user@host/path"));
+                        if r.changed()
+                            && let Some(c) = crate::conns::parse_address(&f.address)
+                        {
+                            let id = f.conn.id.clone();
+                            f.conn = crate::conns::Conn { id, ..c };
+                            f.port = if f.conn.port == 0 { String::new() } else { f.conn.port.to_string() };
+                        }
+                    }
+                    egui::Grid::new("conn-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                        ui.label("Type");
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut f.conn.kind, crate::conns::Kind::Smb, "SMB (Windows, Samba, NAS)");
+                            ui.selectable_value(&mut f.conn.kind, crate::conns::Kind::Sftp, "SFTP (SSH)");
+                        });
+                        ui.end_row();
+                        ui.label("Name");
+                        ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.name).hint_text("as shown in the sidebar"));
+                        ui.end_row();
+                        ui.label("Server");
+                        ui.horizontal(|ui| {
+                            ui.add_sized([240.0, 24.0], egui::TextEdit::singleline(&mut f.conn.host).hint_text("name or address"));
+                            ui.label("Port");
+                            let hint = if f.conn.kind == crate::conns::Kind::Smb { "445" } else { "22" };
+                            ui.add_sized([56.0, 24.0], egui::TextEdit::singleline(&mut f.port).hint_text(hint));
+                        });
+                        ui.end_row();
+                        ui.label(if f.conn.kind == crate::conns::Kind::Smb { "Share/folder" } else { "Folder" });
+                        let hint = if f.conn.kind == crate::conns::Kind::Smb { "empty: the list of shares" } else { "empty: the home folder" };
+                        ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.path).hint_text(hint));
+                        ui.end_row();
+                        if f.conn.kind == crate::conns::Kind::Smb {
+                            ui.label("Domain");
+                            ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.domain).hint_text("optional"));
+                            ui.end_row();
+                        }
+                        ui.label("User");
+                        let hint = if f.conn.kind == crate::conns::Kind::Sftp { "empty: from ~/.ssh/config, or yours" } else { "empty: guest" };
+                        ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.user).hint_text(hint));
+                        ui.end_row();
+                        if f.conn.kind == crate::conns::Kind::Sftp {
+                            ui.label("Log in with");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut f.conn.auth, "auto".to_string(), "Agent and ~/.ssh keys");
+                                ui.selectable_value(&mut f.conn.auth, "password".to_string(), "Password");
+                                ui.selectable_value(&mut f.conn.auth, "own".to_string(), "A key file");
+                            });
+                            ui.end_row();
+                            if f.conn.auth == "own" {
+                                ui.label("Key file");
+                                ui.vertical(|ui| {
+                                    ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.key_path).hint_text(if f.conn.key_info.is_empty() { "~/.ssh/id_ed25519" } else { "keep the imported key" }));
+                                    if !f.conn.key_info.is_empty() {
+                                        ui.label(RichText::new(&f.conn.key_info).small().color(pal.subtle));
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Passphrase");
+                                ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.passphrase).password(true).hint_text("if the key has one"));
+                                ui.end_row();
+                            }
+                        }
+                        if f.conn.kind == crate::conns::Kind::Smb || f.conn.auth != "own" {
+                            ui.label("Password");
+                            let hint = if f.conn.kind == crate::conns::Kind::Sftp && f.conn.auth == "auto" { "used when no key is accepted (and as passphrase)" } else { "kept encrypted" };
+                            ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.password).password(true).hint_text(hint));
+                            ui.end_row();
+                        }
+                        if f.conn.kind == crate::conns::Kind::Sftp && !f.conn.host_key.is_empty() {
+                            ui.label("Server key");
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&f.conn.host_key).small().color(pal.subtle));
+                                ui.checkbox(&mut f.forget_key, "Forget it (the server's key changed on purpose)");
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    if let Some(rx) = &f.test
+                        && let Ok(r) = rx.try_recv()
+                    {
+                        f.tested = Some(r);
+                        f.test = None;
+                    }
+                    if f.test.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Connecting…");
+                        });
+                    } else if let Some(t) = &f.tested {
+                        match t {
+                            Ok(m) => ui.label(RichText::new(m).color(pal.ok)),
+                            Err(m) => ui.label(RichText::new(m).color(pal.crit)),
+                        };
+                    }
+                    if let Some(e) = &f.error {
+                        ui.label(RichText::new(e).color(pal.crit));
+                    }
+                    if !f.editing {
+                        let imp = importable();
+                        if !imp.is_empty() && ui.link(format!("Import {} from the bookmarks of the other file managers", plural(imp.len(), "server", "servers"))).clicked() {
+                            let mut all = crate::vfs::connections();
+                            for (mut c, _) in imp {
+                                c.id = crate::conns::new_id();
+                                all.push(c);
+                            }
+                            match crate::vfs::set_connections(all) {
+                                Ok(()) => done = Done::Close,
+                                Err(e) => f.error = Some(crate::fsx::describe(&e)),
+                            }
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        let ok = enter(ui) && f.test.is_none();
+                        if ui.button(if f.editing { "Save" } else { "Connect" }).clicked() || ok {
+                            match f.built() {
+                                Ok(c) => {
+                                    let mut all = crate::vfs::connections();
+                                    match all.iter_mut().find(|x| x.id == c.id) {
+                                        Some(x) => *x = c.clone(),
+                                        None => all.push(c.clone()),
+                                    }
+                                    match crate::vfs::set_connections(all) {
+                                        Ok(()) => {
+                                            if !f.editing {
+                                                self.navigate(crate::pane::Loc::Dir(c.start()));
+                                            }
+                                            done = Done::Close;
+                                        }
+                                        Err(e) => f.error = Some(crate::fsx::describe(&e)),
+                                    }
+                                }
+                                Err(e) => f.error = Some(e),
+                            }
+                        }
+                        if ui.add_enabled(f.test.is_none(), egui::Button::new("Test")).clicked() {
+                            match f.built() {
+                                Ok(c) => {
+                                    f.error = None;
+                                    f.tested = None;
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    f.test = Some(rx);
+                                    let ctx = ui.ctx().clone();
+                                    std::thread::spawn(move || {
+                                        use crate::remote::Connect;
+                                        let r = c.connect().and_then(|fs| {
+                                            let parts: Vec<String> = c.path.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
+                                            fs.list(&parts).map(|v| format!("Connected: {} items there", v.len()))
+                                        });
+                                        let _ = tx.send(r.map_err(|e| crate::vfs::describe(&e)));
+                                        ctx.request_repaint();
+                                    });
+                                }
+                                Err(e) => f.error = Some(e),
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            done = Done::Close;
+                        }
+                        if f.editing {
+                            ui.add_space(30.0);
+                            if f.confirm_delete {
+                                if ui.add(egui::Button::new(RichText::new("Really remove").color(pal.crit)).stroke(egui::Stroke::new(1.0, pal.crit))).clicked() {
+                                    let id = f.conn.id.clone();
+                                    crate::vfs::disconnect(&id);
+                                    let all: Vec<_> = crate::vfs::connections().into_iter().filter(|x| x.id != id).collect();
+                                    match crate::vfs::set_connections(all) {
+                                        Ok(()) => done = Done::Close,
+                                        Err(e) => f.error = Some(crate::fsx::describe(&e)),
+                                    }
+                                }
+                            } else if ui.button("Remove").clicked() {
+                                f.confirm_delete = true;
+                            }
+                        }
+                    });
+                }
                 Dialog::CopyTo { op, paths, dest, verify, fresh } => {
                     ui.heading(if *op == Op::Copy { "Copy to" } else { "Move to" });
                     ui.label(plural(paths.len(), "item", "items"));
@@ -187,7 +457,9 @@ impl App {
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for a in list.iter().filter(|a| f.is_empty() || a.name.to_lowercase().contains(&f)) {
                             if ui.add(egui::Button::new(&a.name).frame(false).min_size(Vec2::new(360.0, 24.0))).on_hover_text(&a.exec).clicked() {
-                                if let Err(e) = crate::open::launch(a, files) {
+                                if files.iter().any(|f| crate::vfs::is_remote(f)) {
+                                    self.open_remote(files.clone(), Some(a.clone()));
+                                } else if let Err(e) = crate::open::launch(a, files) {
                                     self.toast(e, true);
                                 }
                                 done = Done::Close;
@@ -265,6 +537,7 @@ impl App {
                                 }
                                 Err(e) => self.toast(e, true),
                             }
+                            self.reload_remote();
                             done = Done::Close;
                         }
                         if ui.button("Cancel").clicked() {
@@ -277,7 +550,7 @@ impl App {
         // a click on the shade closes only the dialogs without anything typed in them
         let typed = matches!(
             dialog,
-            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. }
+            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. } | Dialog::Connect(_)
         );
         if modal.should_close() && !typed {
             done = Done::Close;

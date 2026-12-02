@@ -131,7 +131,7 @@ impl BatchRename {
             return Err(p);
         }
         let pid = std::process::id();
-        let mut parked = Vec::new();
+        let mut parked: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
         // phase 1: every item to a parking name
         for (i, e) in self.items.iter().enumerate() {
             let to = self.new_name(i);
@@ -139,10 +139,10 @@ impl BatchRename {
                 continue;
             }
             let park = self.dir.join(format!(".{}.ryfile-ren-{pid}-{i}", e.name));
-            if let Err(err) = fsx::rename_noreplace(&e.path, &park) {
+            if let Err(err) = crate::vfs::rename(&e.path, &park) {
                 // put back what was parked
                 for (orig, p, _) in parked.into_iter().rev() {
-                    let _ = std::fs::rename(p, orig);
+                    let _ = crate::vfs::rename(&p, &orig);
                 }
                 return Err(format!("{}: {}", e.name, fsx::describe(&err)));
             }
@@ -152,10 +152,10 @@ impl BatchRename {
         let mut done = Vec::new();
         let mut errors = Vec::new();
         for (orig, park, to) in parked {
-            if let Err(e) = fsx::rename_noreplace(&park, &to) {
+            if let Err(e) = crate::vfs::rename(&park, &to) {
                 // back to the old name only when nobody took it meanwhile; else it stays parked
                 let name = orig.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                match fsx::rename_noreplace(&park, &orig) {
+                match crate::vfs::rename(&park, &orig) {
                     Ok(()) => errors.push(format!("{name}: {}", fsx::describe(&e))),
                     Err(_) => errors.push(format!("{name}: {} — left as {}", fsx::describe(&e), park.file_name().unwrap_or_default().to_string_lossy())),
                 }

@@ -64,7 +64,47 @@ impl Preview {
     }
 }
 
+/// A server's file: what a preview needs of it, fetched (a picture in full, the head of a
+/// text), then shown like a local one.
+fn load_remote(path: &Path, dark: bool) -> Loaded {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let e = match crate::vfs::stat(path) {
+        Ok(e) => e,
+        Err(err) => return Loaded::Nothing(crate::vfs::describe(&err)),
+    };
+    if e.is_dir_like() {
+        let l = crate::vfs::list(path);
+        return match l.error {
+            Some(err) => Loaded::Nothing(err),
+            None => Loaded::Nothing(format!("Folder with {} items", l.entries.len())),
+        };
+    }
+    if crate::icons::is_image(&name) {
+        if e.size > 256 << 20 {
+            return Loaded::Nothing(format!("{} · {}", crate::fsx::human(e.size), crate::open::mime_of(path, false)));
+        }
+        return match crate::vfs::fetch(path, 256 << 20) {
+            Ok(local) => load(&local, dark),
+            Err(err) => Loaded::Nothing(crate::vfs::describe(&err)),
+        };
+    }
+    let buf = match crate::vfs::read_head(path, TEXT_MAX) {
+        Ok(b) => b,
+        Err(err) => return Loaded::Nothing(crate::vfs::describe(&err)),
+    };
+    let sample = &buf[..buf.len().min(8192)];
+    let looks_text = !sample.contains(&0) && (std::str::from_utf8(sample).is_ok() || std::str::from_utf8(&sample[..sample.len().saturating_sub(4)]).is_ok());
+    if !buf.is_empty() && looks_text {
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        return Loaded::Text(highlight(&text, &name, dark), e.size as usize > TEXT_MAX);
+    }
+    Loaded::Nothing(format!("{} · {}", crate::fsx::human(e.size), crate::open::mime_of(path, false)))
+}
+
 fn load(path: &Path, dark: bool) -> Loaded {
+    if crate::vfs::is_remote(path) {
+        return load_remote(path, dark);
+    }
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,

@@ -126,6 +126,9 @@ pub struct Listing {
 
 /// The entries of one folder; links are followed for their kind, never for the walk.
 pub fn list(dir: &Path) -> Listing {
+    if crate::vfs::is_remote(dir) {
+        return crate::vfs::list(dir);
+    }
     let rd = match fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) => return Listing { entries: Vec::new(), error: Some(describe(&e)) },

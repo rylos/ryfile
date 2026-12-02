@@ -56,7 +56,7 @@ impl InfoState {
         }
         *self = InfoState { path: Some(e.path.clone()), ..Default::default() };
         self.mime = crate::open::mime_of(&e.path, e.is_dir_like());
-        if !e.is_dir_like() && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
+        if !e.is_dir_like() && !crate::vfs::is_remote(&e.path) && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
             let (tx, rx) = channel();
             let p = e.path.clone();
             let c = ctx.clone();
@@ -78,6 +78,25 @@ impl InfoState {
             let mut stack = paths;
             let mut last = std::time::Instant::now();
             while let Some(p) = stack.pop() {
+                if crate::vfs::is_remote(&p) {
+                    // a server's folder: listed, its files counted from the listing
+                    for e in crate::vfs::list(&p).entries {
+                        if e.kind == fsx::Kind::Dir && !e.link_dir {
+                            stack.push(e.path);
+                        } else if e.kind != fsx::Kind::Dir {
+                            files += 1;
+                            bytes += e.size;
+                        }
+                    }
+                    if last.elapsed().as_millis() > 200 {
+                        if tx.send((bytes, files, false)).is_err() {
+                            return;
+                        }
+                        c.request_repaint();
+                        last = std::time::Instant::now();
+                    }
+                    continue;
+                }
                 let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
                 use std::os::unix::fs::MetadataExt;
                 if m.is_dir() {
@@ -113,10 +132,14 @@ impl InfoState {
         self.sums_busy = true;
         std::thread::spawn(move || {
             use sha1::Digest as _;
-            let mut f = match std::fs::File::open(&path) {
+            let opened: std::io::Result<Box<dyn Read + Send>> = match crate::vfs::split(&path) {
+                Some((id, parts)) => crate::vfs::connect(&id).and_then(|fs| fs.reader(&parts)).map(|r| Box::new(r) as Box<dyn Read + Send>),
+                None => std::fs::File::open(&path).map(|f| Box::new(f) as Box<dyn Read + Send>),
+            };
+            let mut f = match opened {
                 Ok(f) => f,
                 Err(e) => {
-                    let _ = tx.send(("error".into(), fsx::describe(&e)));
+                    let _ = tx.send(("error".into(), crate::vfs::describe(&e)));
                     let _ = tx.send(("done".into(), String::new()));
                     return;
                 }
@@ -252,7 +275,11 @@ impl App {
                         }
                     }
                     rows.push(("Permissions".into(), format!("{}  {:04o}", fsx::mode_string(e.kind, e.mode), e.mode & 0o7777)));
-                    rows.push(("Owner".into(), format!("{} : {}", fsx::user_name(e.uid), fsx::group_name(e.gid))));
+                    if crate::vfs::is_remote(&e.path) {
+                        rows.push(("Server".into(), crate::vfs::conn_name(&e.path).unwrap_or_default()));
+                    } else {
+                        rows.push(("Owner".into(), format!("{} : {}", fsx::user_name(e.uid), fsx::group_name(e.gid))));
+                    }
                     if let Some(t) = &e.link_target {
                         rows.push(("Link to".into(), t.clone()));
                     }
@@ -273,7 +300,7 @@ impl App {
                             self.info.compute_size(vec![e.path.clone()], &ctx);
                         }
                         if ui.button("Copy path").clicked() {
-                            ctx.copy_text(e.path.display().to_string());
+                            ctx.copy_text(crate::vfs::display(&e.path));
                         }
                         if !e.is_dir_like()
                             && e.kind == fsx::Kind::File
@@ -284,7 +311,7 @@ impl App {
                             self.info.compute_sums(e.path.clone(), &ctx);
                         }
                     });
-                    ui.add(egui::Label::new(RichText::new(fsx::tilde(&e.path)).size(11.5).color(pal.subtle)).wrap());
+                    ui.add(egui::Label::new(RichText::new(if crate::vfs::is_remote(&e.path) { crate::vfs::display(&e.path) } else { fsx::tilde(&e.path) }).size(11.5).color(pal.subtle)).wrap());
                     if self.info.sums_busy {
                         ui.horizontal(|ui| {
                             ui.spinner();

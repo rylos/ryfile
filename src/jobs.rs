@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 
 /// FICLONE, _IOW(0x94, 9, int)
 const FICLONE: libc::c_ulong = 0x4004_9409;
+#[path = "rjobs.rs"]
+mod rjobs;
+
 const CHUNK: usize = 8 * 1024 * 1024;
 pub const SAMPLE_EVERY: Duration = Duration::from_millis(250);
 const PARALLEL: usize = 2;
@@ -401,44 +404,8 @@ impl Ctx<'_> {
             Ok(m) => m,
             Err(_) => return Ok(Some(dst.to_path_buf())),
         };
-        let answer = match self.policy {
-            Some(a) => a,
-            None => {
-                *self.job.answer.lock().unwrap() = None;
-                {
-                    let mut p = self.p();
-                    p.status = Status::Waiting;
-                    p.conflict = Some(ConflictInfo {
-                        src: src.to_path_buf(),
-                        dst: dst.to_path_buf(),
-                        src_size: sm.len(),
-                        src_mtime: sm.mtime(),
-                        dst_size: dm.len(),
-                        dst_mtime: dm.mtime(),
-                    });
-                }
-                self.job.ctx.request_repaint();
-                let started = Instant::now();
-                let mut g = self.job.answer.lock().unwrap();
-                while g.is_none() && !self.job.cancel.load(Ordering::SeqCst) {
-                    g = self.job.cv.wait_timeout(g, Duration::from_millis(200)).unwrap().0;
-                }
-                let got = g.take();
-                drop(g);
-                {
-                    let mut p = self.p();
-                    p.conflict = None;
-                    p.status = Status::Running;
-                    p.paused_for += started.elapsed();
-                }
-                self.last_sample = Instant::now();
-                let Some((a, all)) = got else { return Err(Stop::Cancelled) };
-                if all {
-                    self.policy = Some(a);
-                }
-                a
-            }
-        };
+        let info = ConflictInfo { src: src.to_path_buf(), dst: dst.to_path_buf(), src_size: sm.len(), src_mtime: sm.mtime(), dst_size: dm.len(), dst_mtime: dm.mtime() };
+        let answer = self.ask(info)?;
         Ok(match answer {
             Answer::Overwrite => Some(dst.to_path_buf()),
             Answer::Skip => None,
@@ -454,6 +421,39 @@ impl Ctx<'_> {
                 }
             }
         })
+    }
+
+    /// The answer to a conflict: the policy's, or the user's (the job waits for it).
+    fn ask(&mut self, info: ConflictInfo) -> R<Answer> {
+        if let Some(a) = self.policy {
+            return Ok(a);
+        }
+        *self.job.answer.lock().unwrap() = None;
+        {
+            let mut p = self.p();
+            p.status = Status::Waiting;
+            p.conflict = Some(info);
+        }
+        self.job.ctx.request_repaint();
+        let started = Instant::now();
+        let mut g = self.job.answer.lock().unwrap();
+        while g.is_none() && !self.job.cancel.load(Ordering::SeqCst) {
+            g = self.job.cv.wait_timeout(g, Duration::from_millis(200)).unwrap().0;
+        }
+        let got = g.take();
+        drop(g);
+        {
+            let mut p = self.p();
+            p.conflict = None;
+            p.status = Status::Running;
+            p.paused_for += started.elapsed();
+        }
+        self.last_sample = Instant::now();
+        let Some((a, all)) = got else { return Err(Stop::Cancelled) };
+        if all {
+            self.policy = Some(a);
+        }
+        Ok(a)
     }
 
     fn skip_bytes(&mut self, n: u64, files: u64) {
@@ -489,7 +489,14 @@ fn run(job: &Job) {
         pause_started: None,
     };
     let _ = cx.pause_started;
+    let remote = job.spec.sources.iter().any(|p| crate::vfs::is_remote(p)) || crate::vfs::is_remote(&job.spec.dest);
     let result = match &job.spec.op {
+        Op::Copy | Op::Move if remote => rjobs::transfer(&mut cx),
+        Op::Trash | Op::Delete if remote => rjobs::delete(&mut cx),
+        Op::Compress { .. } | Op::Extract { .. } if remote => {
+            cx.error(&job.spec.dest, "Archives on a server: copy them here first".into());
+            Ok(())
+        }
         Op::Copy | Op::Move => transfer(&mut cx),
         Op::Trash => trash_all(&mut cx),
         Op::Delete => delete_all(&mut cx),
@@ -1298,7 +1305,7 @@ mod tests {
     use super::*;
 
     fn wait(job: &Arc<Job>) -> Progress {
-        for _ in 0..500 {
+        for _ in 0..30_000 {
             let p = job.snapshot();
             if p.status.finished() {
                 return p;
@@ -1412,6 +1419,59 @@ mod tests {
         let p = wait(&m.start(Spec { op: Op::Delete, sources: vec![c.clone()], dest: base.clone(), verify: false, policy: Conflict::Ask }, 0));
         assert_eq!(p.status, Status::Done);
         assert!(!c.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Round trip through a real server: the connection named in RYFILE_TEST_CONN (a saved
+    /// SFTP or SMB connection with a writable /tmp or share folder in RYFILE_TEST_DIR).
+    #[test]
+    #[ignore]
+    fn remote_round_trip() {
+        let Ok(name) = std::env::var("RYFILE_TEST_CONN") else { return };
+        let dir = std::env::var("RYFILE_TEST_DIR").unwrap_or_else(|_| "tmp".into());
+        let c = crate::vfs::connections().into_iter().find(|c| c.name == name).expect("no such connection");
+        let mut parts: Vec<String> = dir.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
+        parts.push(format!("ryfile-test-{}", std::process::id()));
+        let remote_dir = crate::conns::join(&c.id, &parts);
+        crate::vfs::mkdir(&remote_dir).unwrap();
+        let base = std::env::temp_dir().join(format!("ryfile-rt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("tree/sub")).unwrap();
+        let big: Vec<u8> = (0..5_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        fs::write(base.join("tree/big.bin"), &big).unwrap();
+        fs::write(base.join("tree/sub/small.txt"), b"hello").unwrap();
+        fs::create_dir_all(base.join("back")).unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        // up, verified
+        let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![base.join("tree")], dest: remote_dir.clone(), verify: true, policy: Conflict::Ask }, 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(p.status, Status::Done);
+        // again: the conflict policy skips
+        let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![base.join("tree")], dest: remote_dir.clone(), verify: false, policy: Conflict::Skip }, 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert!(p.skipped >= 2);
+        // a move on the server: a rename
+        let moved = remote_dir.join("moved");
+        crate::vfs::mkdir(&moved).unwrap();
+        let p = wait(&m.start(Spec { op: Op::Move, sources: vec![remote_dir.join("tree/sub")], dest: moved.clone(), verify: false, policy: Conflict::Ask }, 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(p.moved.len(), 1);
+        // down
+        let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![remote_dir.join("tree"), moved.join("sub")], dest: base.join("back"), verify: false, policy: Conflict::Ask }, 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(fs::read(base.join("back/tree/big.bin")).unwrap(), big);
+        assert_eq!(fs::read(base.join("back/sub/small.txt")).unwrap(), b"hello");
+        // overwrite through a replace
+        fs::write(base.join("tree/big.bin"), b"short now").unwrap();
+        let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![base.join("tree/big.bin")], dest: remote_dir.join("tree"), verify: false, policy: Conflict::Overwrite }, 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(crate::vfs::read_head(&remote_dir.join("tree/big.bin"), 100).unwrap(), b"short now");
+        let names: Vec<String> = crate::vfs::list(&remote_dir.join("tree")).entries.into_iter().map(|e| e.name).collect();
+        assert!(names.iter().all(|n| !n.contains("ryfile-part") && !n.contains("ryfile-aside")), "{names:?}");
+        // and away
+        let p = wait(&m.start(Spec { op: Op::Delete, sources: vec![remote_dir.clone()], dest: PathBuf::new(), verify: false, policy: Conflict::Ask }, 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert!(!crate::vfs::exists(&remote_dir));
         fs::remove_dir_all(&base).unwrap();
     }
 }

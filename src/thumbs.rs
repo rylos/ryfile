@@ -161,7 +161,33 @@ fn load_png(p: &Path) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
 
+/// A picture on a server: read whole (32 MB at most), its thumbnail kept in ryfile's own
+/// cache (the shared one is for file:// addresses).
+fn remote_thumb(path: &Path, mtime: i64) -> Option<ColorImage> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if !crate::icons::is_image(&name) {
+        return None;
+    }
+    let key = xxhash_rust::xxh3::xxh3_64(crate::vfs::display(path).as_bytes());
+    let cached = crate::config::cache_dir().join(format!("ryfile/thumbs/{key:016x}-{mtime}.png"));
+    if let Some(img) = load_png(&cached) {
+        return Some(img);
+    }
+    let bytes = crate::vfs::read_head(path, 32 << 20).ok()?;
+    let img = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
+    let t = img.thumbnail(SIZE, SIZE).to_rgba8();
+    if let Some(d) = cached.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = t.save_with_format(&cached, image::ImageFormat::Png);
+    let size = [t.width() as usize, t.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, t.as_raw()))
+}
+
 fn make(path: &Path, mtime: i64) -> Option<ColorImage> {
+    if crate::vfs::is_remote(path) {
+        return remote_thumb(path, mtime);
+    }
     let cached = cache_file(path);
     // valid when its Thumb::MTime is the file's (a file replaced by an older one too)
     if thumb_mtime(&cached).is_some_and(|t| t == mtime)

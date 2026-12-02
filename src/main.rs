@@ -1,9 +1,15 @@
 //! ryfile: a fast file manager for the Linux desktop, in pure Rust. The desktop
 //! sibling of the rynas file manager.
 
+/// A message (English).
+macro_rules! t {
+    ($($arg:tt)*) => { format!($($arg)*) };
+}
+
 mod app;
 mod clip;
 mod config;
+mod conns;
 mod devices;
 mod dialogs;
 mod fsx;
@@ -14,6 +20,11 @@ mod media;
 mod open;
 mod pane;
 mod preview;
+// the clients of rynas, kept whole: some of their API is not used here yet
+#[allow(dead_code)]
+mod rcore;
+#[allow(dead_code)]
+mod remote;
 mod rename;
 mod sidebar;
 mod space;
@@ -22,6 +33,7 @@ mod thumbs;
 mod transfers;
 mod trash;
 mod ui;
+mod vfs;
 mod zip;
 
 use eframe::egui;
@@ -116,6 +128,48 @@ fn main() -> eframe::Result {
             "-h" | "--help" => {
                 usage();
                 return Ok(());
+            }
+            // diagnostics: list a server folder from the command line (RYFILE_PASSWORD for the password)
+            "--ls" => {
+                let addr = std::env::args().skip_while(|a| a != "--ls").nth(1).unwrap_or_default();
+                let Some(mut c) = conns::parse_address(&addr) else {
+                    eprintln!("not an address: {addr}");
+                    std::process::exit(2);
+                };
+                c.password = std::env::var("RYFILE_PASSWORD").unwrap_or_default();
+                if c.kind == conns::Kind::Sftp && c.password.is_empty() {
+                    c.auth = "auto".into();
+                }
+                // --ls ADDRESS --save NAME: also kept as a connection
+                if let Some(name) = std::env::args().skip_while(|a| a != "--save").nth(1) {
+                    c.name = name;
+                    c.id = conns::new_id();
+                    let mut all = conns::load();
+                    all.push(c.clone());
+                    if let Err(e) = conns::store(&all) {
+                        eprintln!("cannot save: {e}");
+                    }
+                }
+                let t = std::time::Instant::now();
+                use remote::Connect;
+                let r = c.connect().and_then(|fs| {
+                    let parts: Vec<String> = c.path.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
+                    eprintln!("connected in {:?}", t.elapsed());
+                    fs.list(&parts)
+                });
+                match r {
+                    Ok(v) => {
+                        for e in &v {
+                            println!("{} {:>12} {} {}", e.kind, e.size, e.mtime, e.name);
+                        }
+                        eprintln!("{} items in {:?}", v.len(), t.elapsed());
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        eprintln!("error: {}", vfs::describe(&e));
+                        std::process::exit(1);
+                    }
+                }
             }
             "-V" | "--version" => {
                 println!("ryfile {}", env!("CARGO_PKG_VERSION"));

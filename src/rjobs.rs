@@ -1,0 +1,689 @@
+//! Transfers that touch a server: copy and move between this computer and SMB or SFTP
+//! servers, or between two servers, and deletions on them. The same progress, pause, speed
+//! limit, conflicts and verification as local copies ([`super`]); each job opens connections
+//! of its own, so browsing goes on meanwhile. A connection that breaks is opened again and
+//! the file being copied starts over (twice at most).
+
+use super::{Answer, ConflictInfo, Ctx, Op, R, Status, Stop};
+use crate::remote::{self, Fs};
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const BLOCK: usize = 1 << 20;
+const TRIES: usize = 3;
+
+#[derive(Clone, Copy, Debug)]
+struct Meta {
+    dir: bool,
+    /// a link: a local symbolic link, a remote link or junction
+    link: bool,
+    size: u64,
+    mtime: i64,
+    mode: u32,
+}
+
+fn local_meta(p: &Path) -> io::Result<Meta> {
+    let m = std::fs::symlink_metadata(p)?;
+    if m.file_type().is_symlink() {
+        // a link is copied as what it leads to (a server has no links to make); a link to
+        // a folder is left out, it may lead back above itself
+        let t = std::fs::metadata(p)?;
+        return Ok(Meta { dir: t.is_dir(), link: true, size: t.len(), mtime: t.mtime(), mode: t.mode() });
+    }
+    Ok(Meta { dir: m.is_dir(), link: false, size: m.len(), mtime: m.mtime(), mode: m.mode() })
+}
+
+fn remote_meta(e: &remote::Entry) -> Meta {
+    Meta { dir: e.is_dir(), link: e.link, size: e.size, mtime: e.mtime, mode: e.mode }
+}
+
+/// The connections of one job, one per server, opened when first needed.
+struct Sides {
+    fss: HashMap<String, Box<dyn Fs>>,
+}
+
+impl Sides {
+    fn fs(&mut self, id: &str) -> io::Result<&dyn Fs> {
+        if !self.fss.contains_key(id) {
+            let fs = crate::vfs::connect(id)?;
+            self.fss.insert(id.to_string(), fs);
+        }
+        Ok(self.fss[id].as_ref())
+    }
+
+    fn get(&self, id: &str) -> &dyn Fs {
+        self.fss[id].as_ref()
+    }
+
+    fn reconnect(&mut self, id: &str) {
+        self.fss.remove(id);
+    }
+
+    /// Opens the connections a path needs.
+    fn ready(&mut self, p: &Path) -> io::Result<()> {
+        if let Some((id, _)) = crate::vfs::split(p) {
+            self.fs(&id)?;
+        }
+        Ok(())
+    }
+
+    fn meta(&self, p: &Path) -> io::Result<Meta> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => {
+                let fs = self.get(&id);
+                let e = fs.stat(&parts)?;
+                let mut m = remote_meta(&e);
+                if parts.len() > 1 && m.dir {
+                    m.link = fs.is_link(&parts);
+                }
+                Ok(m)
+            }
+            None => local_meta(p),
+        }
+    }
+
+    fn children(&self, p: &Path) -> io::Result<Vec<(String, Meta)>> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => Ok(self.get(&id).list(&parts)?.into_iter().filter(|e| remote::plain_name(&e.name)).map(|e| (e.name.clone(), remote_meta(&e))).collect()),
+            None => {
+                let mut v = Vec::new();
+                for item in std::fs::read_dir(p)?.flatten() {
+                    let name = item.file_name().to_string_lossy().into_owned();
+                    match local_meta(&item.path()) {
+                        Ok(m) => v.push((name, m)),
+                        Err(_) => continue,
+                    }
+                }
+                Ok(v)
+            }
+        }
+    }
+
+    fn mkdir(&self, p: &Path) -> io::Result<()> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => self.get(&id).mkdir(&parts),
+            None => std::fs::create_dir(p),
+        }
+    }
+
+    fn reader(&self, p: &Path) -> io::Result<Box<dyn remote::Reader>> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => self.get(&id).reader(&parts),
+            None => Ok(Box::new(LocalReader::open(p)?)),
+        }
+    }
+
+    fn writer(&self, p: &Path) -> io::Result<Box<dyn remote::Writer>> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => self.get(&id).writer(&parts, None),
+            None => {
+                let f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(p)?;
+                Ok(Box::new(LocalWriter(f)))
+            }
+        }
+    }
+
+    fn remove(&self, p: &Path, dir: bool) -> io::Result<()> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => self.get(&id).remove(&parts, dir),
+            None if dir => std::fs::remove_dir(p),
+            None => std::fs::remove_file(p),
+        }
+    }
+
+    /// Never over an existing item.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match (crate::vfs::split(from), crate::vfs::split(to)) {
+            (Some((a, pa)), Some((b, pb))) if a == b => self.get(&a).rename(&pa, &pb),
+            (None, None) => crate::fsx::rename_noreplace(from, to),
+            _ => Err(io::Error::from_raw_os_error(libc::EXDEV)),
+        }
+    }
+
+    /// Puts the finished `part` in the place of `target`, which may exist (it was resolved).
+    fn place(&self, part: &Path, target: &Path) -> io::Result<()> {
+        match (crate::vfs::split(part), crate::vfs::split(target)) {
+            (Some((id, pp)), Some((_, tp))) => {
+                let fs = self.get(&id);
+                if fs.stat(&tp).is_ok() {
+                    let keep = std::cell::Cell::new(false);
+                    remote::replace_file(fs, &pp, &tp, &keep)
+                } else {
+                    fs.rename(&pp, &tp)
+                }
+            }
+            _ => std::fs::rename(part, target),
+        }
+    }
+
+    fn set_times(&self, p: &Path, m: &Meta) {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => self.get(&id).set_mtime(&parts, m.mtime),
+            None => {
+                let t = libc::timespec { tv_sec: m.mtime, tv_nsec: 0 };
+                if let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) {
+                    // SAFETY: a valid C path and two timespecs
+                    unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), [t, t].as_ptr(), 0) };
+                }
+                if m.mode & 0o7777 != 0 && !m.dir {
+                    let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(m.mode & 0o777));
+                }
+            }
+        }
+    }
+
+    /// A folder with everything in it.
+    fn remove_tree(&self, p: &Path) -> io::Result<()> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => crate::vfs::remove_tree(self.get(&id), &parts),
+            None => crate::trash::remove_tree(p),
+        }
+    }
+
+    /// "name (2)", "name (3)"… free in `dir`.
+    fn unique(&self, dir: &Path, name: &str) -> PathBuf {
+        let (stem, ext) = crate::fsx::split_ext(name);
+        for n in 2..10_000 {
+            let cand = dir.join(format!("{stem} ({n}){ext}"));
+            if self.meta(&cand).is_err() {
+                return cand;
+            }
+        }
+        dir.join(format!("{stem} ({}){ext}", std::process::id()))
+    }
+}
+
+/// The same connection id on both sides (a rename on the server does it).
+fn same_server(a: &Path, b: &Path) -> bool {
+    match (crate::vfs::split(a), crate::vfs::split(b)) {
+        (Some((x, _)), Some((y, _))) => x == y,
+        _ => false,
+    }
+}
+
+struct LocalReader {
+    f: std::fs::File,
+    len: u64,
+    mtime: i64,
+}
+
+impl LocalReader {
+    fn open(p: &Path) -> io::Result<Self> {
+        let f = std::fs::File::open(p)?;
+        let m = f.metadata()?;
+        Ok(LocalReader { len: m.len(), mtime: m.mtime(), f })
+    }
+}
+
+impl Read for LocalReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.f.read(buf)
+    }
+}
+
+impl io::Seek for LocalReader {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.f.seek(pos)
+    }
+}
+
+impl remote::Reader for LocalReader {
+    fn len(&self) -> u64 {
+        self.len
+    }
+    fn ident(&self) -> remote::Ident {
+        remote::Ident { size: self.len, mtime: self.mtime, change: 0 }
+    }
+}
+
+struct LocalWriter(std::fs::File);
+
+impl Write for LocalWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl remote::Writer for LocalWriter {
+    fn finish(self: Box<Self>) -> io::Result<()> {
+        self.0.sync_all()
+    }
+}
+
+fn part_of(dst: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = dst.file_name().unwrap_or_default().to_string_lossy();
+    let mut p = format!(".{name}.ryfile-part-{n}");
+    if p.len() > 250 {
+        p = format!(".ryfile-part-{}-{n}", std::process::id());
+    }
+    dst.with_file_name(p)
+}
+
+fn describe(e: &io::Error) -> String {
+    crate::vfs::describe(e)
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Totals for the progress.
+fn scan(cx: &mut Ctx, sides: &Sides, roots: &[PathBuf]) -> R<()> {
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut stack: Vec<(PathBuf, Option<Meta>)> = roots.iter().map(|p| (p.clone(), None)).collect();
+    while let Some((p, m)) = stack.pop() {
+        if cx.job.cancel.load(Ordering::SeqCst) {
+            return Err(Stop::Cancelled);
+        }
+        let m = match m {
+            Some(m) => m,
+            None => match sides.meta(&p) {
+                Ok(m) => m,
+                Err(_) => continue,
+            },
+        };
+        files += 1;
+        if m.dir {
+            if !m.link
+                && let Ok(kids) = sides.children(&p)
+            {
+                stack.extend(kids.into_iter().map(|(n, km)| (p.join(n), Some(km))));
+            }
+        } else {
+            bytes += m.size;
+        }
+        if files.is_multiple_of(256) {
+            let mut pr = cx.p();
+            pr.total_bytes = bytes;
+            pr.total_files = files;
+            drop(pr);
+            cx.job.repaint();
+        }
+    }
+    let mut pr = cx.p();
+    pr.total_bytes = bytes;
+    pr.total_files = files;
+    Ok(())
+}
+
+pub(super) fn transfer(cx: &mut Ctx) -> R<()> {
+    let spec = cx.job.spec.clone();
+    let moving = spec.op == Op::Move;
+    let mut sides = Sides { fss: HashMap::new() };
+    for p in spec.sources.iter().chain(std::iter::once(&spec.dest)) {
+        if let Err(e) = sides.ready(p) {
+            cx.error(p, describe(&e));
+            return Ok(());
+        }
+    }
+    for s in &spec.sources {
+        if (spec.dest.starts_with(s) || spec.dest == *s) && sides.meta(s).map(|m| m.dir).unwrap_or(false) {
+            cx.error(s, "Cannot copy or move a folder into itself".into());
+            return Ok(());
+        }
+    }
+    match sides.meta(&spec.dest) {
+        Ok(m) if m.dir => {}
+        Ok(_) => {
+            cx.error(&spec.dest, "The destination is not a folder".into());
+            return Ok(());
+        }
+        Err(e) => {
+            cx.error(&spec.dest, describe(&e));
+            return Ok(());
+        }
+    }
+    scan(cx, &sides, &spec.sources)?;
+    cx.p().status = Status::Running;
+    for src in &spec.sources {
+        let sm = match sides.meta(src) {
+            Ok(m) => m,
+            Err(e) => {
+                cx.error(src, describe(&e));
+                continue;
+            }
+        };
+        let name = name_of(src);
+        if src.parent() == Some(spec.dest.as_path()) {
+            if moving {
+                continue;
+            }
+            let target = sides.unique(&spec.dest, &name);
+            copy_tree(cx, &mut sides, src, &target, sm, true)?;
+            continue;
+        }
+        let target = spec.dest.join(&name);
+        if moving && same_server(src, &target) && move_on_server(cx, &mut sides, src, &target, sm)? {
+            continue;
+        }
+        let ok = copy_tree(cx, &mut sides, src, &target, sm, true)?;
+        if moving && ok {
+            let r = if sm.dir { sides.remove_tree(src) } else { sides.remove(src, false) };
+            if let Err(e) = r {
+                cx.error(src, format!("Copied, but the original could not be removed: {}", describe(&e)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A move on one server: a rename there. `false`: not done, copy instead (a conflict asked
+/// to merge into an existing folder, or the server refused).
+fn move_on_server(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) -> R<bool> {
+    let mut target = dst.to_path_buf();
+    if let Ok(dm) = sides.meta(dst) {
+        if dm.dir && sm.dir {
+            // merging folders: item by item
+            return Ok(false);
+        }
+        match conflict(cx, sides, src, dst, sm, dm)? {
+            None => {
+                cx.skip_bytes(sm.size, 1);
+                return Ok(true);
+            }
+            Some(t) if t == dst => {
+                if let Err(e) = if dm.dir { sides.remove_tree(dst) } else { sides.remove(dst, false) } {
+                    cx.error(dst, describe(&e));
+                    return Ok(true);
+                }
+            }
+            Some(t) => target = t,
+        }
+    }
+    cx.p().current = name_of(src);
+    match sides.rename(src, &target) {
+        Ok(()) => {
+            let mut p = cx.p();
+            let n = if sm.dir { 0 } else { sm.size };
+            p.done_bytes += n;
+            p.free_bytes += n;
+            p.done_files += 1;
+            p.moved.push((src.to_path_buf(), target));
+            Ok(true)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+/// What to do about an existing target: the path to write, or None to skip.
+fn conflict(cx: &mut Ctx, sides: &Sides, src: &Path, dst: &Path, sm: Meta, dm: Meta) -> R<Option<PathBuf>> {
+    let info = ConflictInfo { src: src.to_path_buf(), dst: dst.to_path_buf(), src_size: sm.size, src_mtime: sm.mtime, dst_size: dm.size, dst_mtime: dm.mtime };
+    Ok(match cx.ask(info)? {
+        Answer::Overwrite => Some(dst.to_path_buf()),
+        Answer::Skip => None,
+        Answer::Rename => Some(sides.unique(dst.parent().unwrap_or(Path::new("/")), &name_of(dst))),
+        Answer::Newer => (sm.mtime > dm.mtime).then(|| dst.to_path_buf()),
+    })
+}
+
+fn skip_tree(cx: &mut Ctx, sides: &Sides, p: &Path, m: Meta) {
+    if !m.dir {
+        cx.skip_bytes(m.size, 1);
+        return;
+    }
+    let mut stack = vec![p.to_path_buf()];
+    let (mut b, mut f) = (0, 1);
+    while let Some(d) = stack.pop() {
+        for (n, km) in sides.children(&d).unwrap_or_default() {
+            f += 1;
+            if km.dir {
+                if !km.link {
+                    stack.push(d.join(n));
+                }
+            } else {
+                b += km.size;
+            }
+        }
+    }
+    cx.skip_bytes(b, f);
+}
+
+fn copy_tree(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, top: bool) -> R<bool> {
+    cx.checkpoint(0)?;
+    if sm.dir {
+        if sm.link {
+            cx.error(src, "A link to a folder is not followed".into());
+            cx.p().done_files += 1;
+            return Ok(false);
+        }
+        let existed = match sides.meta(dst) {
+            Ok(dm) if dm.dir => true,
+            Ok(dm) => match conflict(cx, sides, src, dst, sm, dm)? {
+                None => {
+                    skip_tree(cx, sides, src, sm);
+                    return Ok(false);
+                }
+                Some(t) if t == dst => {
+                    if let Err(e) = sides.remove(dst, false) {
+                        cx.error(dst, describe(&e));
+                        return Ok(false);
+                    }
+                    false
+                }
+                Some(t) => return copy_tree(cx, sides, src, &t, sm, top),
+            },
+            Err(_) => false,
+        };
+        if !existed {
+            if let Err(e) = sides.mkdir(dst) {
+                cx.error(dst, describe(&e));
+                return Ok(false);
+            }
+            if top {
+                cx.p().created.push(dst.to_path_buf());
+            }
+        }
+        let kids = match sides.children(src) {
+            Ok(k) => k,
+            Err(e) => {
+                cx.error(src, describe(&e));
+                return Ok(false);
+            }
+        };
+        let mut all = true;
+        for (n, km) in kids {
+            all &= copy_tree(cx, sides, &src.join(&n), &dst.join(&n), km, false)?;
+        }
+        sides.set_times(dst, &sm);
+        cx.p().done_files += 1;
+        return Ok(all);
+    }
+    let existed_before = sides.meta(dst).ok();
+    let target = match existed_before {
+        Some(dm) => match conflict(cx, sides, src, dst, sm, dm)? {
+            None => {
+                cx.skip_bytes(sm.size, 1);
+                return Ok(false);
+            }
+            Some(t) if t == dst && dm.dir => {
+                cx.error(dst, "A folder of that name is in the way".into());
+                cx.skip_bytes(sm.size, 1);
+                return Ok(false);
+            }
+            Some(t) => t,
+        },
+        None => dst.to_path_buf(),
+    };
+    let ok = copy_file(cx, sides, src, &target, sm)?;
+    if ok && top && !(existed_before.is_some() && target == dst) {
+        cx.p().created.push(target);
+    }
+    Ok(ok)
+}
+
+fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) -> R<bool> {
+    {
+        let mut p = cx.p();
+        p.current = name_of(src);
+        p.cur_size = sm.size;
+        p.cur_done = 0;
+    }
+    let part = part_of(dst);
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let before = cx.p().done_bytes;
+        match copy_once(cx, sides, src, &part, sm)? {
+            Ok(()) => break,
+            Err(e) => {
+                let _ = sides.remove(&part, false);
+                // back to where the file started, for the next try or the totals
+                {
+                    let mut p = cx.p();
+                    let sent = p.done_bytes - before;
+                    p.done_bytes = before;
+                    p.cur_done = 0;
+                    if tries >= TRIES || !remote::retryable(&e) {
+                        p.done_bytes += sm.size;
+                        p.free_bytes += sm.size;
+                    }
+                    let _ = sent;
+                }
+                if tries < TRIES && remote::retryable(&e) {
+                    for id in [crate::vfs::split(src), crate::vfs::split(dst)].into_iter().flatten().map(|(id, _)| id) {
+                        sides.reconnect(&id);
+                        if let Err(e) = sides.fs(&id) {
+                            cx.error(src, describe(&e));
+                            return Ok(false);
+                        }
+                    }
+                    continue;
+                }
+                cx.error(src, describe(&e));
+                cx.p().done_files += 1;
+                return Ok(false);
+            }
+        }
+    }
+    if cx.job.spec.verify {
+        cx.p().status = Status::Verifying;
+        let same = match (hash(cx, sides, src), hash(cx, sides, &part)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        cx.p().status = Status::Running;
+        if cx.job.cancel.load(Ordering::SeqCst) {
+            let _ = sides.remove(&part, false);
+            return Err(Stop::Cancelled);
+        }
+        if !same {
+            let _ = sides.remove(&part, false);
+            cx.error(src, "Verification failed: the copy differs from the original".into());
+            cx.p().done_files += 1;
+            return Ok(false);
+        }
+    }
+    if let Err(e) = sides.place(&part, dst) {
+        let _ = sides.remove(&part, false);
+        cx.error(dst, describe(&e));
+        cx.p().done_files += 1;
+        return Ok(false);
+    }
+    sides.set_times(dst, &sm);
+    cx.p().done_files += 1;
+    Ok(true)
+}
+
+/// One attempt at the data of a file, into `part`.
+fn copy_once(cx: &mut Ctx, sides: &Sides, src: &Path, part: &Path, sm: Meta) -> R<io::Result<()>> {
+    let mut r = match sides.reader(src) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
+    let _ = sides.remove(part, false);
+    let mut w = match sides.writer(part) {
+        Ok(w) => w,
+        Err(e) => return Ok(Err(e)),
+    };
+    let mut buf = Vec::with_capacity(BLOCK);
+    let mut done = 0u64;
+    loop {
+        let n = match r.next_block(&mut buf) {
+            Ok(n) => n,
+            Err(e) => return Ok(Err(e)),
+        };
+        if n == 0 {
+            break;
+        }
+        if let Err(e) = w.write_all(&buf[..n]) {
+            return Ok(Err(e));
+        }
+        done += n as u64;
+        {
+            let mut p = cx.p();
+            p.done_bytes += n as u64;
+            p.cur_done = done;
+        }
+        if let Err(stop) = cx.checkpoint(n as u64) {
+            drop(w);
+            let _ = sides.remove(part, false);
+            return Err(stop);
+        }
+    }
+    if let Err(e) = w.finish() {
+        return Ok(Err(e));
+    }
+    if done < sm.size {
+        let mut p = cx.p();
+        p.done_bytes += sm.size - done;
+        p.free_bytes += sm.size - done;
+    }
+    Ok(Ok(()))
+}
+
+fn hash(cx: &mut Ctx, sides: &Sides, p: &Path) -> io::Result<u128> {
+    let mut r = sides.reader(p)?;
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
+    let mut buf = Vec::with_capacity(BLOCK);
+    loop {
+        if cx.job.cancel.load(Ordering::SeqCst) {
+            return Err(io::Error::other("cancelled"));
+        }
+        let n = r.next_block(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        cx.p().verify_bytes += n as u64;
+    }
+    Ok(h.digest128())
+}
+
+/// Deletes for good (a server has no trash).
+pub(super) fn delete(cx: &mut Ctx) -> R<()> {
+    let sources = cx.job.spec.sources.clone();
+    let mut sides = Sides { fss: HashMap::new() };
+    for p in &sources {
+        if let Err(e) = sides.ready(p) {
+            cx.error(p, describe(&e));
+            return Ok(());
+        }
+    }
+    {
+        let mut p = cx.p();
+        p.total_files = sources.len() as u64;
+        p.status = Status::Running;
+    }
+    for s in &sources {
+        cx.checkpoint(0)?;
+        cx.p().current = name_of(s);
+        let r = match sides.meta(s) {
+            Ok(m) if m.dir && !m.link => sides.remove_tree(s),
+            Ok(m) => sides.remove(s, m.dir),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = r {
+            cx.error(s, describe(&e));
+        }
+        cx.p().done_files += 1;
+    }
+    Ok(())
+}

@@ -39,6 +39,7 @@ impl Loc {
     pub fn title(&self) -> String {
         match self {
             Loc::Dir(p) if p == &fsx::home() => "Home".into(),
+            Loc::Dir(p) if crate::vfs::is_remote(p) && crate::vfs::split(p).is_some_and(|(_, v)| v.is_empty()) => crate::vfs::conn_name(p).unwrap_or_default(),
             Loc::Dir(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
             Loc::Trash => "Trash".into(),
         }
@@ -98,7 +99,7 @@ pub struct Pane {
     pub path_edit: Option<String>,
     pub select_after: Option<Vec<PathBuf>>,
     rubber: Option<Pos2>,
-    restore_cursor: Option<PathBuf>,
+    pub restore_cursor: Option<PathBuf>,
     pub free: Option<(u64, u64)>,
     keep_old: bool,
     sel_cache: std::cell::Cell<Option<SelCache>>,
@@ -254,7 +255,7 @@ impl Pane {
         let c = ctx.clone();
         self.watch(ctx);
         if let Some(d) = self.dir() {
-            self.free = fsx::space(d);
+            self.free = if crate::vfs::is_remote(d) { None } else { fsx::space(d) };
         }
         std::thread::spawn(move || {
             match (&loc, search, flat) {
@@ -274,7 +275,7 @@ impl Pane {
 
     fn watch(&mut self, ctx: &egui::Context) {
         let path = match &self.loc {
-            Loc::Dir(p) if self.search.is_none() && !self.flat => p.clone(),
+            Loc::Dir(p) if self.search.is_none() && !self.flat && !crate::vfs::is_remote(p) => p.clone(),
             Loc::Trash => crate::trash::home_trash().join("files"),
             _ => {
                 self.watcher = None;
@@ -516,6 +517,10 @@ impl Pane {
 }
 
 /// Every file under `root` (flat view), or the names that match `query` (search).
+/// An item met by a walk: name, path, whether a folder, and the entry (remote) or the
+/// metadata it is made from (local).
+type WalkItem = (String, PathBuf, bool, Option<Entry>, Option<std::fs::Metadata>);
+
 fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc::Sender<LoadMsg>, ctx: &egui::Context) {
     let started = Instant::now();
     let mut last_send = Instant::now();
@@ -523,12 +528,20 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
     let mut total = 0usize;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for item in rd.flatten() {
-            let Ok(meta) = item.metadata() else { continue };
-            let name = item.file_name().to_string_lossy().into_owned();
-            let path = item.path();
-            if meta.is_dir() {
+        // the items of the folder: local ones read lazily, remote ones listed by the server
+        let items: Vec<WalkItem> = if crate::vfs::is_remote(&dir) {
+            crate::vfs::list(&dir).entries.into_iter().map(|e| (e.name.clone(), e.path.clone(), e.kind == fsx::Kind::Dir, Some(e), None)).collect()
+        } else {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            rd.flatten()
+                .filter_map(|item| {
+                    let meta = item.metadata().ok()?;
+                    Some((item.file_name().to_string_lossy().into_owned(), item.path(), meta.is_dir(), None, Some(meta)))
+                })
+                .collect()
+        };
+        for (name, path, is_dir, entry, meta) in items {
+            if is_dir {
                 // pseudo and huge system trees stay out of a search
                 if !matches!(name.as_str(), ".git" | "node_modules" | ".cache" | "proc" | "sys") || query.is_some() && name != "proc" && name != "sys" {
                     stack.push(path.clone());
@@ -536,10 +549,14 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
             }
             let hit = match query {
                 Some(q) => fsx::query_matches(q, &name),
-                None => !meta.is_dir(),
+                None => !is_dir,
             };
             if hit {
-                let mut e = Entry::from_meta(path, name, &meta);
+                let mut e = match (entry, meta) {
+                    (Some(e), _) => e,
+                    (None, Some(m)) => Entry::from_meta(path, name, &m),
+                    _ => continue,
+                };
                 let rel = dir.strip_prefix(root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
                 e.rel = Some(if rel.is_empty() { ".".into() } else { rel });
                 batch.push(e);
@@ -734,10 +751,16 @@ impl Pane {
 
     fn all_columns(&self, cfg: &Config) -> Vec<(Col, f32)> {
         let mut v = Vec::new();
-        if cfg.col_perms {
+        // a server tells no owner, and SMB no permissions
+        let remote = self.dir().map(crate::vfs::split);
+        let (remote, smb) = match remote {
+            Some(Some((id, _))) => (true, crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Smb)),
+            _ => (false, false),
+        };
+        if cfg.col_perms && !smb {
             v.push((Col::Perms, 92.0));
         }
-        if cfg.col_owner {
+        if cfg.col_owner && !remote {
             v.push((Col::Owner, 84.0));
         }
         if cfg.col_size {

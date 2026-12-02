@@ -54,6 +54,7 @@ pub enum Dialog {
     OpenWith { files: Vec<PathBuf>, apps: Vec<crate::open::App>, all: bool, filter: String, apps_all: Vec<crate::open::App> },
     DropMenu { target: PathBuf, paths: Vec<PathBuf> },
     CopyTo { op: Op, paths: Vec<PathBuf>, dest: String, verify: bool, fresh: bool },
+    Connect(Box<crate::dialogs::ConnForm>),
 }
 
 pub struct CtxMenu {
@@ -129,6 +130,7 @@ pub struct SideInfo {
 pub enum BgDone {
     Toast(String, bool),
     Navigate(PathBuf),
+    NewTab(PathBuf),
     Reload,
 }
 
@@ -326,6 +328,14 @@ impl App {
     // ---- opening ----
 
     pub fn open_path(&mut self, path: &Path) {
+        if crate::vfs::is_remote(path) {
+            let entry = self.pane().entries.iter().find(|e| e.path == path).cloned();
+            match entry {
+                Some(e) if e.is_dir_like() => self.navigate(Loc::Dir(e.path)),
+                _ => self.open_remote(vec![path.to_path_buf()], None),
+            }
+            return;
+        }
         let Ok(e) = Entry::read(path) else { return };
         if self.pane().loc == Loc::Trash {
             self.preview = Some(Preview::open(e.path.clone(), self.pal.dark, &self.ctx));
@@ -340,10 +350,44 @@ impl App {
         }
     }
 
+    /// Remote files open from a local copy fetched in the background (`app`: with that
+    /// application, otherwise the default one).
+    pub fn open_remote(&mut self, files: Vec<PathBuf>, app: Option<crate::open::App>) {
+        self.toast(format!("Fetching {}…", plural(files.len(), "file", "files")), false);
+        self.in_background(move || {
+            let mut local = Vec::new();
+            for f in &files {
+                match crate::vfs::fetch(f, 4 << 30) {
+                    Ok(p) => local.push(p),
+                    Err(e) => return vec![BgDone::Toast(format!("{}: {}", f.file_name().unwrap_or_default().to_string_lossy(), crate::vfs::describe(&e)), true)],
+                }
+            }
+            let r = match &app {
+                Some(a) => crate::open::launch(a, &local),
+                None => crate::open::open_default(&local),
+            };
+            match r {
+                Ok(()) => vec![],
+                Err(e) => vec![BgDone::Toast(e, true)],
+            }
+        });
+    }
+
     pub fn open_selection(&mut self) {
         let targets = self.pane().targets();
         if targets.len() == 1 {
             self.open_path(&targets[0]);
+            return;
+        }
+        if targets.iter().any(|t| crate::vfs::is_remote(t)) {
+            let ents: Vec<Entry> = self.pane().entries.iter().filter(|e| targets.contains(&e.path)).cloned().collect();
+            let (dirs, files): (Vec<Entry>, Vec<Entry>) = ents.into_iter().partition(|e| e.is_dir_like());
+            for d in dirs {
+                self.add_tab(Loc::Dir(d.path), None);
+            }
+            if !files.is_empty() {
+                self.open_remote(files.into_iter().map(|e| e.path).collect(), None);
+            }
             return;
         }
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = targets.into_iter().partition(|p| p.is_dir());
@@ -359,13 +403,16 @@ impl App {
 
     pub fn open_with(&mut self, files: Vec<PathBuf>) {
         let Some(first) = files.first() else { return };
-        let mime = crate::open::mime_of(first, first.is_dir());
+        let mime = crate::open::mime_of(first, !crate::vfs::is_remote(first) && first.is_dir());
         let apps = crate::open::apps_for(&mime);
         let all = apps.is_empty();
         self.dialog = Dialog::OpenWith { files, apps, all, filter: String::new(), apps_all: Vec::new() };
     }
 
     pub fn terminal_here(&mut self) {
+        if self.pane().dir().is_some_and(crate::vfs::is_remote) {
+            return;
+        }
         let dir = self.pane().dir().map(Path::to_path_buf).unwrap_or_else(fsx::home);
         if let Err(e) = crate::open::open_terminal(&dir, &self.cfg.terminal) {
             self.toast(e, true);
@@ -377,6 +424,16 @@ impl App {
     pub fn set_clip(&mut self, cut: bool) {
         let paths = self.pane().targets();
         if paths.is_empty() || self.pane().loc == Loc::Trash {
+            return;
+        }
+        if paths.iter().any(|p| crate::vfs::is_remote(p)) {
+            // a server's items are ryfile's alone: what the system clipboard holds now must
+            // not take their place at the paste
+            self.spent_clip = crate::clip::files().map(|(p, _)| p);
+            self.cut_set = if cut { paths.iter().cloned().collect() } else { HashSet::new() };
+            let n = paths.len();
+            self.clip = Some(Clip { paths, cut });
+            self.toast(format!("{} {}", if cut { "Cut" } else { "Copied" }, plural(n, "item", "items")), false);
             return;
         }
         crate::clip::offer(&paths, cut);
@@ -466,7 +523,8 @@ impl App {
             self.dialog = Dialog::ConfirmDelete { paths };
             return;
         }
-        if forever && self.cfg.confirm_delete {
+        // a server has no trash: deleting there is for good, and always asked
+        if forever && self.cfg.confirm_delete || paths.iter().any(|p| crate::vfs::is_remote(p)) {
             self.dialog = Dialog::ConfirmDelete { paths };
         } else if forever {
             self.delete_confirmed(paths);
@@ -550,28 +608,36 @@ impl App {
         // only the case changes: through a parking name (exFAT, FAT, SMB fold case)
         let result = if new.to_lowercase() == old.to_lowercase() {
             let park = edit.path.with_file_name(format!(".{old}.ryfile-ren-{}", std::process::id()));
-            fsx::rename_noreplace(&edit.path, &park).and_then(|_| {
-                fsx::rename_noreplace(&park, &to).inspect_err(|_| {
-                    let _ = std::fs::rename(&park, &edit.path);
+            crate::vfs::rename(&edit.path, &park).and_then(|_| {
+                crate::vfs::rename(&park, &to).inspect_err(|_| {
+                    let _ = crate::vfs::rename(&park, &edit.path);
                 })
             })
         } else {
-            fsx::rename_noreplace(&edit.path, &to)
+            crate::vfs::rename(&edit.path, &to)
         };
         match result {
             Ok(()) => {
                 self.undo.push(Undo::Renamed(vec![(edit.path.clone(), to.clone())]));
                 self.thumbs.forget(&edit.path);
                 self.pane_mut().select_after = Some(vec![to]);
+                self.reload_remote();
             }
-            Err(e) => self.toast(format!("Cannot rename: {}", fsx::describe(&e)), true),
+            Err(e) => self.toast(format!("Cannot rename: {}", crate::vfs::describe(&e)), true),
         }
     }
 
     pub fn new_folder(&mut self, file: bool) {
         let Some(dir) = self.pane().dir().map(Path::to_path_buf) else { return };
         let name = if file { "New file.txt" } else { "New folder" };
-        let unique = fsx::unique_name(&dir, name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let unique = if crate::vfs::is_remote(&dir) {
+            // the names on screen tell what is taken
+            let taken: HashSet<String> = self.pane().entries.iter().map(|e| e.name.clone()).collect();
+            let (stem, ext) = fsx::split_ext(name);
+            std::iter::once(name.to_string()).chain((2..).map(|n| format!("{stem} ({n}){ext}"))).find(|c| !taken.contains(c)).unwrap_or_default()
+        } else {
+            fsx::unique_name(&dir, name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        };
         self.dialog = Dialog::NewFolder { dir, name: unique, file, fresh: true };
     }
 
@@ -582,13 +648,22 @@ impl App {
             return;
         }
         let path = dir.join(&name);
-        let r = if file { std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ()) } else { std::fs::create_dir(&path) };
+        let remote = crate::vfs::is_remote(&path);
+        if remote && let Err(e) = crate::conns::valid_name(&name) {
+            self.toast(e, true);
+            return;
+        }
+        let r = if file { crate::vfs::create_file(&path) } else { crate::vfs::mkdir(&path) };
         match r {
             Ok(()) => {
-                self.undo.push(Undo::Created(vec![path.clone()]));
+                // undo sends to the trash: none on a server
+                if !remote {
+                    self.undo.push(Undo::Created(vec![path.clone()]));
+                }
                 self.pane_mut().select_after = Some(vec![path]);
+                self.reload_remote();
             }
-            Err(e) => self.toast(format!("Cannot create “{name}”: {}", fsx::describe(&e)), true),
+            Err(e) => self.toast(format!("Cannot create “{name}”: {}", crate::vfs::describe(&e)), true),
         }
     }
 
@@ -643,7 +718,7 @@ impl App {
         }
         let op = if mods.ctrl {
             Op::Copy
-        } else if mods.shift || paths.iter().all(|p| fsx::same_fs(p.parent().unwrap_or(p), &target)) {
+        } else if mods.shift || paths.iter().all(|p| same_place(p.parent().unwrap_or(p), &target)) {
             Op::Move
         } else {
             Op::Copy
@@ -671,7 +746,7 @@ impl App {
         let what = match u {
             Undo::Renamed(pairs) => {
                 for (from, to) in pairs.iter().rev() {
-                    if fsx::rename_noreplace(to, from).is_err() {
+                    if crate::vfs::rename(to, from).is_err() {
                         errors += 1;
                     }
                 }
@@ -679,10 +754,12 @@ impl App {
             }
             Undo::Moved(pairs) => {
                 for (from, to) in pairs.iter().rev() {
-                    if let Some(p) = from.parent() {
+                    if let Some(p) = from.parent()
+                        && !crate::vfs::is_remote(p)
+                    {
                         let _ = std::fs::create_dir_all(p);
                     }
-                    if fsx::rename_noreplace(to, from).is_err() {
+                    if crate::vfs::rename(to, from).is_err() {
                         errors += 1;
                     }
                 }
@@ -800,6 +877,19 @@ impl App {
         });
     }
 
+    /// Reloads the panes showing a server's folder: no watcher tells them of a change.
+    pub fn reload_remote(&mut self) {
+        let ctx = self.ctx.clone();
+        for t in &mut self.tabs {
+            for p in &mut t.panes {
+                if p.dir().is_some_and(crate::vfs::is_remote) {
+                    p.restore_cursor = p.cursor_entry().map(|e| e.path.clone());
+                    p.reload(&ctx);
+                }
+            }
+        }
+    }
+
     pub fn reload_all(&mut self) {
         let ctx = self.ctx.clone();
         for t in &mut self.tabs {
@@ -890,6 +980,9 @@ impl App {
             }
             if matches!(spec.op, Op::Trash | Op::Delete) {
                 self.devices_at = Instant::now() - Duration::from_secs(60);
+            }
+            if spec.sources.iter().chain(std::iter::once(&spec.dest)).any(|p| crate::vfs::is_remote(p)) {
+                self.reload_remote();
             }
             // folders that the watcher does not see (another tab's, the trash)
             if self.pane().loc == Loc::Trash {
@@ -1007,7 +1100,7 @@ impl App {
         }
         if k(ctrl, Key::L) {
             let p = self.pane_mut();
-            p.path_edit = Some(p.dir().map(|d| d.display().to_string()).unwrap_or_default());
+            p.path_edit = Some(p.dir().map(crate::vfs::display).unwrap_or_default());
         }
         if k(none, Key::F3) {
             self.toggle_split();
@@ -1439,6 +1532,7 @@ impl eframe::App for App {
             match done {
                 BgDone::Toast(t, e) => self.toast(t, e),
                 BgDone::Navigate(p) => self.navigate(Loc::Dir(p)),
+                BgDone::NewTab(p) => self.add_tab(Loc::Dir(p), None),
                 BgDone::Reload => {
                     self.reload_all();
                     self.devices_at = Instant::now() - Duration::from_secs(60);
@@ -1571,5 +1665,14 @@ impl eframe::App for App {
         for j in &self.jobs.jobs {
             j.cancel();
         }
+    }
+}
+
+/// Whether a drop between two folders is a move: the same drive, or the same server.
+fn same_place(a: &Path, b: &Path) -> bool {
+    match (crate::vfs::split(a), crate::vfs::split(b)) {
+        (Some((x, _)), Some((y, _))) => x == y,
+        (None, None) => fsx::same_fs(a, b),
+        _ => false,
     }
 }

@@ -30,6 +30,20 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 libc = "0.2"
+# remote connections, pure Rust, the clients of rynas: SMB 2/3, SFTP, MTP on USB
+smb = { version = "0.12.1", default-features = false, features = ["multi_threaded", "sign", "encrypt"] }
+binrw = "0.15.2"
+russh = { version = "0.65.1", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "3.0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+ring = "0.17"
+nusb = { version = "0.2.9", default-features = false }
+
+# smb and smb-transport 0.12.1 with the fixes of rynas (see vendor/*/Cargo.toml, "rynas patch")
+[patch.crates-io]
+smb = { path = "vendor/smb" }
+smb-transport = { path = "vendor/smb-transport" }
 
 [profile.release]
 lto = "fat"
@@ -41,3 +55,9 @@ opt-level = 3
 # image decoding and hashing stay usable in debug builds
 [profile.dev.package."*"]
 opt-level = 2
+
+[dev-dependencies]
+# the fake SFTP server of the tests speaks russh-sftp's own packets
+bytes = "1"
+smb-transport = { version = "0.12.1", default-features = false, features = ["is_sync"] }
+tempfile = "3"
