@@ -1357,3 +1357,30 @@ fn description(p: &Path) -> Option<String> {
     }
     d.get(p.to_string_lossy().as_ref()).cloned()
 }
+
+/// A folder's description: the one given in ryfile, or the comment of an SMB share.
+pub fn folder_description(p: &Path) -> Option<String> {
+    if let Some(d) = description(p) {
+        return Some(d);
+    }
+    let (id, parts) = crate::vfs::split(p)?;
+    if parts.len() != 1 {
+        return None;
+    }
+    let c = crate::vfs::connection(&id)?;
+    (c.kind == crate::conns::Kind::Smb).then(|| crate::remote::smb::remark(&c.host, &parts[0])).flatten()
+}
+
+/// Whether some item of the folder `dir` has a description (its rows are made taller).
+pub fn any_description_in(dir: &Path) -> bool {
+    {
+        let d = descriptions().read().unwrap();
+        if d.keys().any(|k| Path::new(k).parent() == Some(dir)) {
+            return true;
+        }
+    }
+    match crate::vfs::split(dir) {
+        Some((id, parts)) if parts.is_empty() => crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Smb && crate::remote::smb::has_remarks(&c.host)),
+        _ => false,
+    }
+}

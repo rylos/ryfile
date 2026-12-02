@@ -905,7 +905,7 @@ pub static IT: &[(&str, &str)] = &[
     ("Close window", "Chiudi finestra"),
     ("Description…", "Descrizione…"),
     ("Description of “{}”", "Descrizione di “{}”"),
-    ("Shown under the name in the sidebar. Empty: none.", "Mostrata sotto il nome nella barra laterale. Vuota: nessuna."),
+    ("Shown under the folder's name, in the list and in the sidebar. Empty: none.", "Mostrata sotto il nome della cartella, nell'elenco e nella barra laterale. Vuota: nessuna."),
     ("Rename section", "Rinomina sezione"),
     ("Empty: the usual name ({}).", "Vuoto: il nome solito ({})."),
     ("Only the name shown in the sidebar: the folder keeps its own. Empty: the folder's name.", "Solo il nome mostrato nella barra laterale: la cartella tiene il suo. Vuoto: il nome della cartella."),

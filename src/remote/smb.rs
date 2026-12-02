@@ -181,6 +181,18 @@ impl Smb {
         let resp = call(srvsvc::bind(), 4096).and_then(|_| call(srvsvc::share_enum(&self.server), 1 << 20));
         let _ = pipe.handle().close();
         let list = srvsvc::stub(&resp?).and_then(|s| srvsvc::parse(&s)).map_err(io::Error::other)?;
+        // their comments, shown under their names (as SynoFile shows a share's description)
+        {
+            let mut r = remarks().write().unwrap();
+            for (name, _, remark) in &list {
+                let key = (self.server.to_lowercase(), name.to_lowercase());
+                if remark.trim().is_empty() {
+                    r.remove(&key);
+                } else {
+                    r.insert(key, remark.trim().to_string());
+                }
+            }
+        }
         // disk shares only: no printers, no IPC$, no C$ and ADMIN$
         Ok(list
             .into_iter()
@@ -1047,6 +1059,24 @@ impl Drop for SmbWriter {
             let _ = self.file.close();
         }
     }
+}
+
+type Remarks = std::sync::RwLock<std::collections::HashMap<(String, String), String>>;
+
+fn remarks() -> &'static Remarks {
+    static R: std::sync::OnceLock<Remarks> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// The comment the server gave a share when its shares were listed.
+pub fn remark(server: &str, share: &str) -> Option<String> {
+    remarks().read().unwrap().get(&(server.to_lowercase(), share.to_lowercase())).cloned()
+}
+
+/// Whether some share of `server` has a comment.
+pub fn has_remarks(server: &str) -> bool {
+    let s = server.to_lowercase();
+    remarks().read().unwrap().keys().any(|(k, _)| *k == s)
 }
 
 #[cfg(test)]

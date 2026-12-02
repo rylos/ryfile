@@ -841,6 +841,11 @@ impl App {
                         if !arch && item(ui, "Change icon…", "") {
                             self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
                         }
+                        if !arch && item(ui, "Description…", "") {
+                            let text = self.cfg.descriptions.get(&t.to_string_lossy().into_owned()).cloned().unwrap_or_default();
+                            let name = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            self.dialog = Dialog::Describe { key: t.clone(), name, text, fresh: true };
+                        }
                     }
                     sep.set(true);
                     let dirs: Vec<PathBuf> = entries.iter().filter(|e| e.is_dir_like()).map(|e| e.path.clone()).collect();
@@ -1153,6 +1158,7 @@ pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
     ("Analyze space", "@pie"),
     ("Compute size", "@drive"),
     ("Change icon…", "@palette"),
+    ("Description…", "@rename"),
     ("Open terminal here", "\u{f018d}"),
     ("Properties", "@info"),
     ("Move to trash", "@trash"),

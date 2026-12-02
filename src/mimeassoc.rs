@@ -546,6 +546,9 @@ pub fn set_component(c: &Component, app: &str, apps: &[DesktopApp], force: bool)
     if c.key == "terminal" {
         return set_terminal(app, apps);
     }
+    if c.key == "filemanager" {
+        set_file_manager_service(app, apps)?;
+    }
     let a = apps.iter().find(|a| a.id == app);
     for m in c.mimes {
         let supports = a.is_some_and(|a| a.mimes.iter().any(|x| x == m));
@@ -568,6 +571,56 @@ pub fn elsewhere(c: &Component, app: &str, apps: &[DesktopApp]) -> Vec<(String, 
             (first != app).then(|| (m.to_string(), apps.iter().find(|x| x.id == first).map(|x| x.name.clone()).unwrap_or(first)))
         })
         .collect()
+}
+
+// ---- the file manager on the session bus ----
+
+/// org.freedesktop.FileManager1 ("show in folder" of browsers and other programs) given to
+/// the chosen file manager too, as KDE's componentchooser does: a user service file, which
+/// wins over the ones installed. ryfile answers with `ryfile --dbus`; another file manager
+/// with the service file it installs, if any.
+fn set_file_manager_service(app: &str, apps: &[DesktopApp]) -> Result<(), String> {
+    let Some(dir) = dirs_data_home().map(|d| d.join("dbus-1/services")) else { return Ok(()) };
+    let file = dir.join("org.freedesktop.FileManager1.service");
+    let text = if app == "ryfile.desktop" {
+        let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|_| "ryfile".into());
+        Some(format!("[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec={exe} --dbus\n"))
+    } else {
+        // the installed service whose program is the app's
+        let bin = apps.iter().find(|a| a.id == app).and_then(|a| a.exec.split_whitespace().next().map(|b| b.rsplit('/').next().unwrap_or(b).to_string()));
+        let mut found = None;
+        for d in ["/usr/local/share/dbus-1/services", "/usr/share/dbus-1/services"] {
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            for e in rd.flatten() {
+                let Ok(t) = std::fs::read_to_string(e.path()) else { continue };
+                let claims = t.lines().any(|l| l.trim() == "Name=org.freedesktop.FileManager1");
+                let runs = bin.as_deref().is_some_and(|b| t.lines().any(|l| l.starts_with("Exec=") && l.split_whitespace().next().is_some_and(|x| x.rsplit('/').next() == Some(b))));
+                if claims && runs {
+                    found = Some(t);
+                }
+            }
+        }
+        found
+    };
+    match text {
+        Some(t) => {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            std::fs::write(&file, t).map_err(|e| e.to_string())?;
+        }
+        // none of its own: the installed ones decide again
+        None => {
+            let _ = std::fs::remove_file(&file);
+        }
+    }
+    // the bus reads its service files again
+    if let Ok(c) = zbus::blocking::Connection::session() {
+        let _ = c.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ReloadConfig", &());
+    }
+    Ok(())
+}
+
+fn dirs_data_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
 }
 
 // ---- the terminal ----
