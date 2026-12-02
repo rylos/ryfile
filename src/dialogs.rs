@@ -528,7 +528,7 @@ impl App {
                         });
                     });
                     if let Some(a) = chosen {
-                        if files.iter().any(|f| crate::vfs::is_remote(f)) {
+                        if files.iter().any(|f| crate::arcfs::fetched(f)) {
                             self.open_remote(files.clone(), Some(a));
                         } else if let Err(e) = crate::open::launch(&a, files) {
                             self.toast(e, true);

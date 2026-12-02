@@ -100,6 +100,10 @@ impl Thumbs {
 
     /// The thumbnail of a file; asks for it when it is not there yet.
     pub fn get(&mut self, path: &Path, mtime: i64) -> Option<&TextureHandle> {
+        // inside an archive there are no thumbnails (rynas's)
+        if crate::arcfs::inside(path) {
+            return None;
+        }
         if !self.map.contains_key(path) {
             if !self.started {
                 self.start();

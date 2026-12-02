@@ -33,6 +33,9 @@ pub enum Op {
     Delete,
     Compress { name: String, format: crate::archive::Format, level: crate::archive::Level },
     Extract { into_folder: bool },
+    /// items inside one archive (`sources`, paths below the archive file) taken out into
+    /// `dest`, as rynas's copy out of an archive: an extraction of those members
+    ExtractMembers,
     /// the synchronization of two folders: every source lies below `base` and lands at the
     /// same relative path below `dest`, over what is there (its old version to the trash)
     Sync { base: PathBuf },
@@ -286,6 +289,7 @@ fn title_of(spec: &Spec) -> String {
         Op::Delete => trf("Delete {}", &[&names(&spec.sources)]),
         Op::Compress { name, .. } => trf("Compress {} into {}", &[&names(&spec.sources), name]),
         Op::Extract { .. } => trf("Extract {}", &[&names(&spec.sources)]),
+        Op::ExtractMembers => trf("Extract {} to {}", &[&names(&spec.sources), &dest]),
         Op::Sync { .. } => trf("Synchronize {} to {}", &[&names(&spec.sources), &dest]),
     }
 }
@@ -395,11 +399,17 @@ impl Ctx<'_> {
 
     /// Asks the user (or the policy) what to do with an existing target.
     fn resolve(&mut self, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<Option<PathBuf>> {
+        self.resolve_as(src, dst, sm)
+    }
+
+    /// [`Ctx::resolve`] with `shown` as the source the question names (an item extracted
+    /// out of an archive: its path in the archive, not the hidden folder it came out in).
+    fn resolve_as(&mut self, shown: &Path, dst: &Path, sm: &fs::Metadata) -> R<Option<PathBuf>> {
         let dm = match fs::symlink_metadata(dst) {
             Ok(m) => m,
             Err(_) => return Ok(Some(dst.to_path_buf())),
         };
-        let info = ConflictInfo { src: src.to_path_buf(), dst: dst.to_path_buf(), src_size: sm.len(), src_mtime: sm.mtime(), dst_size: dm.len(), dst_mtime: dm.mtime() };
+        let info = ConflictInfo { src: shown.to_path_buf(), dst: dst.to_path_buf(), src_size: sm.len(), src_mtime: sm.mtime(), dst_size: dm.len(), dst_mtime: dm.mtime() };
         let answer = self.ask(info)?;
         Ok(match answer {
             Answer::Overwrite => Some(dst.to_path_buf()),
@@ -535,6 +545,7 @@ fn run(job: &Job) {
     cx.sample(true);
     let remote = job.spec.sources.iter().any(|p| crate::vfs::is_remote(p)) || crate::vfs::is_remote(&job.spec.dest);
     let result = match &job.spec.op {
+        Op::ExtractMembers => extract_members(&mut cx),
         Op::Copy | Op::Move if remote => rjobs::transfer(&mut cx),
         Op::Sync { base } if remote => rjobs::sync(&mut cx, base),
         Op::Trash | Op::Delete if remote => rjobs::delete(&mut cx),
@@ -1412,6 +1423,275 @@ fn extract(cx: &mut Ctx, into_folder: bool) -> R<()> {
     Ok(())
 }
 
+/// Items inside one archive taken out into the destination (`Op::ExtractMembers`, rynas's
+/// extraction of `members`): the tool extracts them into a hidden folder (in the
+/// destination, or in the cache when the destination is on a server), then each one moves
+/// into place under the conflict rule (or is copied to the server).
+fn extract_members(cx: &mut Ctx) -> R<()> {
+    use crate::arcfs;
+    let spec = cx.job.spec.clone();
+    let Some(first) = spec.sources.first() else { return Ok(()) };
+    let Some((archive, _)) = arcfs::archive_of(first).or_else(|| arcfs::locate(first)) else {
+        cx.error(first, tr("Item not found in the archive").into());
+        return Ok(());
+    };
+    let mut picked = Vec::new();
+    for s in &spec.sources {
+        match arcfs::archive_of(s) {
+            Some((a, inner)) if a == archive && !inner.is_empty() => picked.push(inner),
+            _ => {
+                cx.error(s, tr("The items come out of one archive at a time").into());
+                return Ok(());
+            }
+        }
+    }
+    let name = archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let Some(fmt) = arcfs::format(&name) else {
+        cx.error(&archive, tr("Not an archive").into());
+        return Ok(());
+    };
+    if let Some(program) = arcfs::missing(fmt) {
+        cx.error(&archive, arcfs::tool_missing(program));
+        return Ok(());
+    }
+    cx.p().current = name.clone();
+    let local = match arcfs::local_archive(&archive) {
+        Ok(l) => l,
+        Err(e) => {
+            cx.error(&archive, crate::vfs::describe(&e));
+            return Ok(());
+        }
+    };
+    cx.checkpoint(0)?;
+    let all = match arcfs::members(&local, &name) {
+        Ok(m) => m,
+        Err(e) => {
+            cx.error(&archive, e);
+            return Ok(());
+        }
+    };
+    let wanted = arcfs::wanted(&all, &picked);
+    let sizes: std::collections::HashMap<String, u64> = wanted.iter().filter(|m| !m.dir).map(|m| (m.path.clone(), m.size)).collect();
+    {
+        let mut p = cx.p();
+        p.total_bytes = sizes.values().sum();
+        p.total_files = sizes.len() as u64;
+        p.status = Status::Running;
+    }
+    let remote_dest = crate::vfs::is_remote(&spec.dest);
+    if !remote_dest {
+        if let Err(e) = fs::create_dir_all(&spec.dest) {
+            cx.error(&spec.dest, fsx::describe(&e));
+            return Ok(());
+        }
+        if !fsx::writable(&spec.dest) {
+            cx.error(&spec.dest, tr("The destination is not writable").into());
+            return Ok(());
+        }
+    }
+    let work = if remote_dest { crate::config::cache_dir().join("ryfile/extract") } else { spec.dest.clone() };
+    let staging = part_name(&work.join(&name));
+    let list = staging.with_extension("list");
+    let made = fs::create_dir_all(&work).and_then(|_| fs::create_dir(&staging)).and_then(|_| fs::write(&list, wanted.iter().map(|m| format!("{}\n", m.raw)).collect::<String>()));
+    let tidy = || {
+        let _ = crate::trash::remove_tree(&staging);
+        let _ = fs::remove_file(&list);
+    };
+    if let Err(e) = made {
+        tidy();
+        cx.error(&spec.dest, fsx::describe(&e));
+        return Ok(());
+    }
+    let mut cmd = arcfs::extract_command(&local, fmt, &staging, &list);
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            tidy();
+            cx.error(&archive, trf("Cannot start the extractor: {}", &[&fsx::describe(&e)]));
+            return Ok(());
+        }
+    };
+    // what the tool says, line by line (it redraws its progress with \r and backspaces)
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let readers: Vec<_> = [child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>)]
+        .into_iter()
+        .flatten()
+        .map(|mut stream| {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut line = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    for &b in &buf[..n] {
+                        if b == b'\n' || b == b'\r' || b == 8 {
+                            if !line.is_empty() {
+                                let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
+                            }
+                            line.clear();
+                        } else {
+                            line.push(b);
+                        }
+                    }
+                }
+                if !line.is_empty() {
+                    let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
+                }
+            })
+        })
+        .collect();
+    drop(tx);
+    let pid = child.id() as libc::pid_t;
+    let mut seen = std::collections::HashSet::new();
+    let mut tail: Vec<String> = Vec::new();
+    let mut take = |cx: &mut Ctx, text: String, tail: &mut Vec<String>| {
+        if let Some(n) = arcfs::extracted_name(&text, fmt, &staging)
+            && let Some(&size) = sizes.get(&n)
+            && seen.insert(n.clone())
+        {
+            let mut p = cx.p();
+            p.done_bytes += size;
+            p.done_files += 1;
+            p.current = n.rsplit('/').next().unwrap_or(&n).to_string();
+        }
+        tail.push(text);
+        if tail.len() > 12 {
+            tail.remove(0);
+        }
+    };
+    let status = loop {
+        while let Ok(text) = rx.try_recv() {
+            take(cx, text, &mut tail);
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        // a pause stops the tool where it is
+        let paused = cx.job.pause.load(Ordering::SeqCst);
+        if paused {
+            // SAFETY: a signal to our own child
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+        }
+        let step = cx.checkpoint(0);
+        if paused {
+            // SAFETY: as above
+            unsafe { libc::kill(pid, libc::SIGCONT) };
+        }
+        if step.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            for r in readers {
+                let _ = r.join();
+            }
+            tidy();
+            return Err(Stop::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    for r in readers {
+        let _ = r.join();
+    }
+    while let Ok(text) = rx.try_recv() {
+        take(cx, text, &mut tail);
+    }
+    let code = status.and_then(|s| s.code()).unwrap_or(-1);
+    // 7z: 1 = warnings (some files), 2+ = fatal; unrar and tar: 0 ok
+    if !(code == 0 || (fmt == arcfs::Format::SevenZip && code == 1)) {
+        tidy();
+        let low = tail.join("\n").to_lowercase();
+        let msg = if low.contains("passw") || low.contains("encrypt") {
+            tr("The archive is protected by a password").to_string()
+        } else {
+            let why = tail.iter().rev().find(|l| l.to_ascii_lowercase().contains("error")).or(tail.last()).cloned().unwrap_or_default();
+            trf("Extraction failed: {}", &[&why.trim()])
+        };
+        cx.error(&archive, msg);
+        return Ok(());
+    }
+    {
+        let mut p = cx.p();
+        p.done_bytes = p.done_bytes.max(p.total_bytes);
+        p.done_files = p.done_files.max(p.total_files);
+    }
+    let tops: Vec<(PathBuf, String)> = picked
+        .iter()
+        .map(|m| (staging.join(m), m.rsplit('/').next().unwrap_or(m).to_string()))
+        .filter(|(from, _)| {
+            let there = fs::symlink_metadata(from).is_ok();
+            if !there {
+                // the tool said fine, yet the item is not there
+                cx.error(from, tr("Not extracted from the archive").into());
+            }
+            there
+        })
+        .collect();
+    if remote_dest {
+        // to the server from the hidden folder: the same copy as from this computer
+        let froms: Vec<PathBuf> = tops.iter().map(|(from, name)| {
+            let to = staging.join(".up").join(name);
+            let _ = fs::create_dir_all(staging.join(".up"));
+            if fsx::rename_noreplace(from, &to).is_ok() { to } else { from.clone() }
+        }).collect();
+        let r = rjobs::transfer_items(cx, &froms, &spec.dest, false);
+        tidy();
+        return r;
+    }
+    for (from, name) in tops {
+        let to = spec.dest.join(&name);
+        let shown = archive.join(from.strip_prefix(&staging).unwrap_or(&from));
+        if let Err(Stop::Cancelled) = place(cx, &from, &shown, &to, true) {
+            tidy();
+            return Err(Stop::Cancelled);
+        }
+    }
+    tidy();
+    Ok(())
+}
+
+/// Moves an extracted item into place: a name already taken goes by the conflict rule, a
+/// folder over a folder merges.
+/// `shown`: the item's path in the archive, for the question.
+fn place(cx: &mut Ctx, from: &Path, shown: &Path, to: &Path, top: bool) -> R<()> {
+    let Ok(fm) = fs::symlink_metadata(from) else { return Ok(()) };
+    let target = match fs::symlink_metadata(to) {
+        Err(_) => Some(to.to_path_buf()),
+        Ok(tm) if fm.is_dir() && tm.is_dir() => {
+            let items: Vec<PathBuf> = fs::read_dir(from).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+            for it in items {
+                let n = it.file_name().unwrap_or_default().to_os_string();
+                place(cx, &it, &shown.join(&n), &to.join(&n), false)?;
+            }
+            return Ok(());
+        }
+        Ok(_) => cx.resolve_as(shown, to, &fm)?,
+    };
+    let Some(target) = target else {
+        cx.p().skipped += 1;
+        return Ok(());
+    };
+    if target == to && fs::symlink_metadata(to).is_ok() && !clear_target(cx, from, to) {
+        return Ok(());
+    }
+    match fsx::rename_noreplace(from, &target) {
+        Ok(()) => {
+            if top || target != to {
+                let mut p = cx.p();
+                p.created.push(target.clone());
+                if p.result_path.is_none() {
+                    p.result_path = Some(target);
+                }
+            }
+        }
+        Err(e) => cx.error(&target, fsx::describe(&e)),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1512,6 +1792,48 @@ mod tests {
         assert_eq!(fs::read(base.join("a.txt")).unwrap(), b"old");
         assert_eq!(fs::read(base.join("a (2).txt")).unwrap(), b"new");
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Items copied out of an archive: a folder and a file extracted alone, a name taken
+    /// kept by the conflict rule, a folder merged into the one already there.
+    #[test]
+    fn members_come_out_of_an_archive() {
+        if crate::arcfs::missing(crate::arcfs::Format::SevenZip).is_some() {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path();
+        fs::create_dir_all(base.join("src/d/sub")).unwrap();
+        fs::write(base.join("src/d/sub/x.txt"), b"x").unwrap();
+        fs::write(base.join("src/d/y.txt"), b"y").unwrap();
+        fs::write(base.join("src/top.txt"), b"new").unwrap();
+        fs::write(base.join("src/other.txt"), b"o").unwrap();
+        let st = std::process::Command::new("7z").args(["a", "-bd", "../a.7z", "."]).current_dir(base.join("src")).stdout(std::process::Stdio::null()).status().unwrap();
+        assert!(st.success());
+        let a = base.join("a.7z");
+        crate::arcfs::remember(&a);
+        let out = base.join("out");
+        fs::create_dir_all(out.join("d")).unwrap();
+        fs::write(out.join("d/mine.txt"), b"m").unwrap();
+        fs::write(out.join("top.txt"), b"old").unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        let p = wait(&m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("d"), a.join("top.txt")], dest: out.clone(), verify: false, policy: Conflict::Rename }, 0));
+        assert_eq!(p.status, Status::Done, "{:?}", p.errors);
+        assert_eq!((p.total_files, p.total_bytes), (3, 5));
+        assert_eq!(fs::read(out.join("d/sub/x.txt")).unwrap(), b"x");
+        assert_eq!(fs::read(out.join("d/y.txt")).unwrap(), b"y");
+        assert_eq!(fs::read(out.join("d/mine.txt")).unwrap(), b"m");
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"old");
+        assert_eq!(fs::read(out.join("top (2).txt")).unwrap(), b"new");
+        // only what was asked for, and no hidden folder left behind
+        let mut names: Vec<String> = fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["d", "top (2).txt", "top.txt"]);
+        assert!(!fs::read_dir(base).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("ryfile-part")));
+        // one file deep inside, by itself
+        let p = wait(&m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("d/sub/x.txt")], dest: base.join("one"), verify: false, policy: Conflict::Ask }, 0));
+        assert_eq!(p.status, Status::Done, "{:?}", p.errors);
+        assert_eq!(fs::read(base.join("one/x.txt")).unwrap(), b"x");
     }
 
     #[test]

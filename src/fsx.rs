@@ -127,6 +127,10 @@ pub struct Listing {
 
 /// The entries of one folder; links are followed for their kind, never for the walk.
 pub fn list(dir: &Path) -> Listing {
+    // an archive, or a folder inside one, here or on a server
+    if let Some(l) = crate::arcfs::list(dir) {
+        return l;
+    }
     if crate::vfs::is_remote(dir) {
         return crate::vfs::list(dir);
     }

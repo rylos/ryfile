@@ -317,7 +317,12 @@ fn scan(cx: &mut Ctx, sides: &Sides, roots: &[PathBuf]) -> R<()> {
 
 pub(super) fn transfer(cx: &mut Ctx) -> R<()> {
     let spec = cx.job.spec.clone();
-    let moving = spec.op == Op::Move;
+    transfer_items(cx, &spec.sources, &spec.dest, spec.op == Op::Move)
+}
+
+/// Copies (or moves) `sources` into the folder `dest`, one side or both on a server.
+pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, moving: bool) -> R<()> {
+    let spec = super::Spec { op: if moving { Op::Move } else { Op::Copy }, sources: sources.to_vec(), dest: dest.to_path_buf(), verify: false, policy: cx.job.spec.policy };
     let mut sides = Sides { fss: HashMap::new() };
     for p in spec.sources.iter().chain(std::iter::once(&spec.dest)) {
         if let Err(e) = sides.ready(p) {

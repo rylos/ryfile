@@ -23,12 +23,22 @@ pub enum Content {
     Image { tex: TextureHandle, w: u32, h: u32 },
     Text { lines: Vec<Line>, truncated: bool },
     Nothing(String),
+    /// an archive: what is inside, at a glance (rynas's `.ql-archive`); Enter opens it
+    Archive(ArchiveLook),
+}
+
+/// The first items of an archive (folders first) and its totals: files, folders, bytes.
+pub struct ArchiveLook {
+    rows: Vec<Entry>,
+    more: usize,
+    totals: (u64, u64, u64),
 }
 
 enum Loaded {
     Image(ColorImage, u32, u32),
     Text(Vec<Line>, bool),
     Nothing(String),
+    Archive(ArchiveLook),
 }
 
 pub struct Preview {
@@ -77,6 +87,7 @@ impl Preview {
                 Loaded::Image(img, w, h) => Content::Image { tex: ctx.load_texture("preview", img, TextureOptions::LINEAR), w, h },
                 Loaded::Text(lines, truncated) => Content::Text { lines, truncated },
                 Loaded::Nothing(s) => Content::Nothing(s),
+                Loaded::Archive(a) => Content::Archive(a),
             };
             self.rx = None;
         }
@@ -130,6 +141,18 @@ impl App {
         }
     }
 
+    /// Enter (or the open button) on the quick look: the file with its application, from a
+    /// local copy when it is on a server or inside an archive; an archive opens as a folder.
+    fn open_previewed(&mut self, path: PathBuf) {
+        if self.pane().entries.iter().any(|e| e.path == path && crate::arcfs::browsable(e)) {
+            self.open_path(&path);
+        } else if crate::arcfs::fetched(&path) {
+            self.open_remote(vec![path], None);
+        } else if let Err(e) = crate::open::open_default(&[path]) {
+            self.toast(e, true);
+        }
+    }
+
     /// The keys of the quick look: Esc and Space close it, the arrows move, Enter opens the
     /// file, + - 0 1 zoom the picture.
     pub fn preview_keys(&mut self, ctx: &egui::Context) {
@@ -150,11 +173,7 @@ impl App {
         if pressed(Key::Enter)
             && let Some(p) = self.preview.take()
         {
-            if crate::vfs::is_remote(&p.path) {
-                self.open_remote(vec![p.path], None);
-            } else if let Err(e) = crate::open::open_default(&[p.path]) {
-                self.toast(e, true);
-            }
+            self.open_previewed(p.path);
             return;
         }
         let Some(pv) = &mut self.preview else { return };
@@ -321,6 +340,11 @@ impl App {
                         });
                     });
                 }
+                Content::Archive(a) => {
+                    if archive_look(&mut child, body, a, pv.entry.as_ref()) {
+                        open = true;
+                    }
+                }
                 Content::Nothing(s) => {
                     let glyph = pv.entry.as_ref().map(crate::icons::glyph).unwrap_or("\u{f0214}");
                     let c = body.center();
@@ -348,15 +372,102 @@ impl App {
             self.preview = None;
         } else if open {
             if let Some(p) = self.preview.take() {
-                if crate::vfs::is_remote(&p.path) {
-                    self.open_remote(vec![p.path], None);
-                } else if let Err(e) = crate::open::open_default(&[p.path]) {
-                    self.toast(e, true);
-                }
+                self.open_previewed(p.path);
             }
         } else if step != 0 {
             self.preview_step(step);
         }
+    }
+}
+
+/// What an archive holds, as rynas's quick look shows it: the totals, an "Open as folder"
+/// button (true when clicked), the first 400 items.
+fn archive_look(ui: &mut egui::Ui, body: Rect, a: &ArchiveLook, entry: Option<&Entry>) -> bool {
+    let mut clicked = false;
+    let w = body.width().min(640.0);
+    let area = Rect::from_min_size(Pos2::new(body.center().x - w / 2.0, body.top() + 8.0), Vec2::new(w, body.height() - 16.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+    egui::Frame::NONE.fill(QL_PRE).stroke(Stroke::new(1.0, QL_BORDER)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(14)).show(&mut ui, |ui| {
+        ui.set_width(w - 28.0);
+        ui.horizontal(|ui| {
+            let glyph = entry.map(crate::icons::glyph).unwrap_or("@archive");
+            ui.label(egui::RichText::new(glyph).font(icon_font(30.0)).color(QL_ICON));
+            ui.vertical(|ui| {
+                let name = entry.map(|e| e.name.clone()).unwrap_or_default();
+                ui.label(egui::RichText::new(name).font(FontId::new(14.0, FontFamily::Name("bold".into()))).color(QL_TEXT));
+                let (files, dirs, bytes) = a.totals;
+                let sum = format!(
+                    "{} · {} · {}",
+                    crate::app::plural(files as usize, "file", "files"),
+                    crate::app::plural(dirs as usize, "folder", "folders"),
+                    trf("{} unpacked", &[&crate::fsx::human(bytes)])
+                );
+                ui.label(egui::RichText::new(sum).size(12.0).color(QL_SMALL));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = tr("Open as folder");
+                let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), Color32::WHITE);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 44.0, 30.0), Sense::click());
+                let fill = if resp.hovered() { Color32::from_rgb(0x4c, 0x8d, 0xf6) } else { Color32::from_rgb(0x3b, 0x7d, 0xed) };
+                ui.painter().rect_filled(r, CornerRadius::same(7), fill);
+                crate::widgets::glyph(ui.painter(), r.left_center() + Vec2::new(16.0, 0.0), 14.0, "@forward", Color32::WHITE);
+                ui.painter().galley(Pos2::new(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
+                if resp.clicked() {
+                    clicked = true;
+                }
+            });
+        });
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            for e in &a.rows {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(crate::icons::glyph(e)).font(icon_font(15.0)).color(QL_ICON));
+                    ui.label(egui::RichText::new(&e.name).size(13.0).color(QL_TEXT));
+                    if !e.is_dir_like() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(crate::fsx::human(e.size)).size(12.0).color(QL_SMALL));
+                        });
+                    }
+                });
+            }
+            if a.more > 0 {
+                ui.label(egui::RichText::new(trf("{} more", &[&crate::fsx::human_count(a.more as u64)])).size(12.0).color(QL_SMALL));
+            }
+        });
+    });
+    clicked
+}
+
+/// An archive's look: its items read like a folder's.
+fn load_archive(path: &Path) -> Loaded {
+    let ms = match crate::arcfs::members_of(path) {
+        Ok(m) => m,
+        Err(e) => return Loaded::Nothing(e),
+    };
+    let mut rows = crate::arcfs::children(&ms, "", path);
+    rows.sort_by(|a, b| b.is_dir_like().cmp(&a.is_dir_like()).then_with(|| crate::fsx::natural_cmp(&a.name, &b.name)));
+    let more = rows.len().saturating_sub(400);
+    rows.truncate(400);
+    Loaded::Archive(ArchiveLook { rows, more, totals: crate::arcfs::usage(&ms, "") })
+}
+
+/// A file inside an archive: taken out to the cache and shown like a local one.
+fn load_member(path: &Path, dark: bool) -> Loaded {
+    let Some(e) = crate::arcfs::stat(path) else { return Loaded::Nothing(tr("Item not found in the archive").into()) };
+    if e.is_dir_like() {
+        let l = crate::fsx::list(path);
+        return match l.error {
+            Some(err) => Loaded::Nothing(err),
+            None => Loaded::Nothing(trf("Folder with {} items", &[&l.entries.len()])),
+        };
+    }
+    // an archive inside another one is a file like any other (rynas's)
+    if e.size > 256 << 20 || crate::arcfs::format(&e.name).is_some() {
+        return Loaded::Nothing(format!("{} · {}", crate::fsx::human(e.size), crate::open::mime_of(path, false)));
+    }
+    match crate::arcfs::fetch(path, 256 << 20) {
+        Ok(local) => load(&local, dark),
+        Err(err) => Loaded::Nothing(crate::vfs::describe(&err)),
     }
 }
 
@@ -368,6 +479,9 @@ fn load_remote(path: &Path, dark: bool) -> Loaded {
         Ok(e) => e,
         Err(err) => return Loaded::Nothing(crate::vfs::describe(&err)),
     };
+    if !e.is_dir_like() && crate::arcfs::format(&name).is_some() && e.size <= 256 << 20 {
+        return load_archive(path);
+    }
     if e.is_dir_like() {
         let l = crate::vfs::list(path);
         return match l.error {
@@ -398,6 +512,9 @@ fn load_remote(path: &Path, dark: bool) -> Loaded {
 }
 
 fn load(path: &Path, dark: bool) -> Loaded {
+    if crate::arcfs::inside(path) {
+        return load_member(path, dark);
+    }
     if crate::vfs::is_remote(path) {
         return load_remote(path, dark);
     }
@@ -409,6 +526,9 @@ fn load(path: &Path, dark: bool) -> Loaded {
     if meta.is_dir() {
         let n = std::fs::read_dir(path).map(|r| r.count()).unwrap_or(0);
         return Loaded::Nothing(trf("Folder with {} items", &[&n]));
+    }
+    if crate::arcfs::format(&name).is_some() {
+        return load_archive(path);
     }
     if crate::icons::is_image(&name) {
         if let Some(img) = crate::thumbs::decode_file(path, 4096) {

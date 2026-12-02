@@ -15,6 +15,7 @@ macro_rules! t {
 }
 
 mod app;
+mod arcfs;
 mod archive;
 mod assoc_ui;
 mod clip;

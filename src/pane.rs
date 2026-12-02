@@ -324,7 +324,8 @@ impl Pane {
             self.cols.refresh_inside(d, ctx);
         }
         if let Some(d) = self.dir() {
-            self.free = if crate::vfs::is_remote(d) { None } else { fsx::space(d) };
+            // no free space in an archive (rynas's)
+            self.free = if crate::vfs::is_remote(d) || crate::arcfs::in_archive(d) || crate::arcfs::locate(d).is_some() { None } else { fsx::space(d) };
         }
         std::thread::spawn(move || {
             match (&loc, search, flat) {
@@ -685,8 +686,8 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         // the items of the folder: local ones read lazily, remote ones listed by the server
-        let items: Vec<WalkItem> = if crate::vfs::is_remote(&dir) {
-            crate::vfs::list(&dir).entries.into_iter().map(|e| (e.name.clone(), e.path.clone(), e.kind == fsx::Kind::Dir, Some(e), None)).collect()
+        let items: Vec<WalkItem> = if crate::vfs::is_remote(&dir) || crate::arcfs::in_archive(&dir) {
+            fsx::list(&dir).entries.into_iter().map(|e| (e.name.clone(), e.path.clone(), e.kind == fsx::Kind::Dir, Some(e), None)).collect()
         } else {
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             rd.flatten()

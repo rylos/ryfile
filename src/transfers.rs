@@ -530,7 +530,7 @@ fn op_glyph(op: &crate::jobs::Op) -> &'static str {
         Op::Copy => "@copy",
         Op::Move => "@move",
         Op::Trash | Op::Delete => "@trash",
-        Op::Compress { .. } | Op::Extract { .. } => "@archive",
+        Op::Compress { .. } | Op::Extract { .. } | Op::ExtractMembers => "@archive",
         Op::Sync { .. } => "@refresh",
     }
 }

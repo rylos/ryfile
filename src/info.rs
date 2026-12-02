@@ -125,7 +125,8 @@ impl InfoState {
         *self = InfoState { path: Some(e.path.clone()), sum_algo: algo, sum_cache: cache, ..Default::default() };
         self.show_known(e);
         self.mime = crate::open::mime_of(&e.path, e.is_dir_like());
-        if !e.is_dir_like() && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
+        // inside an archive there is no file to read: nothing to tell
+        if !e.is_dir_like() && !crate::arcfs::inside(&e.path) && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
             let (tx, rx) = channel();
             let p = e.path.clone();
             let c = ctx.clone();
@@ -147,8 +148,8 @@ impl InfoState {
             let mut stack = paths;
             let mut last = std::time::Instant::now();
             while let Some(p) = stack.pop() {
-                if crate::vfs::is_remote(&p) {
-                    // a server's folder: listed, its files counted from the listing
+                if crate::vfs::is_remote(&p) || crate::arcfs::inside(&p) {
+                    // a server's folder (or an archive's): listed, its files counted from the listing
                     for e in crate::vfs::list(&p).entries {
                         if e.kind == fsx::Kind::Dir && !e.link_dir {
                             stack.push(e.path);
@@ -368,7 +369,7 @@ impl App {
                     let mut pick = None;
                     // the preview box (`.preview-box`): 170 px on the page's background, a border,
                     // 10 px corners; a folder's opens the icon picker (`.preview-box.pick`)
-                    let pickable = e.is_dir_like() && e.trash.is_none();
+                    let pickable = e.is_dir_like() && e.trash.is_none() && !crate::arcfs::inside(&e.path);
                     let (boxed, br) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), if pickable { egui::Sense::click() } else { egui::Sense::hover() });
                     let stroke = if pickable && br.hovered() { pal.accent } else { pal.border };
                     ui.painter().rect(boxed, egui::CornerRadius::same(10), pal.bg, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
@@ -427,7 +428,11 @@ impl App {
                         }
                     }
                     rows.push((tr("Permissions").into(), format!("{}  {:04o}", fsx::mode_string(e.kind, e.mode), e.mode & 0o7777)));
-                    if crate::vfs::is_remote(&e.path) {
+                    if let Some((archive, _)) = crate::arcfs::archive_of(&e.path).filter(|(_, inner)| !inner.is_empty()) {
+                        // rynas's facts of an item inside an archive: no owner, the archive
+                        rows.push((tr("Owner").into(), "—".into()));
+                        rows.push((tr("Archive").into(), archive.file_name().unwrap_or_default().to_string_lossy().into_owned()));
+                    } else if crate::vfs::is_remote(&e.path) {
                         rows.push((tr("Server").into(), crate::vfs::conn_name(&e.path).unwrap_or_default()));
                     } else {
                         rows.push((tr("Owner").into(), format!("{} : {}", fsx::user_name(e.uid), fsx::group_name(e.gid))));
@@ -453,7 +458,7 @@ impl App {
                     });
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(RichText::new(if crate::vfs::is_remote(&e.path) { crate::vfs::display(&e.path) } else { fsx::tilde(&e.path) }).size(11.5).color(pal.subtle)).wrap());
-                    if !e.is_dir_like() && e.kind == fsx::Kind::File {
+                    if !e.is_dir_like() && e.kind == fsx::Kind::File && !crate::arcfs::inside(&e.path) {
                         self.draw_checksum(ui, &e);
                     }
                     let _ = Vec2::ZERO;

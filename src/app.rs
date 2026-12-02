@@ -235,8 +235,9 @@ impl App {
         } else if app.cfg.start_in == crate::config::StartIn::Last && !app.cfg.session.is_empty() {
             let session = app.cfg.session.clone();
             for t in session {
-                let left = if t.left.is_dir() { t.left } else { fsx::home() };
-                let right = t.right.map(|r| if r.is_dir() { r } else { fsx::home() });
+                let place = |p: &Path| p.is_dir() || !crate::vfs::is_remote(p) && crate::arcfs::locate(p).is_some();
+                let left = if place(&t.left) { t.left } else { fsx::home() };
+                let right = t.right.map(|r| if place(&r) { r } else { fsx::home() });
                 app.add_tab(Loc::Dir(left), right.map(Loc::Dir));
             }
             app.cur = app.cfg.session_current.min(app.tabs.len() - 1);
@@ -360,9 +361,15 @@ impl App {
     // ---- opening ----
 
     pub fn open_path(&mut self, path: &Path) {
-        if crate::vfs::is_remote(path) {
-            let entry = self.pane().entries.iter().find(|e| e.path == path).cloned();
-            match entry {
+        let known = self.pane().entries.iter().find(|e| e.path == path).cloned().or_else(|| if crate::arcfs::fetched(path) { None } else { Entry::read(path).ok() });
+        // an archive opens like a folder (rynas's `open`: not one inside another)
+        if let Some(e) = known.as_ref().filter(|e| crate::arcfs::browsable(e)) {
+            crate::arcfs::remember(&e.path);
+            self.navigate(Loc::Dir(e.path.clone()));
+            return;
+        }
+        if crate::arcfs::fetched(path) {
+            match known {
                 Some(e) if e.is_dir_like() => self.navigate(Loc::Dir(e.path)),
                 _ => self.open_remote(vec![path.to_path_buf()], None),
             }
@@ -382,14 +389,14 @@ impl App {
         }
     }
 
-    /// Remote files open from a local copy fetched in the background (`app`: with that
-    /// application, otherwise the default one).
+    /// Remote files and files inside an archive open from a local copy fetched in the
+    /// background (`app`: with that application, otherwise the default one).
     pub fn open_remote(&mut self, files: Vec<PathBuf>, app: Option<crate::open::App>) {
         self.toast(trf("Fetching {}…", &[&plural(files.len(), "file", "files")]), false);
         self.in_background(move || {
             let mut local = Vec::new();
             for f in &files {
-                match crate::vfs::fetch(f, 4 << 30) {
+                match crate::arcfs::local_copy(f, 4 << 30) {
                     Ok(p) => local.push(p),
                     Err(e) => return vec![BgDone::Toast(format!("{}: {}", f.file_name().unwrap_or_default().to_string_lossy(), crate::vfs::describe(&e)), true)],
                 }
@@ -411,7 +418,7 @@ impl App {
             self.open_path(&targets[0]);
             return;
         }
-        if targets.iter().any(|t| crate::vfs::is_remote(t)) {
+        if targets.iter().any(|t| crate::arcfs::fetched(t)) {
             let ents: Vec<Entry> = self.pane().entries.iter().filter(|e| targets.contains(&e.path)).cloned().collect();
             let (dirs, files): (Vec<Entry>, Vec<Entry>) = ents.into_iter().partition(|e| e.is_dir_like());
             for d in dirs {
@@ -443,6 +450,10 @@ impl App {
 
     /// Opens a file in the editor, read on a thread.
     pub fn edit_file(&mut self, path: PathBuf) {
+        if crate::arcfs::inside(&path) {
+            self.toast(crate::arcfs::read_only_text(), false);
+            return;
+        }
         let size = self.pane().entries.iter().find(|e| e.path == path).map(|e| e.size).unwrap_or(0);
         if size > crate::editor::MAX_SIZE {
             self.toast(trf("Too big for the editor ({})", &[&fsx::human(size)]), true);
@@ -462,7 +473,7 @@ impl App {
     }
 
     pub fn terminal_here(&mut self) {
-        if self.pane().dir().is_some_and(crate::vfs::is_remote) {
+        if self.pane().dir().is_some_and(|d| crate::vfs::is_remote(d) || crate::arcfs::in_archive(d)) {
             return;
         }
         let dir = self.pane().dir().map(Path::to_path_buf).unwrap_or_else(fsx::home);
@@ -478,10 +489,19 @@ impl App {
         if paths.is_empty() || self.pane().loc == Loc::Trash {
             return;
         }
-        if paths.iter().any(|p| crate::vfs::is_remote(p)) {
-            // a server's items are ryfile's alone: what the system clipboard holds now must
+        // nothing moves out of an archive: said at once
+        if cut && self.read_only_here() {
+            return;
+        }
+        if paths.iter().any(|p| crate::arcfs::fetched(p)) {
+            // a server's items (and an archive's) are ryfile's alone: what the system clipboard holds now must
             // not take their place at the paste
             self.spent_clip = crate::clip::files().map(|(p, _)| p);
+            if !crate::clip::wayland() {
+                // X11: egui-winit turns Ctrl+V into a paste only when the clipboard holds
+                // text; the paths as text (not file:// URIs: nothing to read there) keep it so
+                self.ctx.copy_text(paths.iter().map(|p| crate::vfs::display(p)).collect::<Vec<_>>().join("\n"));
+            }
             self.cut_set = if cut { paths.iter().cloned().collect() } else { HashSet::new() };
             let n = paths.len();
             self.clip = Some(Clip { paths, cut });
@@ -567,11 +587,36 @@ impl App {
         }
     }
 
-    pub fn start_job(&mut self, spec: Spec) {
+    pub fn start_job(&mut self, mut spec: Spec) {
         if spec.sources.is_empty() {
             return;
         }
-        let interactive = matches!(spec.op, Op::Copy | Op::Move | Op::Compress { .. } | Op::Extract { .. });
+        // an archive is read-only: nothing goes into it, nothing in it changes; what is copied
+        // out of one is extracted (rynas's `transfer`)
+        let writes = !matches!(spec.op, Op::Trash | Op::Delete);
+        if writes && crate::arcfs::in_archive(&spec.dest) {
+            self.toast(crate::arcfs::read_only_text(), false);
+            return;
+        }
+        if spec.sources.iter().any(|p| crate::arcfs::inside(p)) {
+            match spec.op {
+                Op::Copy | Op::Move => {
+                    let root = |p: &PathBuf| crate::arcfs::archive_of(p).filter(|(_, inner)| !inner.is_empty()).map(|(r, _)| r);
+                    let first = root(&spec.sources[0]);
+                    if first.is_none() || spec.sources.iter().any(|p| root(p) != first) {
+                        self.toast(tr("The items come out of one archive at a time"), true);
+                        return;
+                    }
+                    spec.op = Op::ExtractMembers;
+                    spec.verify = false;
+                }
+                _ => {
+                    self.toast(crate::arcfs::read_only_text(), false);
+                    return;
+                }
+            }
+        }
+        let interactive = matches!(spec.op, Op::Copy | Op::Move | Op::Compress { .. } | Op::Extract { .. } | Op::ExtractMembers);
         let job = self.jobs.start(spec, self.limit);
         if interactive {
             // the detail window opens only for something big; the drawer shows the rest
@@ -583,7 +628,7 @@ impl App {
 
     pub fn trash_selection(&mut self, forever: bool) {
         let paths = self.pane().targets();
-        if paths.is_empty() {
+        if paths.is_empty() || self.read_only_here() {
             return;
         }
         if self.pane().loc == Loc::Trash {
@@ -634,10 +679,10 @@ impl App {
     }
 
     pub fn start_rename(&mut self) {
-        let p = self.pane();
-        if p.loc == Loc::Trash {
+        if self.pane().loc == Loc::Trash || self.pane().targets().is_empty() || self.read_only_here() {
             return;
         }
+        let p = self.pane();
         let entries = p.target_entries();
         if entries.len() > 1 {
             let dir = p.dir().map(Path::to_path_buf).unwrap_or_default();
@@ -698,6 +743,9 @@ impl App {
 
     pub fn new_folder(&mut self, file: bool) {
         let Some(dir) = self.pane().dir().map(Path::to_path_buf) else { return };
+        if self.read_only_here() {
+            return;
+        }
         let name = if file { tr("New file.txt") } else { tr("New folder") };
         let unique = if crate::vfs::is_remote(&dir) {
             // the names on screen tell what is taken
@@ -739,7 +787,7 @@ impl App {
     pub fn compress_selection(&mut self) {
         let paths = self.pane().targets();
         let Some(dir) = self.pane().dir().map(Path::to_path_buf) else { return };
-        if paths.is_empty() {
+        if paths.is_empty() || self.read_only_here() {
             return;
         }
         let name = if paths.len() == 1 {
@@ -755,6 +803,9 @@ impl App {
     pub fn extract_selection(&mut self, into_folder: bool) {
         let paths: Vec<PathBuf> = self.pane().targets().into_iter().filter(|p| crate::icons::is_archive(&p.to_string_lossy())).collect();
         let Some(dir) = self.pane().dir().map(Path::to_path_buf) else { return };
+        if self.read_only_here() {
+            return;
+        }
         if paths.is_empty() {
             self.toast(tr("Select an archive to extract"), false);
             return;
@@ -764,7 +815,8 @@ impl App {
 
     pub fn send_to_other_pane(&mut self, op: Op, verify: bool) {
         let paths = self.pane().targets();
-        if paths.is_empty() {
+        // nothing moves out of an archive (F6, Shift+F6): said at once, as for Cut
+        if paths.is_empty() || op == Op::Move && self.read_only_here() {
             return;
         }
         match self.other_pane_dir() {
@@ -777,6 +829,10 @@ impl App {
     }
 
     pub fn drop_items(&mut self, target: PathBuf, paths: Vec<PathBuf>, mods: Modifiers) {
+        if crate::arcfs::in_archive(&target) {
+            self.toast(crate::arcfs::read_only_text(), false);
+            return;
+        }
         let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p != &target && p.parent() != Some(target.as_path()) || mods.ctrl).collect();
         if paths.is_empty() || paths.iter().any(|p| target.starts_with(p)) {
             return;
@@ -793,6 +849,15 @@ impl App {
             Op::Copy
         };
         self.start_job(Spec { op, sources: paths, dest: target, verify: false, policy: self.cfg.conflict });
+    }
+
+    /// Whether the folder shown is an archive or inside one, said with rynas's toast.
+    pub fn read_only_here(&mut self) -> bool {
+        let ro = self.pane().dir().is_some_and(crate::arcfs::in_archive);
+        if ro {
+            self.toast(crate::arcfs::read_only_text(), false);
+        }
+        ro
     }
 
     pub fn toggle_favorite(&mut self, path: PathBuf) {
@@ -1014,7 +1079,7 @@ impl App {
             if p.conflict.is_some() && self.job_window != Some(j.id) && !shown_asks {
                 self.job_window = Some(j.id);
             }
-            let big = matches!(j.spec.op, Op::Copy | Op::Move | Op::Compress { .. } | Op::Extract { .. } | Op::Sync { .. });
+            let big = matches!(j.spec.op, Op::Copy | Op::Move | Op::Compress { .. } | Op::Extract { .. } | Op::ExtractMembers | Op::Sync { .. });
             if big && self.cfg.open_transfer_window && !p.status.finished() && p.elapsed() > 1.0 && self.job_window.is_none() && self.auto_opened.insert(j.id) {
                 self.job_window = Some(j.id);
             }
@@ -1027,7 +1092,7 @@ impl App {
             match &spec.op {
                 Op::Move if !p.moved.is_empty() => self.undo.push(Undo::Moved(p.moved.clone())),
                 // a move to another drive deleted the originals: not undoable
-                Op::Copy | Op::Compress { .. } | Op::Extract { .. } if !p.created.is_empty() => self.undo.push(Undo::Created(p.created.clone())),
+                Op::Copy | Op::Compress { .. } | Op::Extract { .. } | Op::ExtractMembers if !p.created.is_empty() => self.undo.push(Undo::Created(p.created.clone())),
                 Op::Trash if !p.trashed.is_empty() => self.undo.push(Undo::Trashed(p.trashed.clone())),
                 _ => {}
             }
@@ -1042,7 +1107,7 @@ impl App {
                         Op::Move => tr("Move completed").into(),
                         Op::Delete => tr("Deleted").into(),
                         Op::Compress { .. } => tr("Archive ready").into(),
-                        Op::Extract { .. } => tr("Extracted").into(),
+                        Op::Extract { .. } | Op::ExtractMembers => tr("Extracted").into(),
                         Op::Sync { .. } => tr("Folders synchronized").into(),
                     };
                     if long && self.cfg.notify && !self.ctx.input(|i| i.focused) {
@@ -1365,9 +1430,10 @@ impl App {
         }
         if k(ctrl, Key::Enter)
             && let Some(e) = self.pane().cursor_entry()
-            && e.is_dir_like()
+            && (e.is_dir_like() || crate::arcfs::browsable(e))
         {
             let p = e.path.clone();
+            crate::arcfs::remember(&p);
             self.add_tab(Loc::Dir(p), None);
         }
         if k(none, Key::Enter) {
