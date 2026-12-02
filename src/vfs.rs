@@ -71,14 +71,16 @@ pub fn set_connections(list: Vec<Conn>) -> io::Result<()> {
     for o in old {
         if list.iter().find(|n| n.id == o.id) != Some(&o) {
             live.remove(&o.id);
+            crate::bridge::unmount(&o.id);
         }
     }
     Ok(())
 }
 
-/// Drops the open connection to a server (Disconnect).
+/// Drops the open connection to a server (Disconnect), and its bridge's mount.
 pub fn disconnect(id: &str) {
     pool().live.lock().unwrap().remove(id);
+    crate::bridge::unmount(id);
     crate::mtp::desktop::close(id);
 }
 

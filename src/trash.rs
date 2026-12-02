@@ -52,6 +52,7 @@ fn remote_or_pseudo(fstype: &str) -> bool {
     ) || fstype.starts_with("fuse.sshfs")
         || fstype.starts_with("fuse.rclone")
         || fstype.starts_with("fuse.gvfs")
+        || fstype.starts_with("fuse.ryfile")
 }
 
 fn mounts(local_only: bool) -> Vec<PathBuf> {

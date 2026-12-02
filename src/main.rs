@@ -18,6 +18,7 @@ mod app;
 mod arcfs;
 mod archive;
 mod assoc_ui;
+mod bridge;
 mod clip;
 mod config;
 mod conns;
@@ -151,6 +152,8 @@ fn usage() {
 
 fn main() -> eframe::Result {
     trace("main");
+    // the FUSE bridge's mounts go with the process
+    let _bridge = bridge::ExitGuard;
     let mut start = Vec::new();
     for a in std::env::args().skip(1) {
         match a.as_str() {
@@ -221,6 +224,29 @@ fn main() -> eframe::Result {
                         eprintln!("error: {}", vfs::describe(&e));
                         std::process::exit(1);
                     }
+                }
+                loop {
+                    std::thread::park();
+                }
+            }
+            // diagnostics: a saved connection's folder bridged to a local path (FUSE), until Ctrl+C
+            "--mount" => {
+                let p = std::env::args().skip_while(|a| a != "--mount").nth(1).unwrap_or_default();
+                let path = match vfs::resolve_address(&p) {
+                    Some(Ok(x)) => x,
+                    _ if conns::is_remote(std::path::Path::new(&p)) => PathBuf::from(&p),
+                    _ => {
+                        eprintln!("no saved connection for {p}");
+                        std::process::exit(2);
+                    }
+                };
+                if !bridge::available() {
+                    eprintln!("FUSE is not available here (/dev/fuse and fusermount3 are needed)");
+                    std::process::exit(1);
+                }
+                match bridge::local(&path) {
+                    Some(local) => println!("{}", local.display()),
+                    None => std::process::exit(1),
                 }
                 loop {
                     std::thread::park();

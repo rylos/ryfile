@@ -491,7 +491,8 @@ impl App {
     /// background (`app`: with that application, otherwise the default one).
     pub fn open_remote(&mut self, files: Vec<PathBuf>, app: Option<crate::open::App>) {
         // fetched first only what can be opened no other way (see `direct`)
-        let fetch = files.iter().filter(|f| crate::arcfs::inside(f) || !crate::stream::streams(f)).count();
+        let bridged = crate::bridge::available();
+        let fetch = files.iter().filter(|f| crate::arcfs::inside(f) || (!crate::stream::streams(f) && !bridged)).count();
         if fetch > 0 {
             self.toast(trf("Fetching {}…", &[&plural(fetch, "file", "files")]), false);
         }
@@ -590,7 +591,8 @@ impl App {
     }
 
     /// A terminal in `dir`. On a server, as Dolphin's: SFTP through ssh into the folder,
-    /// SMB in the share where it is mounted here (cifs, gvfs, autofs's /smb).
+    /// SMB in the share where it is mounted here (cifs, gvfs, autofs's /smb), otherwise (and
+    /// a phone) in the folder's local path through the FUSE bridge.
     pub fn terminal_at(&mut self, dir: &Path) {
         if crate::arcfs::in_archive(dir) {
             return;
@@ -610,32 +612,46 @@ impl App {
                     self.toast(e, true);
                 }
             }
+            // the share where the system mounts it (cifs, gvfs, autofs), otherwise through the
+            // bridge; finding the mount may wait on autofs, the bridge on the server: on a thread
             crate::conns::Kind::Smb => {
-                let Some(share) = parts.first().cloned() else {
-                    self.toast(tr("Open a share first: the terminal opens inside one"), true);
-                    return;
-                };
-                // finding the mount may wait on autofs: on a thread
-                self.in_background(move || match crate::open::smb_local(&c.host, &share) {
-                    Some(mut local) => {
+                let dir = dir.to_path_buf();
+                self.in_background(move || {
+                    let system = parts.first().and_then(|share| crate::open::smb_local(&c.host, share)).map(|mut local| {
                         for p in &parts[1..] {
                             local.push(p);
                         }
-                        match crate::open::open_terminal(&local, &term) {
+                        local
+                    });
+                    match system.or_else(|| crate::bridge::local(&dir)) {
+                        Some(local) => match crate::open::open_terminal(&local, &term) {
                             Ok(()) => Vec::new(),
                             Err(e) => vec![BgDone::Toast(e, true)],
-                        }
+                        },
+                        None => match parts.first() {
+                            Some(share) => vec![BgDone::Toast(
+                                trf(
+                                    "{} is not mounted on this computer: a terminal needs the share mounted (cifs, gvfs or autofs)",
+                                    &[&format!("\\\\{}\\{}", c.host, share)],
+                                ),
+                                true,
+                            )],
+                            None => vec![BgDone::Toast(tr("Open a share first: the terminal opens inside one").into(), true)],
+                        },
                     }
-                    None => vec![BgDone::Toast(
-                        trf(
-                            "{} is not mounted on this computer: a terminal needs the share mounted (cifs, gvfs or autofs)",
-                            &[&format!("\\\\{}\\{}", c.host, share)],
-                        ),
-                        true,
-                    )],
                 });
             }
-            crate::conns::Kind::Mtp => self.toast(tr("A phone has no terminal"), true),
+            // a phone through the bridge
+            crate::conns::Kind::Mtp => {
+                let dir = dir.to_path_buf();
+                self.in_background(move || match crate::bridge::local(&dir) {
+                    Some(local) => match crate::open::open_terminal(&local, &term) {
+                        Ok(()) => Vec::new(),
+                        Err(e) => vec![BgDone::Toast(e, true)],
+                    },
+                    None => vec![BgDone::Toast(tr("A phone has no terminal").into(), true)],
+                });
+            }
         }
     }
 
@@ -2109,7 +2125,8 @@ fn same_place(a: &Path, b: &Path) -> bool {
 
 /// A file on a server opened where it is, as Dolphin does: on an SMB share mounted on this
 /// computer (cifs, gvfs, autofs's /smb) its path there, whatever it is; sound and video
-/// played over the network (stream.rs). None: it has to be fetched first.
+/// played over the network (stream.rs); anything else from its path through the FUSE bridge
+/// (an application saving it saves it on the server). None: it has to be fetched first.
 fn direct(f: &Path) -> Option<PathBuf> {
     if crate::arcfs::inside(f) {
         return None;
@@ -2127,8 +2144,11 @@ fn direct(f: &Path) -> Option<PathBuf> {
             return Some(local);
         }
     }
-    if c.kind != crate::conns::Kind::Mtp && crate::stream::streams(f) {
-        return crate::stream::serve(f).ok().map(PathBuf::from);
+    if c.kind != crate::conns::Kind::Mtp
+        && crate::stream::streams(f)
+        && let Ok(url) = crate::stream::serve(f)
+    {
+        return Some(PathBuf::from(url));
     }
-    None
+    crate::bridge::local(f).filter(|p| p.exists())
 }
