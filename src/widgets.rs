@@ -724,7 +724,8 @@ pub fn pal_of(ui: &egui::Ui) -> Palette {
 /// the key on the right in monospace; filled with the selection colour under the pointer,
 /// red for what deletes.
 pub fn menu_row(ui: &mut egui::Ui, pal: &Palette, glyph_name: &str, label: &str, key: &str, danger: bool) -> egui::Response {
-    let w = ui.available_width().max(220.0);
+    // rynas's menus: 220 to 320 px wide
+    let w = ui.available_width().clamp(220.0, 320.0).max(ui.min_rect().width());
     let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
     let hot = r.hovered();
     if hot {
