@@ -125,7 +125,7 @@ impl InfoState {
         *self = InfoState { path: Some(e.path.clone()), sum_algo: algo, sum_cache: cache, ..Default::default() };
         self.show_known(e);
         self.mime = crate::open::mime_of(&e.path, e.is_dir_like());
-        if !e.is_dir_like() && !crate::vfs::is_remote(&e.path) && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
+        if !e.is_dir_like() && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
             let (tx, rx) = channel();
             let p = e.path.clone();
             let c = ctx.clone();

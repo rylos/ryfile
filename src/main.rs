@@ -196,6 +196,27 @@ fn main() -> eframe::Result {
                     }
                 }
             }
+            // diagnostics: the facts the info panel shows about a file (a remote one as /:<id>/…)
+            "--info" => {
+                let p = std::env::args().skip_while(|a| a != "--info").nth(1).unwrap_or_default();
+                let path = if p.contains("://") {
+                    match vfs::resolve_address(&p) {
+                        Some(Ok(x)) => x,
+                        _ => {
+                            eprintln!("no saved connection for {p}");
+                            std::process::exit(2);
+                        }
+                    }
+                } else {
+                    PathBuf::from(p)
+                };
+                let t = std::time::Instant::now();
+                for (k, v) in media::describe(&path) {
+                    println!("{k}: {v}");
+                }
+                eprintln!("in {:?}", t.elapsed());
+                return Ok(());
+            }
             "-V" | "--version" => {
                 println!("ryfile {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
