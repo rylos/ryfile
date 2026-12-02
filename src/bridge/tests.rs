@@ -10,6 +10,13 @@ struct Tree {
     deep: bool,
     /// requests made, for the tests that count them
     calls: Vec<String>,
+    /// has a replace in one step (SMB, SFTP with posix-rename)
+    atomic: bool,
+    /// the connection breaks once this many bytes were written (in all)
+    fail_after: Option<usize>,
+    written: usize,
+    /// the names writers were opened for
+    written_to: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -71,6 +78,12 @@ struct FakeWriter(Fake, Vec<String>);
 
 impl Write for FakeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut t = lock(&self.0.0);
+        t.written += buf.len();
+        if t.fail_after.is_some_and(|n| t.written > n) {
+            return Err(remote::lost(io::ErrorKind::ConnectionReset, "reset"));
+        }
+        drop(t);
         lock(&self.0.0).items.get_mut(&self.1).ok_or_else(|| errno(libc::ENOENT))?.1.extend_from_slice(buf);
         Ok(buf.len())
     }
@@ -123,6 +136,7 @@ impl Fs for Fake {
         assert!(at.is_none());
         let mut t = lock(&self.0);
         t.calls.push("writer".into());
+        t.written_to.push(path.last().cloned().unwrap_or_default());
         let (_, parent) = path.split_last().ok_or_else(|| errno(libc::EINVAL))?;
         if !parent.is_empty() && !t.items.get(parent).is_some_and(|i| i.0) {
             return Err(errno(libc::ENOENT));
@@ -159,6 +173,16 @@ impl Fs for Fake {
             t.items.insert(n, v);
         }
         Ok(())
+    }
+    fn replace(&self, from: &[String], to: &[String]) -> io::Result<bool> {
+        let mut t = lock(&self.0);
+        if !t.atomic {
+            return Ok(false);
+        }
+        t.calls.push("replace".into());
+        let v = t.items.remove(from).ok_or_else(|| errno(libc::ENOENT))?;
+        t.items.insert(to.to_vec(), v);
+        Ok(true)
     }
     fn remove(&self, path: &[String], dir: bool) -> io::Result<()> {
         let mut t = lock(&self.0);
@@ -341,6 +365,71 @@ fn a_file_written_is_uploaded_when_flushed() {
     b.do_flush(fh).unwrap();
     b.do_release(fh).unwrap();
     assert_eq!(f.data("a.txt").unwrap(), b"");
+}
+
+/// The names in the fake's root, to see that no part file was left behind.
+fn names(f: &Fake) -> Vec<String> {
+    lock(&f.0).items.keys().map(|k| k.join("/")).collect()
+}
+
+#[test]
+fn a_failed_upload_leaves_the_file_as_it_was() {
+    for atomic in [true, false] {
+        let f = Fake::default();
+        lock(&f.0).atomic = atomic;
+        f.file("doc.txt", b"the original");
+        let b = f.bridge();
+        let i = ino(&b, "doc.txt").unwrap();
+        let fh = b.do_open(i, libc::O_WRONLY | libc::O_TRUNC).unwrap();
+        b.do_write(fh, 0, &vec![b'x'; 3 << 20]).unwrap();
+        // the connection breaks halfway through, and again on the try after it
+        lock(&f.0).fail_after = Some(1 << 20);
+        let e = b.do_flush(fh).unwrap_err();
+        assert_eq!(errno_of(&e), libc::EIO);
+        assert_eq!(f.data("doc.txt").unwrap(), b"the original", "atomic: {atomic}");
+        assert_eq!(names(&f), vec!["doc.txt"], "no part left behind (atomic: {atomic})");
+        // the server back: the next flush sends it
+        lock(&f.0).fail_after = None;
+        b.do_flush(fh).unwrap();
+        b.do_release(fh).unwrap();
+        assert_eq!(f.data("doc.txt").unwrap(), vec![b'x'; 3 << 20]);
+        assert_eq!(names(&f), vec!["doc.txt"]);
+    }
+}
+
+#[test]
+fn an_upload_goes_to_a_part_and_takes_the_files_place() {
+    let f = Fake::default();
+    lock(&f.0).atomic = true;
+    f.file("a.txt", b"old");
+    let b = f.bridge();
+    let i = ino(&b, "a.txt").unwrap();
+    let fh = b.do_open(i, libc::O_WRONLY | libc::O_TRUNC).unwrap();
+    b.do_write(fh, 0, b"new").unwrap();
+    b.do_setattr(i, None, Some(4_242), Some(fh)).unwrap();
+    b.do_release(fh).unwrap();
+    assert_eq!(f.data("a.txt").unwrap(), b"new");
+    assert_eq!(f.mtime("a.txt"), 4_242, "the time set while writing is kept");
+    let to = lock(&f.0).written_to.clone();
+    assert_eq!(to.len(), 1);
+    assert!(to[0].starts_with(".a.txt.ryfile-part-"), "{to:?}");
+    assert_eq!(f.calls("replace"), 1);
+    assert_eq!(f.calls("rename"), 0, "in one step: nothing set aside");
+    assert_eq!(names(&f), vec!["a.txt"]);
+}
+
+#[test]
+fn a_phone_is_written_in_place() {
+    let f = Fake::default();
+    f.file("a.txt", b"old");
+    let mut b = f.bridge();
+    b.in_place = true;
+    let i = ino(&b, "a.txt").unwrap();
+    let fh = b.do_open(i, libc::O_WRONLY | libc::O_TRUNC).unwrap();
+    b.do_write(fh, 0, b"new").unwrap();
+    b.do_release(fh).unwrap();
+    assert_eq!(f.data("a.txt").unwrap(), b"new");
+    assert_eq!(lock(&f.0).written_to, vec!["a.txt"]);
 }
 
 #[test]

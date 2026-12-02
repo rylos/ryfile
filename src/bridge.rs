@@ -205,6 +205,21 @@ impl Nodes {
     }
 }
 
+/// The hidden name a file is uploaded under before it takes the place of `path`:
+/// `.<name>.ryfile-part-<random>` in the same folder.
+fn part_of(path: &[String]) -> Vec<String> {
+    let rand =
+        crate::conns::random_bytes::<6>().map(|b| b.iter().map(|x| format!("{x:02x}")).collect::<String>()).unwrap_or_else(|_| format!("{:x}", now_secs()));
+    let (name, dir) = path.split_last().map(|(n, d)| (n.as_str(), d)).unwrap_or(("", &[]));
+    let mut leaf = format!(".{name}.ryfile-part-{rand}");
+    if leaf.len() > 250 {
+        leaf = format!(".ryfile-part-{}-{rand}", std::process::id());
+    }
+    let mut p = dir.to_vec();
+    p.push(leaf);
+    p
+}
+
 /// The inode number a listing shows for a name the kernel has not looked up yet: stable,
 /// and never one of the counted ones.
 fn listed_ino(path: &[String]) -> u64 {
@@ -320,6 +335,8 @@ pub struct Bridge {
     spool: PathBuf,
     /// false once the kernel let go of the mount
     alive: Arc<AtomicBool>,
+    /// a written file is rewritten where it is, not swapped in from a part (a phone)
+    in_place: bool,
 }
 
 impl Bridge {
@@ -340,6 +357,7 @@ impl Bridge {
             started: now_secs(),
             spool,
             alive: Arc::new(AtomicBool::new(true)),
+            in_place: false,
         }
     }
 
@@ -514,18 +532,13 @@ impl Bridge {
         Ok(())
     }
 
-    /// Sends the handle's temp file to the server, in place of the file.
-    fn upload(&self, s: &Slot, o: &mut Open) -> io::Result<()> {
-        // deleted (or replaced) meanwhile: nothing to write back to
-        let Ok(path) = self.path(s.ino) else {
-            o.dirty = false;
-            return Ok(());
-        };
-        let t = o.temp.as_ref().ok_or_else(|| errno(libc::EBADF))?;
+    /// Sends the temp file `t` to `dest` through a new writer (one more try after the
+    /// connection broke).
+    fn send(&self, t: &File, dest: &[String]) -> io::Result<()> {
         let len = t.metadata()?.len();
         let mut result = Ok(());
         for attempt in 0..2 {
-            result = self.run(|fs| fs.writer(&path, None)).and_then(|mut w| {
+            result = self.run(|fs| fs.writer(dest, None)).and_then(|mut w| {
                 let mut buf = vec![0u8; 1 << 20];
                 let mut at = 0u64;
                 while at < len {
@@ -544,8 +557,45 @@ impl Bridge {
                 _ => break,
             }
         }
+        result
+    }
+
+    /// Sends the handle's temp file to the server in place of the file, never leaving it
+    /// cut short: to a hidden part file beside it first, then put in its place in one step
+    /// where the server can ([`remote::replace_file`], as transfers do). A failure removes
+    /// the part and leaves the file as it was. Where a part cannot be swapped in (a phone)
+    /// the file is rewritten where it is.
+    fn upload(&self, s: &Slot, o: &mut Open) -> io::Result<()> {
+        // deleted (or replaced) meanwhile: nothing to write back to
+        let Ok(path) = self.path(s.ino) else {
+            o.dirty = false;
+            return Ok(());
+        };
+        // a handle of this file on the server could hold up its replacement
+        o.reader = None;
+        o.buf.clear();
+        let t = o.temp.as_ref().ok_or_else(|| errno(libc::EBADF))?;
+        let result = if self.in_place {
+            self.send(t, &path)
+        } else {
+            let part = part_of(&path);
+            let r = self.send(t, &part).and_then(|()| {
+                self.run(|fs| match fs.stat(&path) {
+                    Ok(_) => remote::replace_file(fs, &part, &path, &std::cell::Cell::new(false)),
+                    Err(e) if e.raw_os_error() == Some(libc::ENOENT) => fs.rename(&part, &path),
+                    Err(e) => Err(e),
+                })
+            });
+            if r.is_err() {
+                let _ = self.run(|fs| fs.remove(&part, false));
+            }
+            r
+        };
         self.invalidate(&path);
-        result?;
+        if let Err(e) = result {
+            eprintln!("ryfile: a file written through the bridge could not be sent to the server: {}", crate::vfs::describe(&e));
+            return Err(e);
+        }
         o.dirty = false;
         if let Some(t) = o.mtime {
             let _ = self.run(|fs| {
@@ -740,11 +790,7 @@ impl Bridge {
         let Some(s) = lock(&self.handles).remove(&fh) else { return Ok(()) };
         let mut o = lock(&s.open);
         if s.write && o.dirty {
-            let r = self.upload(&s, &mut o);
-            if let Err(e) = &r {
-                eprintln!("ryfile: a file written through the bridge could not be sent to the server: {}", crate::vfs::describe(e));
-            }
-            return r;
+            return self.upload(&s, &mut o);
         }
         Ok(())
     }
@@ -1217,7 +1263,8 @@ fn mount(id: &str, dir: &Path) -> io::Result<Mounted> {
     }
     make_dir(dir)?;
     let owned = id.to_string();
-    let bridge = Bridge::new(Box::new(move || crate::vfs::connect(&owned)), spool());
+    let mut bridge = Bridge::new(Box::new(move || crate::vfs::connect(&owned)), spool());
+    bridge.in_place = crate::vfs::connection(id).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
     // the server is reached now: one that cannot be is said at once, and nothing is mounted
     bridge.run(|_| Ok(()))?;
     let alive = bridge.alive.clone();
