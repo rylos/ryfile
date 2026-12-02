@@ -282,7 +282,6 @@ impl App {
                         let go = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let target = fsx::expand_tilde(text);
                         let address = crate::vfs::resolve_address(text);
-                        let typed = text.clone();
                         p.path_edit = None;
                         if go && let Some(a) = address {
                             match a {
@@ -290,7 +289,6 @@ impl App {
                                 Err(conn) => {
                                     // a server not saved yet: the form, filled in
                                     let mut f = crate::dialogs::ConnForm::new(None);
-                                    f.address = typed.clone();
                                     f.port = if conn.port == 0 { String::new() } else { conn.port.to_string() };
                                     f.conn = crate::conns::Conn { id: String::new(), ..conn };
                                     self.dialog = crate::app::Dialog::Connect(Box::new(f));

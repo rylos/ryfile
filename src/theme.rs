@@ -13,12 +13,20 @@ pub struct Palette {
     pub surface_nav: Color32,
     pub surface_hover: Color32,
     pub surface2: Color32,
+    /// raised controls, hovered crumbs and buttons (rynas's --surface-3)
+    pub surface3: Color32,
     pub striped: Color32,
     pub border: Color32,
+    /// the border of inputs, dialogs and menus (--border-strong)
+    pub border_strong: Color32,
     pub text: Color32,
     pub muted: Color32,
     pub subtle: Color32,
     pub accent: Color32,
+    /// the second colour of progress bars (--accent-2)
+    pub accent2: Color32,
+    /// text on an accent fill (--on-accent)
+    pub on_accent: Color32,
     pub sel: Color32,
     pub ok: Color32,
     pub warn: Color32,
@@ -48,12 +56,16 @@ pub const DARK: Palette = Palette {
     surface_nav: hex(0x111418),
     surface_hover: hex(0x2a303c),
     surface2: hex(0x222731),
+    surface3: hex(0x2a303c),
     striped: hex(0x191d23),
     border: hex(0x2e3440),
+    border_strong: hex(0x727b90),
     text: hex(0xe4e7ec),
     muted: hex(0xb0b8c4),
     subtle: hex(0x98a2b3),
     accent: hex(0x5b9cf5),
+    accent2: hex(0x978af7),
+    on_accent: hex(0x14171c),
     sel: hex(0x203253),
     ok: hex(0x3cc47c),
     warn: hex(0xe7a93a),
@@ -78,12 +90,16 @@ pub const LIGHT: Palette = Palette {
     surface_nav: hex(0xfafafa),
     surface_hover: hex(0xe9ebf2),
     surface2: hex(0xf4f5f8),
+    surface3: hex(0xd5d6db),
     striped: hex(0xf4f5f8),
     border: hex(0xd5d6db),
+    border_strong: hex(0x7c7f8c),
     text: hex(0x343b58),
     muted: hex(0x40434f),
     subtle: hex(0x5f6273),
     accent: hex(0x2959aa),
+    accent2: hex(0x5a3e8e),
+    on_accent: hex(0xffffff),
     sel: hex(0xc9d6ee),
     ok: hex(0x1f6f61),
     warn: hex(0x8a5a00),
@@ -101,6 +117,23 @@ pub const LIGHT: Palette = Palette {
 };
 
 impl Palette {
+    /// rynas's --accent-soft: the accent at 16 % over the surface
+    pub fn accent_soft(&self) -> Color32 {
+        crate::ui::mix(self.surface, self.accent, 0.16)
+    }
+    /// --crit-soft
+    pub fn crit_soft(&self) -> Color32 {
+        crate::ui::mix(self.surface, self.crit, 0.16)
+    }
+    /// --ok-soft
+    pub fn ok_soft(&self) -> Color32 {
+        crate::ui::mix(self.surface, self.ok, 0.18)
+    }
+    /// --warn-soft
+    pub fn warn_soft(&self) -> Color32 {
+        crate::ui::mix(self.surface, self.warn, 0.18)
+    }
+
     pub fn tint(&self, t: Tint) -> Color32 {
         match t {
             Tint::Plain => self.t_text,
@@ -154,6 +187,7 @@ impl Palette {
         v.panel_fill = self.surface;
         v.window_fill = self.surface;
         v.extreme_bg_color = self.bg_sunken;
+        v.text_edit_bg_color = Some(self.bg);
         v.faint_bg_color = self.striped;
         v.hyperlink_color = self.accent;
         v.selection.bg_fill = self.sel;
