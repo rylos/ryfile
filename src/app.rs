@@ -1748,6 +1748,23 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Wayland: the clipboard keys come as plain keys (see main.rs); made the clipboard
+        // events egui and the code below expect, the paste with the clipboard's text
+        if crate::clip::wayland() {
+            for e in raw.events.iter_mut() {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = e
+                    && modifiers.command_only()
+                {
+                    match key {
+                        Key::C => *e = egui::Event::Copy,
+                        Key::X => *e = egui::Event::Cut,
+                        // an empty text still says "paste": the files on the clipboard are read later
+                        Key::V => *e = egui::Event::Paste(crate::clip::text().unwrap_or_default()),
+                        _ => {}
+                    }
+                }
+            }
+        }
         // dialogs and text fields keep Tab and the clipboard keys for themselves
         if self.editor.is_some() || ctx.egui_wants_keyboard_input() || !matches!(self.dialog, Dialog::None) || self.settings_open || self.confirm_quit || self.ctx_menu.is_some() || self.icon_pick.is_some() {
             return;

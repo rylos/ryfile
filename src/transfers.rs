@@ -418,8 +418,10 @@ impl App {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 10 }).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        // as tall as the select and the buttons: the label sits on their middle
+                        ui.set_min_height(34.0);
                         if !p.status.finished() {
-                            ui.label(RichText::new(tr("Limit")).size(12.0).color(pal.muted));
+                            ui.add_sized([0.0, 34.0], egui::Label::new(RichText::new(tr("Limit")).size(12.0).color(pal.muted)));
                             let mut cur = job.limit.load(Ordering::Relaxed);
                             let opts: Vec<(u64, &str)> = LIMITS.iter().map(|(v, l)| (*v, tr(l))).collect();
                             if widgets::select(ui, &pal, ("limit", id), &mut cur, &opts, 130.0) {

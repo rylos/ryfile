@@ -255,6 +255,10 @@ fn run_window(start: Vec<PathBuf>) -> eframe::Result {
         viewport = viewport.with_icon(Arc::new(i));
     }
     trace("icon decoded");
-    let options = eframe::NativeOptions { viewport, run_and_return: true, ..Default::default() };
+    // on Wayland egui-winit turns Ctrl+V into a paste only when the clipboard holds text: with
+    // files or a picture on it the key would vanish; ryfile takes the keys itself there
+    // (App::raw_input_hook) and reads the clipboard with wl-clipboard
+    let clipboard_shortcuts = !clip::wayland();
+    let options = eframe::NativeOptions { viewport, run_and_return: true, clipboard_shortcuts, ..Default::default() };
     eframe::run_native("ryfile", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start)))))
 }

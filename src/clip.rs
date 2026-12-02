@@ -53,6 +53,15 @@ fn read(mime: &str) -> Option<String> {
     Some(s)
 }
 
+/// The text on the clipboard (Wayland), for a text field's paste.
+pub fn text() -> Option<String> {
+    use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
+    let (mut pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
+    let mut s = String::new();
+    pipe.read_to_string(&mut s).ok()?;
+    Some(s.replace("\r\n", "\n"))
+}
+
 /// Files another application put on the clipboard: the paths and whether they were cut.
 pub fn files() -> Option<(Vec<PathBuf>, bool)> {
     if !wayland() {
