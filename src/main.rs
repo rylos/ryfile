@@ -87,8 +87,9 @@ pub fn setup_fonts(ctx: &egui::Context) {
     };
     put(&mut fonts, "inter", INTER_LATIN, weight(400.0));
     put(&mut fonts, "inter-cyr", INTER_CYRILLIC, weight(400.0));
-    put(&mut fonts, "inter-bold", INTER_LATIN, weight(700.0));
-    put(&mut fonts, "inter-bold-cyr", INTER_CYRILLIC, weight(700.0));
+    // eza's bold names: Inter at 600, crisper than 700 at 14 px (700 fills the counters)
+    put(&mut fonts, "inter-bold", INTER_LATIN, weight(600.0));
+    put(&mut fonts, "inter-bold-cyr", INTER_CYRILLIC, weight(600.0));
     put(&mut fonts, "mono", MONO_LATIN, FontTweak::default());
     put(&mut fonts, "mono-cyr", MONO_CYRILLIC, FontTweak::default());
     fonts.font_data.insert("icons".into(), Arc::new(FontData::from_static(ICONS)));

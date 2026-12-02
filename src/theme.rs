@@ -202,5 +202,7 @@ fn text_transfer(dark: bool) -> crate::egui::epaint::FontColorTransferFunction {
             g => F::Gamma(g.parse().unwrap_or(1.0)),
         };
     }
-    if dark { F::Gamma(0.8) } else { F::Off }
+    // no alpha boost: light text on dark stays as thin as the font draws it, the sharpest
+    let _ = dark;
+    F::Off
 }
