@@ -816,6 +816,7 @@ impl App {
         let c = ctx.clone();
         std::thread::spawn(move || {
             let devices = crate::devices::list();
+            crate::vfs::refresh_devices();
             let mut usage = std::collections::HashMap::new();
             for d in &devices {
                 if let Some(m) = &d.mount

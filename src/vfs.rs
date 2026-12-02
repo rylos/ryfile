@@ -18,11 +18,13 @@ type Slot = Arc<Mutex<Option<Box<dyn Fs>>>>;
 struct Pool {
     conns: RwLock<Vec<Conn>>,
     live: Mutex<HashMap<String, Slot>>,
+    /// the MTP devices plugged in now
+    mtp: RwLock<Vec<crate::mtp::desktop::Found>>,
 }
 
 fn pool() -> &'static Pool {
     static P: OnceLock<Pool> = OnceLock::new();
-    P.get_or_init(|| Pool { conns: RwLock::new(conns::load()), live: Mutex::new(HashMap::new()) })
+    P.get_or_init(|| Pool { conns: RwLock::new(conns::load()), live: Mutex::new(HashMap::new()), mtp: RwLock::new(Vec::new()) })
 }
 
 pub use crate::conns::is_remote;
@@ -33,11 +35,35 @@ pub fn connections() -> Vec<Conn> {
 }
 
 pub fn connection(id: &str) -> Option<Conn> {
-    pool().conns.read().unwrap().iter().find(|c| c.id == id).cloned()
+    if let Some(c) = pool().conns.read().unwrap().iter().find(|c| c.id == id) {
+        return Some(c.clone());
+    }
+    pool().mtp.read().unwrap().iter().find(|f| f.id == id).map(mtp_conn)
+}
+
+fn mtp_conn(f: &crate::mtp::desktop::Found) -> Conn {
+    Conn { id: f.id.clone(), name: f.label.clone(), kind: conns::Kind::Mtp, ..Default::default() }
+}
+
+/// The MTP devices plugged in (read again by [`refresh_devices`]).
+pub fn mtp_devices() -> Vec<Conn> {
+    pool().mtp.read().unwrap().iter().map(mtp_conn).collect()
+}
+
+/// Reads again which MTP devices are plugged in; those gone are let go.
+pub fn refresh_devices() {
+    let found = crate::mtp::desktop::scan();
+    let old = std::mem::replace(&mut *pool().mtp.write().unwrap(), found.clone());
+    for o in old {
+        if !found.iter().any(|f| f.id == o.id) {
+            disconnect(&o.id);
+        }
+    }
 }
 
 /// Saves the connections; those that changed are reconnected on next use.
 pub fn set_connections(list: Vec<Conn>) -> io::Result<()> {
+    let list: Vec<Conn> = list.into_iter().filter(|c| c.kind != conns::Kind::Mtp).collect();
     conns::store(&list)?;
     let old = std::mem::replace(&mut *pool().conns.write().unwrap(), list.clone());
     let mut live = pool().live.lock().unwrap();
@@ -52,17 +78,20 @@ pub fn set_connections(list: Vec<Conn>) -> io::Result<()> {
 /// Drops the open connection to a server (Disconnect).
 pub fn disconnect(id: &str) {
     pool().live.lock().unwrap().remove(id);
+    crate::mtp::desktop::close(id);
 }
 
 pub fn is_connected(id: &str) -> bool {
+    if id.starts_with("mtp-") {
+        return crate::mtp::desktop::is_open(id);
+    }
     pool().live.lock().unwrap().get(id).is_some_and(|s| s.try_lock().map(|g| g.is_some()).unwrap_or(true))
 }
 
 /// A new connection of its own (a transfer's).
 pub fn connect(id: &str) -> io::Result<Box<dyn Fs>> {
     let c = connection(id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the connection no longer exists"))?;
-    let fs = c.connect()?;
-    Ok(fs)
+    open_conn(&c)
 }
 
 /// Runs `f` on the kept connection of `id`, opened when needed; a connection that broke is
@@ -85,6 +114,10 @@ pub fn with<T>(id: &str, mut f: impl FnMut(&dyn Fs) -> io::Result<T>) -> io::Res
 
 /// Opens a connection; an SFTP server seen for the first time has its key remembered.
 fn open_conn(c: &Conn) -> io::Result<Box<dyn Fs>> {
+    if c.kind == conns::Kind::Mtp {
+        let f = pool().mtp.read().unwrap().iter().find(|f| f.id == c.id).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the device was unplugged"))?;
+        crate::mtp::desktop::open(&f)?;
+    }
     if c.kind == conns::Kind::Sftp {
         let s = remote::sftp::Sftp::connect(c)?;
         if c.host_key.is_empty() && !s.host_key.is_empty() {

@@ -15,7 +15,7 @@ tables = json.loads((ROOT / "assets/eza.json").read_text())
 for key in ("icons", "dirs", "names", "exts"):
     for g in tables[key].values():
         cps.update(ord(c) for c in g)
-for src in (ROOT / "src").glob("*.rs"):
+for src in (ROOT / "src").rglob("*.rs"):
     for m in re.finditer(r"\\u\{([0-9a-fA-F]{4,6})\}", src.read_text()):
         cp = int(m.group(1), 16)
         if cp >= 0xE000:

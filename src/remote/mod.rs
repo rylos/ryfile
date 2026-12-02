@@ -2,6 +2,7 @@
 //! clients of rynas, pure Rust). The connections themselves (paths `/:<id>/…`, the store)
 //! are in [`crate::conns`]; this module adds the clients.
 
+pub mod mtp;
 pub mod sftp;
 pub mod smb;
 pub mod sshcfg;
@@ -24,6 +25,7 @@ impl Connect for Conn {
         Ok(match self.kind {
             Kind::Smb => Box::new(smb::Smb::connect(self)?),
             Kind::Sftp => Box::new(sftp::Sftp::connect(self)?),
+            Kind::Mtp => Box::new(mtp::Mtp::connect(self)?),
         })
     }
 }

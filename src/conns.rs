@@ -22,6 +22,8 @@ pub enum Kind {
     #[default]
     Smb,
     Sftp,
+    /// a phone or another MTP device on USB: never saved, listed while it is plugged in
+    Mtp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -65,6 +67,7 @@ impl Conn {
         match self.kind {
             Kind::Smb => 445,
             Kind::Sftp => 22,
+            Kind::Mtp => 0,
         }
     }
 
@@ -73,6 +76,7 @@ impl Conn {
         let scheme = match self.kind {
             Kind::Smb => "smb",
             Kind::Sftp => "sftp",
+            Kind::Mtp => return format!("mtp://{}/{}", self.name, self.path.trim_matches('/')),
         };
         let user = if self.user.is_empty() { String::new() } else { format!("{}@", self.user) };
         let port = if self.port == 0 || self.port == self.default_port() { String::new() } else { format!(":{}", self.port) };

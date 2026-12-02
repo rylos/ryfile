@@ -17,6 +17,8 @@ mod icons;
 mod info;
 mod jobs;
 mod media;
+#[allow(dead_code)]
+mod mtp;
 mod open;
 mod pane;
 mod preview;

@@ -89,6 +89,19 @@ impl App {
                             }
                         });
                     }
+                    // phones and cameras on USB (MTP): opened on a click
+                    for c in crate::vfs::mtp_devices() {
+                        let connected = crate::vfs::is_connected(&c.id);
+                        let extra = connected.then(|| Click::Disconnect(c.id.clone()));
+                        let r = item(ui, G_PHONE, &c.name, None, &current, &pal, &mut clicks, None, extra);
+                        if r.clicked() {
+                            clicks.push(Click::OpenConn(c.id.clone(), false));
+                        }
+                        if r.middle_clicked() {
+                            clicks.push(Click::OpenConn(c.id.clone(), true));
+                        }
+                        r.on_hover_text(if connected { "Phone or camera on USB (MTP)" } else { "Phone or camera on USB (MTP): click to open; unlock it and allow file transfer" });
+                    }
                     let r = item(ui, G_PLUS, "Connect to server…", None, &current, &pal, &mut clicks, None, None);
                     if r.clicked() {
                         clicks.push(Click::NewConn);

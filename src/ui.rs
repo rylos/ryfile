@@ -58,6 +58,7 @@ pub const G_TRASH_EMPTY: &str = "\u{f09e7}";
 pub const G_DRIVE: &str = "\u{f02ca}";
 pub const G_USB: &str = "\u{f0553}";
 pub const G_NET: &str = "\u{f048d}";
+pub const G_PHONE: &str = "\u{f011c}";
 pub const G_EJECT: &str = "\u{f01ea}";
 pub const G_STAR: &str = "\u{f04ce}";
 pub const G_ROOT: &str = "\u{f0a0a}";
