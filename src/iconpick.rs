@@ -270,6 +270,9 @@ pub struct IconPick {
     anchor: Rect,
     opened: Instant,
     focus: bool,
+    /// a connection's: its name over the picker, no "every folder of the name", and the
+    /// icon it shows when none is chosen
+    conn: Option<(String, &'static str)>,
 }
 
 const WIDTH: f32 = 300.0;
@@ -279,7 +282,13 @@ impl IconPick {
     pub fn new(path: PathBuf, anchor: Rect, rules: &FolderIcons) -> Self {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| key(&path));
         let scope = if !rules.paths.contains_key(&key(&path)) && rules.names.contains_key(&name) { Scope::Name } else { Scope::Path };
-        IconPick { path, name, scope, query: String::new(), anchor, opened: Instant::now(), focus: true }
+        IconPick { path, name, scope, query: String::new(), anchor, opened: Instant::now(), focus: true, conn: None }
+    }
+
+    /// The picker for a connection, its root `path` (`/:<id>`) keying the rule.
+    pub fn for_conn(path: PathBuf, title: String, fallback: &'static str, anchor: Rect) -> Self {
+        let name = key(&path);
+        IconPick { path, name, scope: Scope::Path, query: String::new(), anchor, opened: Instant::now(), focus: true, conn: Some((title, fallback)) }
     }
 
     fn rule_key(&self) -> String {
@@ -301,7 +310,13 @@ impl IconPick {
         let shown = rules.get(&self.path, &self.name).cloned().unwrap_or_default();
         let k = self.rule_key();
         let now = self.table(rules).get(&k).cloned().unwrap_or_else(|| FolderIcon {
-            g: if shown.g.is_empty() { crate::icons::folder_glyph(&self.name).to_string() } else { shown.g.clone() },
+            g: if !shown.g.is_empty() {
+                shown.g.clone()
+            } else if let Some((_, fallback)) = &self.conn {
+                fallback.to_string()
+            } else {
+                crate::icons::folder_glyph(&self.name).to_string()
+            },
             c: shown.c.clone(),
         });
         let next = FolderIcon { g: g.map(str::to_string).unwrap_or(now.g), c: c.map(str::to_string).unwrap_or(now.c) };
@@ -339,12 +354,16 @@ impl IconPick {
                     let w = WIDTH - 20.0;
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing = Vec2::new(0.0, 8.0);
-                    ui.add(egui::Label::new(RichText::new(&self.name).font(crate::widgets::bold(14.0)).color(pal.text)).truncate());
+                    let title = self.conn.as_ref().map_or(self.name.as_str(), |(t, _)| t.as_str());
+                    ui.add(egui::Label::new(RichText::new(title).font(crate::widgets::bold(14.0)).color(pal.text)).truncate());
                     // this folder / every folder of the name
-                    let (seg, _) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
-                    ui.painter().rect_stroke(seg, CornerRadius::same(7), Stroke::new(1.0, pal.border), StrokeKind::Inside);
+                    let seg = if self.conn.is_none() { ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover()).0 } else { Rect::NOTHING };
+                    if self.conn.is_none() {
+                        ui.painter().rect_stroke(seg, CornerRadius::same(7), Stroke::new(1.0, pal.border), StrokeKind::Inside);
+                    }
                     let every = trf("Every “{}”", &[&self.name]);
-                    for (i, (s, label)) in [(Scope::Path, tr("This folder only").to_string()), (Scope::Name, every)].into_iter().enumerate() {
+                    let scopes = if self.conn.is_none() { vec![(Scope::Path, tr("This folder only").to_string()), (Scope::Name, every)] } else { Vec::new() };
+                    for (i, (s, label)) in scopes.into_iter().enumerate() {
                         let r = Rect::from_min_size(Pos2::new(seg.left() + i as f32 * w / 2.0, seg.top()), Vec2::new(w / 2.0, seg.height()));
                         let resp = ui.interact(r, ui.scope_id().with(("ip-scope", i)), Sense::click());
                         let on = self.scope == s;
@@ -455,6 +474,12 @@ impl crate::app::App {
     /// it was asked from).
     pub fn pick_icon(&mut self, path: PathBuf, anchor: Rect) {
         self.icon_pick = Some(IconPick::new(path, anchor, &self.cfg.folder_icons));
+    }
+
+    /// Opens the picker for a connection's icon.
+    pub fn pick_conn_icon(&mut self, id: &str, anchor: Rect) {
+        let title = crate::vfs::connection(id).map(|c| c.name).unwrap_or_default();
+        self.icon_pick = Some(IconPick::for_conn(crate::conns::join(id, &[]), title, crate::ui::G_NET, anchor));
     }
 
     pub fn draw_icon_pick(&mut self, ctx: &egui::Context) {

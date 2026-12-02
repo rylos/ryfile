@@ -146,6 +146,7 @@ enum Click {
     ToggleFavorite(PathBuf),
     RenameFavorite(PathBuf),
     RenameSection(String, String),
+    ConnIcon(String, Rect),
     EmptyTrash,
     Drop(PathBuf, Vec<PathBuf>),
     NewConn,
@@ -206,11 +207,14 @@ struct Item<'a> {
     /// the folders dragged from the list, all folders: dropped at the top or bottom edge
     /// of a favorite they become favorites there
     drop_dirs: Option<&'a [PathBuf]>,
+    /// where its icon chosen by hand is looked up when it has no folder (a connection's
+    /// root)
+    icon_key: Option<PathBuf>,
 }
 
 impl<'a> Item<'a> {
     fn new(glyph: &'a str, label: &'a str, loc: Option<Loc>) -> Self {
-        Item { glyph, label, sub: None, loc, arrow: None, depth: 0, extra: None, gone: false, slot: None, menu: Vec::new(), drop_dirs: None }
+        Item { glyph, label, sub: None, loc, arrow: None, depth: 0, extra: None, gone: false, slot: None, menu: Vec::new(), drop_dirs: None, icon_key: None }
     }
 }
 
@@ -392,6 +396,12 @@ impl App {
         let all: Vec<_> = crate::vfs::connections().into_iter().filter(|c| c.id != id).collect();
         if let Err(e) = crate::vfs::set_connections(all) {
             self.toast(e.to_string(), true);
+        }
+        // its icon chosen by hand goes with it
+        let root = crate::conns::join(id, &[]).to_string_lossy().into_owned();
+        if self.cfg.folder_icons.paths.remove(&root).is_some() {
+            crate::iconpick::set(&self.cfg.folder_icons);
+            self.cfg.save();
         }
     }
 
@@ -713,12 +723,14 @@ impl App {
                                     it.sub = Some(if c.kind == crate::conns::Kind::Sftp { format!("SFTP · {}", c.host) } else { c.host.clone() });
                                     it.extra = connected.then(|| Click::Disconnect(c.id.clone()));
                                     it.slot = Some((Group::Conn, i));
+                                    it.icon_key = Some(crate::conns::join(&c.id, &[]));
                                     let mut rows = vec![
                                         act("@forward", tr("Open"), Click::OpenConn(c.id.clone(), false)),
                                         act("@plus", tr("Open in new tab"), Click::OpenConn(c.id.clone(), true)),
                                         Row::Sep,
                                         act("@rename", tr("Rename…"), Click::RenameConn(c.id.clone())),
                                         act("@settings", tr("Edit…"), Click::EditConn(c.id.clone())),
+                                        act("@palette", tr("Icon…"), Click::ConnIcon(c.id.clone(), Rect::NOTHING)),
                                     ];
                                     move_rows(&mut rows, Group::Conn, i, count);
                                     rows.push(Row::Sep);
@@ -837,6 +849,7 @@ impl App {
                 }
                 Click::EmptyTrash => self.dialog = crate::app::Dialog::ConfirmEmptyTrash,
                 Click::Icon(p, anchor) => self.pick_icon(p, anchor),
+                Click::ConnIcon(id, anchor) => self.pick_conn_icon(&id, anchor),
                 Click::Drop(target, paths) => {
                     let mods = ctx.input(|i| i.modifiers);
                     if target.as_os_str() == "trash:" {
@@ -1078,6 +1091,7 @@ fn menu(resp: &egui::Response, pal: &Palette, rows: &[Row], rect: Rect, clicks: 
                     if widgets::menu_row(ui, pal, icon, label, "", *danger).clicked() {
                         clicks.push(match c {
                             Click::Icon(p, _) => Click::Icon(p.clone(), rect),
+                            Click::ConnIcon(id, _) => Click::ConnIcon(id.clone(), rect),
                             c => c.clone(),
                         });
                         ui.close();
@@ -1229,7 +1243,10 @@ fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &m
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             (crate::icons::dir_glyph(p, it.glyph), crate::icons::dir_color(p, &name, pal).unwrap_or(pal.t_blue))
         }
-        _ => (it.glyph, pal.t_blue),
+        _ => match &it.icon_key {
+            Some(k) => (crate::icons::dir_glyph(k, it.glyph), crate::icons::dir_color(k, "", pal).unwrap_or(pal.t_blue)),
+            None => (it.glyph, pal.t_blue),
+        },
     };
     let dim = |c: Color32| if it.gone { c.gamma_multiply(0.45) } else { c };
     widgets::glyph(ui.painter(), Pos2::new(x + 9.0, cy), icon, glyph, dim(tint));
