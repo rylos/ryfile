@@ -5,6 +5,7 @@
 //! the file being copied starts over (twice at most).
 
 use super::{Answer, ConflictInfo, Ctx, Op, R, Status, Stop};
+use crate::i18n::{tr, trf};
 use crate::remote::{self, Fs};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -326,14 +327,14 @@ pub(super) fn transfer(cx: &mut Ctx) -> R<()> {
     }
     for s in &spec.sources {
         if (spec.dest.starts_with(s) || spec.dest == *s) && sides.meta(s).map(|m| m.dir).unwrap_or(false) {
-            cx.error(s, "Cannot copy or move a folder into itself".into());
+            cx.error(s, tr("Cannot copy or move a folder into itself").into());
             return Ok(());
         }
     }
     match sides.meta(&spec.dest) {
         Ok(m) if m.dir => {}
         Ok(_) => {
-            cx.error(&spec.dest, "The destination is not a folder".into());
+            cx.error(&spec.dest, tr("The destination is not a folder").into());
             return Ok(());
         }
         Err(e) => {
@@ -368,7 +369,7 @@ pub(super) fn transfer(cx: &mut Ctx) -> R<()> {
         if moving && ok {
             let r = if sm.dir { sides.remove_tree(src) } else { sides.remove(src, false) };
             if let Err(e) = r {
-                cx.error(src, format!("Copied, but the original could not be removed: {}", describe(&e)));
+                cx.error(src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
             }
         }
     }
@@ -450,7 +451,7 @@ fn copy_tree(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, 
     cx.checkpoint(0)?;
     if sm.dir {
         if sm.link {
-            cx.error(src, "A link to a folder is not followed".into());
+            cx.error(src, tr("A link to a folder is not followed").into());
             cx.p().done_files += 1;
             return Ok(false);
         }
@@ -504,7 +505,7 @@ fn copy_tree(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, 
                 return Ok(false);
             }
             Some(t) if t == dst && dm.dir => {
-                cx.error(dst, "A folder of that name is in the way".into());
+                cx.error(dst, tr("A folder of that name is in the way").into());
                 cx.skip_bytes(sm.size, 1);
                 return Ok(false);
             }
@@ -576,7 +577,7 @@ fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) 
         }
         if !same {
             let _ = sides.remove(&part, false);
-            cx.error(src, "Verification failed: the copy differs from the original".into());
+            cx.error(src, tr("Verification failed: the copy differs from the original").into());
             cx.p().done_files += 1;
             return Ok(false);
         }

@@ -835,7 +835,7 @@ async fn pump(session: Arc<Link>, handle: String, start: u64, len: u64, mut bloc
         };
         match result {
             Ok(data) if data.len() > want as usize => {
-                let _ = tx.send(Msg::Failed(super::lost(io::ErrorKind::ConnectionAborted, "the server sent more data than asked for"))).await;
+                let _ = tx.send(Msg::Failed(super::lost(io::ErrorKind::ConnectionAborted, t!("the server sent more data than asked for")))).await;
                 return;
             }
             Ok(data) if data.is_empty() => {
@@ -929,7 +929,7 @@ impl SftpReader {
             }
             None => {
                 self.pump = None;
-                Err(super::lost(io::ErrorKind::ConnectionAborted, "the file's reading ended unexpectedly"))
+                Err(super::lost(io::ErrorKind::ConnectionAborted, t!("the file's reading ended unexpectedly")))
             }
         }
     }

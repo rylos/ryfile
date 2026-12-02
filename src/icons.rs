@@ -2,6 +2,7 @@
 //! sources (icons.rs and filetype.rs, MIT / EUPL-1.2), and the glyph font cut to them.
 
 use crate::fsx::{Entry, Kind};
+use crate::i18n::tr;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -151,27 +152,27 @@ pub fn name_tint(name: &str) -> Tint {
 /// The kind column: Folder, Image JPG, Source code RS…
 pub fn kind_label(e: &Entry) -> String {
     match e.kind {
-        Kind::Dir => return "Folder".into(),
-        Kind::Link if e.broken => return "Broken link".into(),
-        Kind::Link if e.link_dir => return "Link to folder".into(),
-        Kind::Other => return "Special file".into(),
+        Kind::Dir => return tr("Folder").into(),
+        Kind::Link if e.broken => return tr("Broken link").into(),
+        Kind::Link if e.link_dir => return tr("Link to folder").into(),
+        Kind::Other => return tr("Special file").into(),
         _ => {}
     }
     let base = match name_tint(&e.name) {
-        Tint::Image => "Image",
-        Tint::Video => "Video",
-        Tint::Music => "Audio",
-        Tint::Lossless => "Lossless audio",
-        Tint::Crypto => "Key or signature",
-        Tint::Document => "Document",
-        Tint::Compressed => "Archive",
-        Tint::Temp => "Temporary file",
-        Tint::Compiled => "Compiled file",
-        Tint::Build => "Build file",
-        Tint::Source => "Source code",
-        _ if e.mode & 0o111 != 0 && e.kind == Kind::File => "Executable",
-        _ if e.kind == Kind::Link => "Link",
-        _ => "File",
+        Tint::Image => tr("Image"),
+        Tint::Video => tr("Video"),
+        Tint::Music => tr("Audio"),
+        Tint::Lossless => tr("Lossless audio"),
+        Tint::Crypto => tr("Key or signature"),
+        Tint::Document => tr("Document"),
+        Tint::Compressed => tr("Archive"),
+        Tint::Temp => tr("Temporary file"),
+        Tint::Compiled => tr("Compiled file"),
+        Tint::Build => tr("Build file"),
+        Tint::Source => tr("Source code"),
+        _ if e.mode & 0o111 != 0 && e.kind == Kind::File => tr("Executable"),
+        _ if e.kind == Kind::Link => tr("Link"),
+        _ => tr("File"),
     };
     let x = e.ext();
     if x.is_empty() { base.into() } else { format!("{base} {}", x.to_uppercase()) }

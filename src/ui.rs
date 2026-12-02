@@ -5,6 +5,7 @@ use crate::app::{App, Dialog, plural};
 use crate::config::{Conflict, ThemeChoice, ViewMode};
 use crate::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use crate::fsx;
+use crate::i18n::{tr, trf};
 use crate::jobs::Op;
 use crate::pane::{DrawCtx, Event, Loc};
 use crate::preview::Content;
@@ -71,7 +72,7 @@ impl App {
         egui::Panel::top("tabbar").frame(egui::Frame::NONE.fill(pal.surface_nav).inner_margin(egui::Margin::symmetric(6, 4))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if tool_button(ui, G_SIDEBAR, "Sidebar (Ctrl+B)", true, self.cfg.sidebar, &pal).clicked() {
+                if tool_button(ui, G_SIDEBAR, tr("Sidebar (Ctrl+B)"), true, self.cfg.sidebar, &pal).clicked() {
                     self.cfg.sidebar = !self.cfg.sidebar;
                 }
                 let mut close = None;
@@ -137,9 +138,9 @@ impl App {
                     if resp.dnd_hover_payload::<crate::pane::DragPayload>().is_some() {
                         select = Some(i);
                     }
-                    resp.on_hover_text(self.tabs[i].pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| "Trash".into()));
+                    resp.on_hover_text(self.tabs[i].pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| tr("Trash").into()));
                 }
-                if tool_button(ui, G_PLUS, "New tab (Ctrl+T)", true, false, &pal).clicked() {
+                if tool_button(ui, G_PLUS, tr("New tab (Ctrl+T)"), true, false, &pal).clicked() {
                     self.new_tab_here();
                 }
                 if let Some(i) = select {
@@ -149,34 +150,37 @@ impl App {
                     self.close_tab(i);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = tool_button(ui, G_MENU, "Menu", true, false, &pal);
+                    let r = tool_button(ui, G_MENU, tr("Menu"), true, false, &pal);
                     egui::Popup::menu(&r).show(|ui| {
                         ui.set_min_width(220.0);
-                        if ui.button("Settings…  (Ctrl+,)").clicked() {
+                        if ui.button(tr("Settings…  (Ctrl+,)")).clicked() {
                             self.settings_open = true;
                         }
-                        if ui.button("Keyboard shortcuts  (F1)").clicked() {
+                        if ui.button(tr("Keyboard shortcuts  (F1)")).clicked() {
                             self.keys_open = true;
                         }
                         ui.separator();
-                        if ui.button(if self.cfg.show_hidden { "Hide hidden files  (Ctrl+H)" } else { "Show hidden files  (Ctrl+H)" }).clicked() {
+                        if ui.button(if self.cfg.show_hidden { tr("Hide hidden files  (Ctrl+H)") } else { tr("Show hidden files  (Ctrl+H)") }).clicked() {
                             self.toggle_hidden();
                         }
-                        if ui.button(if self.tab().panes.len() == 2 { "Single pane  (F3)" } else { "Dual pane  (F3)" }).clicked() {
+                        if ui.button(if self.tab().panes.len() == 2 { tr("Single pane  (F3)") } else { tr("Dual pane  (F3)") }).clicked() {
                             self.toggle_split();
                         }
-                        if ui.button("Transfers  (Ctrl+J)").clicked() {
+                        if ui.button(tr("Transfers  (Ctrl+J)")).clicked() {
                             self.drawer_open = true;
                         }
+                        if ui.button(tr("Default applications and file types…")).clicked() {
+                            self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
+                        }
                         ui.separator();
-                        if ui.button("About ryfile").clicked() {
+                        if ui.button(tr("About ryfile")).clicked() {
                             self.about_open = true;
                         }
                     });
-                    if tool_button(ui, G_INFO, "Info panel (Ctrl+I)", true, self.cfg.info_panel, &pal).clicked() {
+                    if tool_button(ui, G_INFO, tr("Info panel (Ctrl+I)"), true, self.cfg.info_panel, &pal).clicked() {
                         self.cfg.info_panel = !self.cfg.info_panel;
                     }
-                    if tool_button(ui, G_SPLIT, "Dual pane (F3)", true, self.tab().panes.len() == 2, &pal).clicked() {
+                    if tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, self.tab().panes.len() == 2, &pal).clicked() {
                         self.toggle_split();
                     }
                 });
@@ -195,7 +199,7 @@ impl App {
                 // only with a selection: a walk over 100k entries per frame otherwise
                 if !p.selected.is_empty() {
                     let (n, bytes) = p.selection_summary();
-                    text = format!("{n} selected of {text} · {}", fsx::human(bytes));
+                    text = trf("{} selected of {} · {}", &[&n, &text, &fsx::human(bytes)]);
                 }
                 if p.loading {
                     ui.spinner();
@@ -207,7 +211,7 @@ impl App {
                     ui.label(RichText::new(e).color(pal.warn).size(12.0));
                 }
                 if p.search.is_some() || p.flat {
-                    ui.label(RichText::new("Esc to go back to the folder").color(pal.subtle).size(12.0));
+                    ui.label(RichText::new(tr("Esc to go back to the folder")).color(pal.subtle).size(12.0));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some((free, tot)) = free {
@@ -217,7 +221,7 @@ impl App {
                         let mut f = r;
                         f.set_width(r.width() * used);
                         ui.painter().rect_filled(f, CornerRadius::same(3), if used > 0.9 { pal.crit } else { pal.accent });
-                        ui.label(RichText::new(format!("{} free", fsx::human(free))).color(pal.subtle).size(12.0));
+                        ui.label(RichText::new(trf("{} free", &[&fsx::human(free)])).color(pal.subtle).size(12.0));
                     }
                     self.transfer_indicator(ui);
                 });
@@ -234,16 +238,16 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let p = &mut self.tabs[tab].panes[side];
-                if tool_button(ui, G_BACK, "Back (Alt+←)", p.can_back(), false, &pal).clicked() {
+                if tool_button(ui, G_BACK, tr("Back (Alt+←)"), p.can_back(), false, &pal).clicked() {
                     p.go_back(&ctx);
                     events.push(Event::Focus);
                 }
-                if tool_button(ui, G_FWD, "Forward (Alt+→)", p.can_forward(), false, &pal).clicked() {
+                if tool_button(ui, G_FWD, tr("Forward (Alt+→)"), p.can_forward(), false, &pal).clicked() {
                     p.go_forward(&ctx);
                     events.push(Event::Focus);
                 }
                 let can_up = matches!(&p.loc, Loc::Dir(d) if d.parent().is_some()) || p.search.is_some() || p.flat;
-                if tool_button(ui, G_UP, "Up (Alt+↑)", can_up, false, &pal).clicked() {
+                if tool_button(ui, G_UP, tr("Up (Alt+↑)"), can_up, false, &pal).clicked() {
                     p.go_up(&ctx);
                     events.push(Event::Focus);
                 }
@@ -252,7 +256,7 @@ impl App {
                 let crumbs_w = (ui.available_width() - right_w).max(80.0);
                 if let Some(text) = &mut p.path_edit {
                     let id = ui.scope_id().with(("path-edit", tab, side));
-                    let r = ui.add_sized([crumbs_w, 24.0], egui::TextEdit::singleline(text).id(id).hint_text("Path"));
+                    let r = ui.add_sized([crumbs_w, 24.0], egui::TextEdit::singleline(text).id(id).hint_text(tr("Path")));
                     if !r.has_focus() && !r.lost_focus() {
                         r.request_focus();
                         // the whole path selected: typing replaces it
@@ -294,7 +298,7 @@ impl App {
                                 p.select_after = Some(vec![target]);
                             } else {
                                 self.toasts.push(crate::app::Toast {
-                                    text: format!("{} does not exist", target.display()),
+                                    text: trf("{} does not exist", &[&target.display()]),
                                     error: true,
                                     at: std::time::Instant::now(),
                                 });
@@ -307,17 +311,17 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let p = &mut self.tabs[tab].panes[side];
-                    if tool_button(ui, G_FLAT, "Flat view: every file of the subfolders (Ctrl+Shift+F)", p.loc != Loc::Trash, p.flat, &pal).clicked() {
+                    if tool_button(ui, G_FLAT, tr("Flat view: every file of the subfolders (Ctrl+Shift+F)"), p.loc != Loc::Trash, p.flat, &pal).clicked() {
                         let f = !p.flat;
                         p.set_flat(f, &ctx);
                     }
-                    if tool_button(ui, G_GRID, "Grid (Ctrl+2)", true, p.view == ViewMode::Grid, &pal).clicked() {
+                    if tool_button(ui, G_GRID, tr("Grid (Ctrl+2)"), true, p.view == ViewMode::Grid, &pal).clicked() {
                         p.view = ViewMode::Grid;
                     }
-                    if tool_button(ui, G_LIST, "List (Ctrl+1)", true, p.view == ViewMode::List, &pal).clicked() {
+                    if tool_button(ui, G_LIST, tr("List (Ctrl+1)"), true, p.view == ViewMode::List, &pal).clicked() {
                         p.view = ViewMode::List;
                     }
-                    if tool_button(ui, G_SEARCH, "Filter (Ctrl+F) · Enter searches the subfolders", true, p.filter_open, &pal).clicked() {
+                    if tool_button(ui, G_SEARCH, tr("Filter (Ctrl+F) · Enter searches the subfolders"), true, p.filter_open, &pal).clicked() {
                         p.filter_open = !p.filter_open;
                         p.filter_focus = p.filter_open;
                         if !p.filter_open {
@@ -329,7 +333,7 @@ impl App {
                     let p = &mut self.tabs[tab].panes[side];
                     if p.filter_open {
                         let id = ui.scope_id().with(("filter", tab, side));
-                        let r = ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut p.filter).id(id).hint_text("Filter · ⏎ search"));
+                        let r = ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut p.filter).id(id).hint_text(tr("Filter · ⏎ search")));
                         if p.filter_focus {
                             r.request_focus();
                             p.filter_focus = false;
@@ -379,7 +383,7 @@ impl App {
         let p = &self.tabs[tab].panes[side];
         let mut parts: Vec<(String, PathBuf)> = Vec::new();
         match &p.loc {
-            Loc::Trash => parts.push(("Trash".into(), PathBuf::new())),
+            Loc::Trash => parts.push((tr("Trash").into(), PathBuf::new())),
             Loc::Dir(d) if crate::vfs::is_remote(d) => {
                 if let Some((id, rest)) = crate::vfs::split(d) {
                     let mut acc = crate::conns::join(&id, &[]);
@@ -414,7 +418,7 @@ impl App {
         if let Some(q) = &p.search {
             parts.push((format!("🔍 {q}"), PathBuf::new()));
         } else if p.flat {
-            parts.push(("all files".into(), PathBuf::new()));
+            parts.push((tr("all files").into(), PathBuf::new()));
         }
         let (rect, bg) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
         ui.painter().rect_filled(rect, CornerRadius::same(6), pal.bg_sunken.gamma_multiply(0.6));
@@ -501,7 +505,8 @@ impl App {
                         let ic = if danger { pal.crit } else if hot { pal.text } else { pal.muted };
                         ui.painter().text(rect.left_center() + Vec2::new(19.0, 0.0), Align2::CENTER_CENTER, icon, FontId::new(15.0, FontFamily::Name("icons".into())), ic);
                     }
-                    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), fg);
+                    // the label stays English for the icon and the colour: translated only here
+                    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, tr(label), egui::FontId::proportional(14.0), fg);
                     if !key.is_empty() {
                         let kc = if hot { pal.muted } else { pal.subtle };
                         ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, egui::FontId::monospace(11.5), kc);
@@ -716,13 +721,13 @@ impl App {
                         ui.label(RichText::new(format!("{w} × {h} · {:.0}%", pv.zoom * 100.0)).color(pal.subtle));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.button(tr("Close")).clicked() {
                             close = true;
                         }
-                        if ui.button("Open").clicked() {
+                        if ui.button(tr("Open")).clicked() {
                             let _ = crate::open::open_default(std::slice::from_ref(&pv.path));
                         }
-                        ui.label(RichText::new("←/→ next · wheel zoom · Space closes").color(pal.subtle).size(12.0));
+                        ui.label(RichText::new(tr("←/→ next · wheel zoom · Space closes")).color(pal.subtle).size(12.0));
                     });
                 });
                 ui.separator();
@@ -781,7 +786,7 @@ impl App {
                             }
                         });
                         if *truncated {
-                            ui.label(RichText::new("Only the first megabyte is shown").color(pal.warn));
+                            ui.label(RichText::new(tr("Only the first megabyte is shown")).color(pal.warn));
                         }
                     }
                     Content::Nothing(s) => {
@@ -803,7 +808,7 @@ impl App {
         let pal = self.pal;
         let mut open = sp.open;
         let mut action = crate::space::SpaceAction::None;
-        egui::Window::new("Space analysis").open(&mut open).default_size([640.0, 640.0]).collapsible(false).show(ctx, |ui| {
+        egui::Window::new(tr("Space analysis")).id(egui::Id::unique("space-analysis")).open(&mut open).default_size([640.0, 640.0]).collapsible(false).show(ctx, |ui| {
             action = sp.draw(ui, &pal);
         });
         sp.open = open;
@@ -822,12 +827,12 @@ impl App {
     pub fn draw_settings(&mut self, ctx: &egui::Context) {
         if self.about_open {
             let mut open = true;
-            egui::Window::new("About ryfile").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Window::new(tr("About ryfile")).id(egui::Id::unique("about")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.heading(format!("ryfile {}", env!("CARGO_PKG_VERSION")));
-                ui.label("A fast file manager for the Linux desktop, in pure Rust.");
-                ui.label("The desktop sibling of the rynas file manager.");
+                ui.label(tr("A fast file manager for the Linux desktop, in pure Rust."));
+                ui.label(tr("The desktop sibling of the rynas file manager."));
                 ui.hyperlink("https://github.com/rylos/ryfile");
-                ui.label(RichText::new("AGPL-3.0-or-later · icons and colours from eza (MIT)").color(self.pal.subtle));
+                ui.label(RichText::new(tr("AGPL-3.0-or-later · icons and colours from eza (MIT)")).color(self.pal.subtle));
             });
             self.about_open = open;
         }
@@ -837,64 +842,76 @@ impl App {
         let mut open = true;
         let mut restyle = false;
         let mut resort = false;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).default_width(420.0).show(ctx, |ui| {
+        egui::Window::new(tr("Settings")).id(egui::Id::unique("settings")).open(&mut open).collapsible(false).default_width(420.0).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             let c = &mut self.cfg;
             egui::Grid::new("settings").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                ui.label("Theme");
+                ui.label(tr("Language"));
                 ui.horizontal(|ui| {
-                    restyle |= ui.radio_value(&mut c.theme, ThemeChoice::Dark, "Dark").changed();
-                    restyle |= ui.radio_value(&mut c.theme, ThemeChoice::Light, "Light").changed();
+                    // each language by its own name, never translated
+                    let cur = crate::i18n::Lang::from_code(&c.language);
+                    for l in crate::i18n::LANGS {
+                        if ui.radio(cur == l, l.name()).clicked() && cur != l {
+                            c.language = l.code().into();
+                            restyle = true;
+                        }
+                    }
                 });
                 ui.end_row();
-                ui.label("Interface size");
+                ui.label(tr("Theme"));
+                ui.horizontal(|ui| {
+                    restyle |= ui.radio_value(&mut c.theme, ThemeChoice::Dark, tr("Dark")).changed();
+                    restyle |= ui.radio_value(&mut c.theme, ThemeChoice::Light, tr("Light")).changed();
+                });
+                ui.end_row();
+                ui.label(tr("Interface size"));
                 restyle |= ui.add(egui::Slider::new(&mut c.ui_scale, 0.6..=2.0).step_by(0.05)).changed();
                 ui.end_row();
-                ui.label("List");
+                ui.label(tr("List"));
                 ui.vertical(|ui| {
-                    resort |= ui.checkbox(&mut c.folders_first, "Folders first").changed();
-                    resort |= ui.checkbox(&mut c.show_hidden, "Show hidden files").changed();
-                    resort |= ui.checkbox(&mut c.hidden_last, "Hidden files last").changed();
-                    ui.checkbox(&mut c.icons, "eza icons");
-                    ui.checkbox(&mut c.colors, "eza colours");
-                    ui.checkbox(&mut c.binary_sizes, "Binary sizes (KiB, MiB)");
-                    ui.checkbox(&mut c.full_dates, "Always full dates");
-                    ui.checkbox(&mut c.single_click, "Open folders with a single click");
+                    resort |= ui.checkbox(&mut c.folders_first, tr("Folders first")).changed();
+                    resort |= ui.checkbox(&mut c.show_hidden, tr("Show hidden files")).changed();
+                    resort |= ui.checkbox(&mut c.hidden_last, tr("Hidden files last")).changed();
+                    ui.checkbox(&mut c.icons, tr("eza icons"));
+                    ui.checkbox(&mut c.colors, tr("eza colours"));
+                    ui.checkbox(&mut c.binary_sizes, tr("Binary sizes (KiB, MiB)"));
+                    ui.checkbox(&mut c.full_dates, tr("Always full dates"));
+                    ui.checkbox(&mut c.single_click, tr("Open folders with a single click"));
                 });
                 ui.end_row();
-                ui.label("Columns");
+                ui.label(tr("Columns"));
                 ui.vertical(|ui| {
-                    ui.checkbox(&mut c.col_perms, "Permissions");
-                    ui.checkbox(&mut c.col_owner, "Owner");
-                    ui.checkbox(&mut c.col_size, "Size");
-                    ui.checkbox(&mut c.col_kind, "Kind");
-                    ui.checkbox(&mut c.col_modified, "Modified");
+                    ui.checkbox(&mut c.col_perms, tr("Permissions"));
+                    ui.checkbox(&mut c.col_owner, tr("Owner"));
+                    ui.checkbox(&mut c.col_size, tr("Size"));
+                    ui.checkbox(&mut c.col_kind, tr("Kind"));
+                    ui.checkbox(&mut c.col_modified, tr("Modified"));
                 });
                 ui.end_row();
-                ui.label("Grid");
+                ui.label(tr("Grid"));
                 ui.vertical(|ui| {
-                    ui.add(egui::Slider::new(&mut c.grid_size, 48.0..=256.0).text("tile size"));
-                    ui.checkbox(&mut c.thumbnails, "Thumbnails (shared freedesktop cache)");
+                    ui.add(egui::Slider::new(&mut c.grid_size, 48.0..=256.0).text(tr("tile size")));
+                    ui.checkbox(&mut c.thumbnails, tr("Thumbnails (shared freedesktop cache)"));
                 });
                 ui.end_row();
-                ui.label("Transfers");
+                ui.label(tr("Transfers"));
                 ui.vertical(|ui| {
-                    egui::ComboBox::from_id_salt("conflict").selected_text(format!("On conflict: {}", c.conflict.label())).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("conflict").selected_text(trf("On conflict: {}", &[&c.conflict.label()])).show_ui(ui, |ui| {
                         for k in [Conflict::Ask, Conflict::Overwrite, Conflict::Skip, Conflict::Rename, Conflict::Newer] {
                             ui.selectable_value(&mut c.conflict, k, k.label());
                         }
                     });
-                    ui.checkbox(&mut c.open_transfer_window, "Show the transfer window for long copies");
-                    ui.checkbox(&mut c.notify, "Desktop notification for long transfers");
-                    ui.checkbox(&mut c.confirm_delete, "Ask before deleting permanently");
+                    ui.checkbox(&mut c.open_transfer_window, tr("Show the transfer window for long copies"));
+                    ui.checkbox(&mut c.notify, tr("Desktop notification for long transfers"));
+                    ui.checkbox(&mut c.confirm_delete, tr("Ask before deleting permanently"));
                 });
                 ui.end_row();
-                ui.label("Terminal");
-                ui.add(egui::TextEdit::singleline(&mut c.terminal).hint_text("$TERMINAL or the first one found"));
+                ui.label(tr("Terminal"));
+                ui.add(egui::TextEdit::singleline(&mut c.terminal).hint_text(tr("$TERMINAL or the first one found")));
                 ui.end_row();
-                ui.label("Start");
-                ui.checkbox(&mut c.restore_session, "Reopen the tabs of the last session");
-                ui.checkbox(&mut c.stay_in_memory, "Stay in memory after the window closes (the next window opens at once)");
+                ui.label(tr("Start"));
+                ui.checkbox(&mut c.restore_session, tr("Reopen the tabs of the last session"));
+                ui.checkbox(&mut c.stay_in_memory, tr("Stay in memory after the window closes (the next window opens at once)"));
                 ui.end_row();
             });
         });
@@ -921,14 +938,14 @@ impl App {
         }
         let mut open = true;
         let pal = self.pal;
-        egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new(tr("Keyboard shortcuts")).id(egui::Id::unique("keyboard-shortcuts")).open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
                 for (group, keys) in KEYS {
-                    ui.label(RichText::new(*group).strong().color(pal.accent));
+                    ui.label(RichText::new(tr(group)).strong().color(pal.accent));
                     egui::Grid::new(group).num_columns(2).spacing([20.0, 4.0]).show(ui, |ui| {
                         for (k, what) in *keys {
                             ui.label(RichText::new(*k).monospace().color(pal.t_yellow));
-                            ui.label(*what);
+                            ui.label(tr(what));
                             ui.end_row();
                         }
                     });
@@ -940,7 +957,8 @@ impl App {
     }
 }
 
-const KEYS: &[(&str, &[(&str, &str)])] = &[
+/// The keyboard help: group titles and descriptions are translated where they are drawn.
+pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "Navigate",
         &[
@@ -997,36 +1015,48 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
     ("Window", &[("Ctrl+J", "Transfers"), ("Ctrl+, ", "Settings"), ("Ctrl+= / Ctrl+- / Ctrl+0", "Interface size"), ("F1, ?", "This help")]),
 ];
 
-/// The icon of a context menu row (the glyphs rynas's menus show).
+/// The context menu rows and their icons (the glyphs rynas's menus show). The rows are
+/// named by their English label, translated only where the row is drawn.
+pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
+    ("Open", "\u{f0142}"),
+    ("Open in new tab", "\u{f0415}"),
+    ("Open with…", "\u{f03cc}"),
+    ("Edit", "\u{f03ed}"),
+    ("Quick preview", "\u{f06d0}"),
+    ("Cut", "\u{f0190}"),
+    ("Copy", "\u{f018f}"),
+    ("Copy to other pane", "\u{f018f}"),
+    ("Copy to…", "\u{f018f}"),
+    ("Paste", "\u{f0192}"),
+    ("Paste into folder", "\u{f0192}"),
+    ("Paste with verification", "\u{f0cc8}"),
+    ("Move to other pane", "\u{f0054}"),
+    ("Move to…", "\u{f0054}"),
+    ("Copy path", "\u{f0339}"),
+    ("Rename…", "\u{f0cb6}"),
+    ("Rename all…", "\u{f0cb6}"),
+    ("Compress to zip…", "\u{f120e}"),
+    ("Extract here", "\u{f03d5}"),
+    ("Extract to folder", "\u{f03d5}"),
+    ("Add to favorites", "\u{f04d2}"),
+    ("Remove from favorites", "\u{f04d2}"),
+    ("Analyze space", "\u{f07af}"),
+    ("Open terminal here", "\u{f018d}"),
+    ("Properties", "\u{f02fd}"),
+    ("Move to trash", "\u{f0a7a}"),
+    ("Delete permanently", "\u{f0a7a}"),
+    ("Empty the trash", "\u{f0a7a}"),
+    ("Restore", "\u{f099b}"),
+    ("New folder…", "\u{f0b9d}"),
+    ("New file…", "\u{f0eed}"),
+    ("Select all", "\u{f0486}"),
+    ("Select by pattern…", "\u{f0233}"),
+    ("Show hidden files", "\u{f06d0}"),
+    ("Hide hidden files", "\u{f06d1}"),
+    ("Reload", "\u{f0450}"),
+];
+
+/// The icon of a context menu row, by its English label.
 fn menu_icon(label: &str) -> &'static str {
-    match label {
-        "Open" => "\u{f0142}",
-        "Open in new tab" => "\u{f0415}",
-        "Open with…" => "\u{f03cc}",
-        "Edit" => "\u{f03ed}",
-        "Quick preview" => "\u{f06d0}",
-        "Cut" => "\u{f0190}",
-        "Copy" | "Copy to other pane" | "Copy to…" => "\u{f018f}",
-        "Paste" | "Paste into folder" => "\u{f0192}",
-        "Paste with verification" => "\u{f0cc8}",
-        "Move to other pane" | "Move to…" => "\u{f0054}",
-        "Copy path" => "\u{f0339}",
-        "Rename…" | "Rename all…" => "\u{f0cb6}",
-        "Compress to zip…" => "\u{f120e}",
-        "Extract here" | "Extract to folder" => "\u{f03d5}",
-        "Add to favorites" | "Remove from favorites" => "\u{f04d2}",
-        "Analyze space" => "\u{f07af}",
-        "Open terminal here" => "\u{f018d}",
-        "Properties" => "\u{f02fd}",
-        "Move to trash" | "Delete permanently" | "Empty the trash" => "\u{f0a7a}",
-        "Restore" => "\u{f099b}",
-        "New folder…" => "\u{f0b9d}",
-        "New file…" => "\u{f0eed}",
-        "Select all" => "\u{f0486}",
-        "Select by pattern…" => "\u{f0233}",
-        "Show hidden files" => "\u{f06d0}",
-        "Hide hidden files" => "\u{f06d1}",
-        "Reload" => "\u{f0450}",
-        _ => "",
-    }
+    MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, g)| *g).unwrap_or("")
 }

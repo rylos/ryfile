@@ -89,7 +89,7 @@ impl Usb {
 /// A transfer the timeout cancelled says so.
 fn timed_out(e: nusb::transfer::TransferError) -> io::Error {
     match e {
-        nusb::transfer::TransferError::Cancelled => io::Error::new(io::ErrorKind::TimedOut, "the device did not answer in time"),
+        nusb::transfer::TransferError::Cancelled => io::Error::new(io::ErrorKind::TimedOut, t!("the device did not answer in time")),
         nusb::transfer::TransferError::Disconnected => io::Error::from_raw_os_error(libc::ENODEV),
         e => io::Error::from(e),
     }

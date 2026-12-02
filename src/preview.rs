@@ -2,6 +2,7 @@
 //! the facts of anything else. Loaded on a thread; ←/→ move to the next item.
 
 use crate::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+use crate::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
@@ -84,7 +85,7 @@ fn load_remote(path: &Path, dark: bool) -> Loaded {
         let l = crate::vfs::list(path);
         return match l.error {
             Some(err) => Loaded::Nothing(err),
-            None => Loaded::Nothing(format!("Folder with {} items", l.entries.len())),
+            None => Loaded::Nothing(trf("Folder with {} items", &[&l.entries.len()])),
         };
     }
     if crate::icons::is_image(&name) {
@@ -120,7 +121,7 @@ fn load(path: &Path, dark: bool) -> Loaded {
     };
     if meta.is_dir() {
         let n = std::fs::read_dir(path).map(|r| r.count()).unwrap_or(0);
-        return Loaded::Nothing(format!("Folder with {n} items"));
+        return Loaded::Nothing(trf("Folder with {} items", &[&n]));
     }
     if crate::icons::is_image(&name) {
         let img = image::ImageReader::open(path).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.decode().ok());
@@ -133,7 +134,7 @@ fn load(path: &Path, dark: bool) -> Loaded {
             let size = [rgba.width() as usize, rgba.height() as usize];
             return Loaded::Image(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), w, h);
         }
-        return Loaded::Nothing("This image cannot be decoded".into());
+        return Loaded::Nothing(tr("This image cannot be decoded").into());
     }
     // text: anything that reads as UTF-8 in its first megabyte
     let mut buf = Vec::new();
@@ -152,7 +153,7 @@ fn load(path: &Path, dark: bool) -> Loaded {
     if facts.is_empty() {
         Loaded::Nothing(format!("{} · {}", crate::fsx::human(meta.len()), crate::open::mime_of(path, false)))
     } else {
-        Loaded::Nothing(facts.into_iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n"))
+        Loaded::Nothing(facts.into_iter().map(|(k, v)| format!("{}: {v}", tr(&k))).collect::<Vec<_>>().join("\n"))
     }
 }
 

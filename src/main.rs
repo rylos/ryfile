@@ -1,12 +1,21 @@
 //! ryfile: a fast file manager for the Linux desktop, in pure Rust. The desktop
 //! sibling of the rynas file manager.
 
-/// A message (English).
+/// A message, written in English and shown in the interface language (see `i18n`).
+/// `{}` placeholders take the values in order; a text that captures variables by name
+/// (`{name}`) cannot be looked up and stays English.
 macro_rules! t {
-    ($($arg:tt)*) => { format!($($arg)*) };
+    ($fmt:literal) => {{
+        let en: &'static str = $fmt;
+        if en.contains('{') { std::fmt::format(format_args!($fmt)) } else { $crate::i18n::tr(en).to_string() }
+    }};
+    ($fmt:literal, $($arg:expr),+ $(,)?) => {
+        $crate::i18n::trf($fmt, &[$(&$arg),+])
+    };
 }
 
 mod app;
+mod assoc_ui;
 mod clip;
 mod config;
 mod conns;
@@ -14,11 +23,14 @@ mod devices;
 mod dialogs;
 mod editor;
 mod fsx;
+mod i18n;
+mod i18n_it;
 mod icons;
 mod info;
 mod instance;
 mod jobs;
 mod media;
+mod mimeassoc;
 #[allow(dead_code)]
 mod mtp;
 mod open;
@@ -38,6 +50,8 @@ mod transfers;
 mod trash;
 mod ui;
 mod vfs;
+#[allow(dead_code)]
+mod widgets;
 mod zip;
 
 use eframe::egui;

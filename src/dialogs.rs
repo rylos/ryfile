@@ -3,6 +3,7 @@
 
 use crate::app::{App, Dialog, plural};
 use crate::egui::{self, RichText, Vec2};
+use crate::i18n::{tr, trc, trf};
 use crate::jobs::{Op, Spec};
 use crate::rename::Case;
 use std::path::PathBuf;
@@ -49,21 +50,21 @@ impl ConnForm {
         c.user = c.user.trim().to_string();
         c.path = c.path.trim().trim_matches('/').to_string();
         if c.host.is_empty() {
-            return Err("Type the server's name or address".into());
+            return Err(tr("Type the server's name or address").into());
         }
-        c.port = if self.port.trim().is_empty() { 0 } else { self.port.trim().parse().map_err(|_| "The port is a number".to_string())? };
+        c.port = if self.port.trim().is_empty() { 0 } else { self.port.trim().parse().map_err(|_| tr("The port is a number").to_string())? };
         if c.name.is_empty() {
-            c.name = if c.kind == crate::conns::Kind::Smb && !c.path.is_empty() { format!("{} on {}", c.path.rsplit('/').next().unwrap_or(&c.path), c.host) } else { c.host.clone() };
+            c.name = if c.kind == crate::conns::Kind::Smb && !c.path.is_empty() { trf("{} on {}", &[&c.path.rsplit('/').next().unwrap_or(&c.path), &c.host]) } else { c.host.clone() };
         }
         if c.kind == crate::conns::Kind::Sftp && c.auth == "own" && !self.key_path.trim().is_empty() {
-            let text = std::fs::read_to_string(crate::fsx::expand_tilde(self.key_path.trim())).map_err(|e| format!("The key file: {}", crate::fsx::describe(&e)))?;
+            let text = std::fs::read_to_string(crate::fsx::expand_tilde(self.key_path.trim())).map_err(|e| trf("The key file: {}", &[&crate::fsx::describe(&e)]))?;
             let pass = (!self.passphrase.is_empty()).then_some(self.passphrase.as_str());
             let (private, info) = crate::remote::sftp::import_key(&text, pass)?;
             c.ssh_key = private;
             c.key_info = info;
         }
         if c.kind == crate::conns::Kind::Sftp && c.auth == "own" && c.ssh_key.is_empty() {
-            return Err("Choose the private key file".into());
+            return Err(tr("Choose the private key file").into());
         }
         if self.forget_key {
             c.host_key.clear();
@@ -135,64 +136,64 @@ impl App {
             match &mut dialog {
                 Dialog::None => {}
                 Dialog::NewFolder { dir, name, file, fresh } => {
-                    ui.heading(if *file { "New file" } else { "New folder" });
+                    ui.heading(if *file { tr("New file") } else { tr("New folder") });
                     let r = name_field(ui, name, fresh, *file);
                     let ok = r.lost_focus() && enter(ui);
                     ui.horizontal(|ui| {
-                        if ui.button("Create").clicked() || ok {
+                        if ui.button(tr("Create")).clicked() || ok {
                             let (d, n, f) = (dir.clone(), name.clone(), *file);
                             self.create(d, n, f);
                             done = Done::Close;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                     });
                 }
                 Dialog::ConfirmDelete { paths } => {
-                    ui.heading("Delete permanently?");
+                    ui.heading(tr("Delete permanently?"));
                     let what = if paths.len() == 1 {
-                        format!("“{}”", paths[0].file_name().unwrap_or_default().to_string_lossy())
+                        trf("“{}”", &[&paths[0].file_name().unwrap_or_default().to_string_lossy()])
                     } else {
                         plural(paths.len(), "item", "items")
                     };
-                    ui.label(format!("{what} will be deleted for good: they do not go to the trash."));
+                    ui.label(trf("{} will be deleted for good: they do not go to the trash.", &[&what]));
                     ui.horizontal(|ui| {
-                        let del = ui.add(egui::Button::new(RichText::new("Delete").color(pal.crit)).stroke(egui::Stroke::new(1.0, pal.crit)));
+                        let del = ui.add(egui::Button::new(RichText::new(tr("Delete")).color(pal.crit)).stroke(egui::Stroke::new(1.0, pal.crit)));
                         if del.clicked() || enter(ui) {
                             let p = paths.clone();
                             self.delete_confirmed(p);
                             done = Done::Close;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                     });
                 }
                 Dialog::ConfirmEmptyTrash => {
-                    ui.heading("Empty the trash?");
-                    ui.label("Everything in the trash is deleted for good, on every drive.");
+                    ui.heading(tr("Empty the trash?"));
+                    ui.label(tr("Everything in the trash is deleted for good, on every drive."));
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Empty").color(pal.crit)).stroke(egui::Stroke::new(1.0, pal.crit))).clicked() {
-                            self.toast("Emptying the trash…", false);
+                        if ui.add(egui::Button::new(RichText::new(tr("Empty")).color(pal.crit)).stroke(egui::Stroke::new(1.0, pal.crit))).clicked() {
+                            self.toast(tr("Emptying the trash…"), false);
                             self.in_background(|| match crate::trash::empty() {
-                                Ok(()) => vec![crate::app::BgDone::Toast("The trash is empty".into(), false), crate::app::BgDone::Reload],
+                                Ok(()) => vec![crate::app::BgDone::Toast(tr("The trash is empty").into(), false), crate::app::BgDone::Reload],
                                 Err(e) => vec![crate::app::BgDone::Toast(e, true), crate::app::BgDone::Reload],
                             });
                             done = Done::Close;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                     });
                 }
                 Dialog::Compress { paths, dir, name, fresh } => {
-                    ui.heading("Compress to zip");
+                    ui.heading(tr("Compress to zip"));
                     ui.label(plural(paths.len(), "item", "items"));
                     let r = name_field(ui, name, fresh, true);
                     let ok = r.lost_focus() && enter(ui);
                     ui.horizontal(|ui| {
-                        if ui.button("Compress").clicked() || ok {
+                        if ui.button(tr("Compress")).clicked() || ok {
                             let mut n = name.trim().to_string();
                             if !n.to_lowercase().ends_with(".zip") {
                                 n.push_str(".zip");
@@ -202,32 +203,32 @@ impl App {
                             self.start_job(spec);
                             done = Done::Close;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                     });
                 }
                 Dialog::SelectPattern { add, pattern, fresh } => {
-                    ui.heading(if *add { "Select by pattern" } else { "Deselect by pattern" });
-                    ui.label(RichText::new("Wildcards * and ?, several patterns separated by ;").color(pal.subtle));
+                    ui.heading(if *add { tr("Select by pattern") } else { tr("Deselect by pattern") });
+                    ui.label(RichText::new(tr("Wildcards * and ?, several patterns separated by ;")).color(pal.subtle));
                     let r = name_field(ui, pattern, fresh, false);
                     let ok = r.lost_focus() && enter(ui);
                     ui.horizontal(|ui| {
-                        if ui.button(if *add { "Select" } else { "Deselect" }).clicked() || ok {
+                        if ui.button(if *add { tr("Select") } else { tr("Deselect") }).clicked() || ok {
                             let (p, a) = (pattern.clone(), *add);
                             self.pane_mut().select_pattern(&p, a);
                             done = Done::Close;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                     });
                 }
                 Dialog::Connect(f) => {
-                    ui.heading(if f.editing { "Edit connection" } else { "Connect to server" });
+                    ui.heading(if f.editing { tr("Edit connection") } else { tr("Connect to server") });
                     if !f.editing {
-                        ui.label(RichText::new("An address fills in the fields: smb://server/share, \\\\server\\share, sftp://user@host:port/path").color(pal.subtle));
-                        let r = ui.add_sized([480.0, 26.0], egui::TextEdit::singleline(&mut f.address).hint_text("smb://server/share  or  sftp://user@host/path"));
+                        ui.label(RichText::new(tr("An address fills in the fields: smb://server/share, \\\\server\\share, sftp://user@host:port/path")).color(pal.subtle));
+                        let r = ui.add_sized([480.0, 26.0], egui::TextEdit::singleline(&mut f.address).hint_text(tr("smb://server/share  or  sftp://user@host/path")));
                         if r.changed()
                             && let Some(c) = crate::conns::parse_address(&f.address)
                         {
@@ -237,69 +238,69 @@ impl App {
                         }
                     }
                     egui::Grid::new("conn-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                        ui.label("Type");
+                        ui.label(tr("Type"));
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut f.conn.kind, crate::conns::Kind::Smb, "SMB (Windows, Samba, NAS)");
+                            ui.selectable_value(&mut f.conn.kind, crate::conns::Kind::Smb, tr("SMB (Windows, Samba, NAS)"));
                             ui.selectable_value(&mut f.conn.kind, crate::conns::Kind::Sftp, "SFTP (SSH)");
                         });
                         ui.end_row();
-                        ui.label("Name");
-                        ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.name).hint_text("as shown in the sidebar"));
+                        ui.label(tr("Name"));
+                        ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.name).hint_text(tr("as shown in the sidebar")));
                         ui.end_row();
-                        ui.label("Server");
+                        ui.label(tr("Server"));
                         ui.horizontal(|ui| {
-                            ui.add_sized([240.0, 24.0], egui::TextEdit::singleline(&mut f.conn.host).hint_text("name or address"));
-                            ui.label("Port");
+                            ui.add_sized([240.0, 24.0], egui::TextEdit::singleline(&mut f.conn.host).hint_text(tr("name or address")));
+                            ui.label(tr("Port"));
                             let hint = if f.conn.kind == crate::conns::Kind::Smb { "445" } else { "22" };
                             ui.add_sized([56.0, 24.0], egui::TextEdit::singleline(&mut f.port).hint_text(hint));
                         });
                         ui.end_row();
-                        ui.label(if f.conn.kind == crate::conns::Kind::Smb { "Share/folder" } else { "Folder" });
-                        let hint = if f.conn.kind == crate::conns::Kind::Smb { "empty: the list of shares" } else { "empty: the home folder" };
+                        ui.label(if f.conn.kind == crate::conns::Kind::Smb { tr("Share/folder") } else { tr("Folder") });
+                        let hint = if f.conn.kind == crate::conns::Kind::Smb { tr("empty: the list of shares") } else { tr("empty: the home folder") };
                         ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.path).hint_text(hint));
                         ui.end_row();
                         if f.conn.kind == crate::conns::Kind::Smb {
-                            ui.label("Domain");
-                            ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.domain).hint_text("optional"));
+                            ui.label(tr("Domain"));
+                            ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.domain).hint_text(tr("optional")));
                             ui.end_row();
                         }
-                        ui.label("User");
-                        let hint = if f.conn.kind == crate::conns::Kind::Sftp { "empty: from ~/.ssh/config, or yours" } else { "empty: guest" };
+                        ui.label(tr("User"));
+                        let hint = if f.conn.kind == crate::conns::Kind::Sftp { tr("empty: from ~/.ssh/config, or yours") } else { tr("empty: guest") };
                         ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.user).hint_text(hint));
                         ui.end_row();
                         if f.conn.kind == crate::conns::Kind::Sftp {
-                            ui.label("Log in with");
+                            ui.label(tr("Log in with"));
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut f.conn.auth, "auto".to_string(), "Agent and ~/.ssh keys");
-                                ui.selectable_value(&mut f.conn.auth, "password".to_string(), "Password");
-                                ui.selectable_value(&mut f.conn.auth, "own".to_string(), "A key file");
+                                ui.selectable_value(&mut f.conn.auth, "auto".to_string(), tr("Agent and ~/.ssh keys"));
+                                ui.selectable_value(&mut f.conn.auth, "password".to_string(), tr("Password"));
+                                ui.selectable_value(&mut f.conn.auth, "own".to_string(), tr("A key file"));
                             });
                             ui.end_row();
                             if f.conn.auth == "own" {
-                                ui.label("Key file");
+                                ui.label(tr("Key file"));
                                 ui.vertical(|ui| {
-                                    ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.key_path).hint_text(if f.conn.key_info.is_empty() { "~/.ssh/id_ed25519" } else { "keep the imported key" }));
+                                    ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.key_path).hint_text(if f.conn.key_info.is_empty() { "~/.ssh/id_ed25519" } else { tr("keep the imported key") }));
                                     if !f.conn.key_info.is_empty() {
                                         ui.label(RichText::new(&f.conn.key_info).small().color(pal.subtle));
                                     }
                                 });
                                 ui.end_row();
-                                ui.label("Passphrase");
-                                ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.passphrase).password(true).hint_text("if the key has one"));
+                                ui.label(tr("Passphrase"));
+                                ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.passphrase).password(true).hint_text(tr("if the key has one")));
                                 ui.end_row();
                             }
                         }
                         if f.conn.kind == crate::conns::Kind::Smb || f.conn.auth != "own" {
-                            ui.label("Password");
-                            let hint = if f.conn.kind == crate::conns::Kind::Sftp && f.conn.auth == "auto" { "used when no key is accepted (and as passphrase)" } else { "kept encrypted" };
+                            ui.label(tr("Password"));
+                            let hint = if f.conn.kind == crate::conns::Kind::Sftp && f.conn.auth == "auto" { tr("used when no key is accepted (and as passphrase)") } else { tr("kept encrypted") };
                             ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut f.conn.password).password(true).hint_text(hint));
                             ui.end_row();
                         }
                         if f.conn.kind == crate::conns::Kind::Sftp && !f.conn.host_key.is_empty() {
-                            ui.label("Server key");
+                            ui.label(tr("Server key"));
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(&f.conn.host_key).small().color(pal.subtle));
-                                ui.checkbox(&mut f.forget_key, "Forget it (the server's key changed on purpose)");
+                                ui.checkbox(&mut f.forget_key, tr("Forget it (the server's key changed on purpose)"));
                             });
                             ui.end_row();
                         }
@@ -313,7 +314,7 @@ impl App {
                     if f.test.is_some() {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Connecting…");
+                            ui.label(tr("Connecting…"));
                         });
                     } else if let Some(t) = &f.tested {
                         match t {
@@ -326,7 +327,7 @@ impl App {
                     }
                     if !f.editing {
                         let imp = importable();
-                        if !imp.is_empty() && ui.link(format!("Import {} from the bookmarks of the other file managers", plural(imp.len(), "server", "servers"))).clicked() {
+                        if !imp.is_empty() && ui.link(trf("Import {} from the bookmarks of the other file managers", &[&plural(imp.len(), "server", "servers")])).clicked() {
                             let mut all = crate::vfs::connections();
                             for (mut c, _) in imp {
                                 c.id = crate::conns::new_id();
@@ -340,7 +341,7 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         let ok = enter(ui) && f.test.is_none();
-                        if ui.button(if f.editing { "Save" } else { "Connect" }).clicked() || ok {
+                        if ui.button(if f.editing { tr("Save") } else { tr("Connect") }).clicked() || ok {
                             match f.built() {
                                 Ok(c) => {
                                     let mut all = crate::vfs::connections();
@@ -361,7 +362,7 @@ impl App {
                                 Err(e) => f.error = Some(e),
                             }
                         }
-                        if ui.add_enabled(f.test.is_none(), egui::Button::new("Test")).clicked() {
+                        if ui.add_enabled(f.test.is_none(), egui::Button::new(tr("Test"))).clicked() {
                             match f.built() {
                                 Ok(c) => {
                                     f.error = None;
@@ -373,7 +374,7 @@ impl App {
                                         use crate::remote::Connect;
                                         let r = c.connect().and_then(|fs| {
                                             let parts: Vec<String> = c.path.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
-                                            fs.list(&parts).map(|v| format!("Connected: {} items there", v.len()))
+                                            fs.list(&parts).map(|v| trf("Connected: {} items there", &[&v.len()]))
                                         });
                                         let _ = tx.send(r.map_err(|e| crate::vfs::describe(&e)));
                                         ctx.request_repaint();
@@ -382,13 +383,13 @@ impl App {
                                 Err(e) => f.error = Some(e),
                             }
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                         if f.editing {
                             ui.add_space(30.0);
                             if f.confirm_delete {
-                                if ui.add(egui::Button::new(RichText::new("Really remove").color(pal.crit)).stroke(egui::Stroke::new(1.0, pal.crit))).clicked() {
+                                if ui.add(egui::Button::new(RichText::new(tr("Really remove")).color(pal.crit)).stroke(egui::Stroke::new(1.0, pal.crit))).clicked() {
                                     let id = f.conn.id.clone();
                                     crate::vfs::disconnect(&id);
                                     let all: Vec<_> = crate::vfs::connections().into_iter().filter(|x| x.id != id).collect();
@@ -397,44 +398,44 @@ impl App {
                                         Err(e) => f.error = Some(crate::fsx::describe(&e)),
                                     }
                                 }
-                            } else if ui.button("Remove").clicked() {
+                            } else if ui.button(tr("Remove")).clicked() {
                                 f.confirm_delete = true;
                             }
                         }
                     });
                 }
                 Dialog::CopyTo { op, paths, dest, verify, fresh } => {
-                    ui.heading(if *op == Op::Copy { "Copy to" } else { "Move to" });
+                    ui.heading(if *op == Op::Copy { tr("Copy to") } else { tr("Move to") });
                     ui.label(plural(paths.len(), "item", "items"));
                     let r = name_field(ui, dest, fresh, false);
-                    ui.checkbox(verify, "Verify the copy (reads it back, xxh3)");
+                    ui.checkbox(verify, tr("Verify the copy (reads it back, xxh3)"));
                     let ok = r.lost_focus() && enter(ui);
                     ui.horizontal(|ui| {
-                        if ui.button(if *op == Op::Copy { "Copy" } else { "Move" }).clicked() || ok {
+                        if ui.button(if *op == Op::Copy { tr("Copy") } else { tr("Move") }).clicked() || ok {
                             let d = crate::fsx::expand_tilde(dest);
                             let spec = Spec { op: op.clone(), sources: paths.clone(), dest: d, verify: *verify, policy: self.cfg.conflict };
                             self.start_job(spec);
                             done = Done::Close;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                     });
                 }
                 Dialog::DropMenu { target, paths } => {
-                    ui.heading(format!("{} to “{}”", plural(paths.len(), "item", "items"), target.file_name().unwrap_or_default().to_string_lossy()));
+                    ui.heading(trf("{} to “{}”", &[&plural(paths.len(), "item", "items"), &target.file_name().unwrap_or_default().to_string_lossy()]));
                     ui.horizontal(|ui| {
                         let mut pick = None;
-                        if ui.button("Move here").clicked() {
+                        if ui.button(tr("Move here")).clicked() {
                             pick = Some((Op::Move, false));
                         }
-                        if ui.button("Copy here").clicked() {
+                        if ui.button(tr("Copy here")).clicked() {
                             pick = Some((Op::Copy, false));
                         }
-                        if ui.button("Copy here with verification").clicked() {
+                        if ui.button(tr("Copy here with verification")).clicked() {
                             pick = Some((Op::Copy, true));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                         if let Some((op, verify)) = pick {
@@ -445,10 +446,10 @@ impl App {
                     });
                 }
                 Dialog::OpenWith { files, apps, all, filter, apps_all } => {
-                    ui.heading("Open with");
+                    ui.heading(tr("Open with"));
                     let mime = files.first().map(|f| crate::open::mime_of(f, false)).unwrap_or_default();
                     ui.label(RichText::new(&mime).color(pal.subtle));
-                    ui.add(egui::TextEdit::singleline(filter).hint_text("Filter the applications"));
+                    ui.add(egui::TextEdit::singleline(filter).hint_text(tr("Filter the applications")));
                     if *all && apps_all.is_empty() {
                         *apps_all = crate::open::all_apps();
                     }
@@ -467,44 +468,45 @@ impl App {
                         }
                     });
                     ui.horizontal(|ui| {
-                        if !*all && ui.button("All applications…").clicked() {
+                        if !*all && ui.button(tr("All applications…")).clicked() {
                             *all = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                     });
                 }
                 Dialog::BatchRename(br) => {
-                    ui.heading(format!("Rename {}", plural(br.items.len(), "item", "items")));
+                    ui.heading(trf("Rename {}", &[&plural(br.items.len(), "item", "items")]));
                     egui::Grid::new("br").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                        ui.label("Name");
+                        ui.label(tr("Name"));
                         ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut br.mask));
                         ui.end_row();
                         ui.label("");
                         ui.label(
-                            RichText::new("[N] name  [N2-5] part  [E] extension  [C] counter  [D] date  [T] time  [P] folder").size(11.5).color(pal.subtle),
+                            RichText::new(tr("[N] name  [N2-5] part  [E] extension  [C] counter  [D] date  [T] time  [P] folder")).size(11.5).color(pal.subtle),
                         );
                         ui.end_row();
-                        ui.label("Find");
+                        ui.label(tr("Find"));
                         ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut br.find));
                         ui.end_row();
-                        ui.label("Replace with");
+                        ui.label(tr("Replace with"));
                         ui.add_sized([320.0, 24.0], egui::TextEdit::singleline(&mut br.replace));
                         ui.end_row();
-                        ui.label("Case");
+                        ui.label(tr("Case"));
                         ui.horizontal(|ui| {
-                            ui.radio_value(&mut br.case, Case::Keep, "Keep");
-                            ui.radio_value(&mut br.case, Case::Lower, "lower");
-                            ui.radio_value(&mut br.case, Case::Upper, "UPPER");
-                            ui.radio_value(&mut br.case, Case::Title, "Title");
+                            ui.radio_value(&mut br.case, Case::Keep, tr("Keep"));
+                            ui.radio_value(&mut br.case, Case::Lower, tr("lower"));
+                            ui.radio_value(&mut br.case, Case::Upper, tr("UPPER"));
+                            // "Title" is also a song's title (the info panel): another translation here
+                            ui.radio_value(&mut br.case, Case::Title, trc("case", "Title"));
                         });
                         ui.end_row();
-                        ui.label("Counter");
+                        ui.label(tr("Counter"));
                         ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut br.start).prefix("from "));
-                            ui.add(egui::DragValue::new(&mut br.step).prefix("step ").range(1..=1000));
-                            ui.add(egui::DragValue::new(&mut br.digits).prefix("digits ").range(1..=8));
+                            ui.add(egui::DragValue::new(&mut br.start).prefix(tr("from ")));
+                            ui.add(egui::DragValue::new(&mut br.step).prefix(tr("step ")).range(1..=1000));
+                            ui.add(egui::DragValue::new(&mut br.digits).prefix(tr("digits ")).range(1..=8));
                         });
                         ui.end_row();
                     });
@@ -526,21 +528,21 @@ impl App {
                         ui.label(RichText::new(p).color(pal.crit));
                     }
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(problem.is_none(), egui::Button::new("Rename")).clicked() {
+                        if ui.add_enabled(problem.is_none(), egui::Button::new(tr("Rename"))).clicked() {
                             match br.apply() {
                                 Ok(pairs) => {
                                     let n = pairs.len();
                                     let sel: Vec<PathBuf> = pairs.iter().map(|(_, t)| t.clone()).collect();
                                     self.undo.push(crate::app::Undo::Renamed(pairs));
                                     self.pane_mut().select_after = Some(sel);
-                                    self.toast(format!("Renamed {}", plural(n, "item", "items")), false);
+                                    self.toast(trf("Renamed {}", &[&plural(n, "item", "items")]), false);
                                 }
                                 Err(e) => self.toast(e, true),
                             }
                             self.reload_remote();
                             done = Done::Close;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             done = Done::Close;
                         }
                     });

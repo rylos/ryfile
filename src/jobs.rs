@@ -6,6 +6,7 @@
 use crate::config::Conflict;
 use crate::egui;
 use crate::fsx;
+use crate::i18n::{tr, trf};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -284,19 +285,19 @@ impl Manager {
 fn names(sources: &[PathBuf]) -> String {
     match sources {
         [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        many => format!("{} items", many.len()),
+        many => trf("{} items", &[&many.len()]),
     }
 }
 
 fn title_of(spec: &Spec) -> String {
     let dest = spec.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| spec.dest.display().to_string());
     match &spec.op {
-        Op::Copy => format!("Copy {} to {dest}", names(&spec.sources)),
-        Op::Move => format!("Move {} to {dest}", names(&spec.sources)),
-        Op::Trash => format!("Move {} to the trash", names(&spec.sources)),
-        Op::Delete => format!("Delete {}", names(&spec.sources)),
-        Op::Compress { name } => format!("Compress {} into {name}", names(&spec.sources)),
-        Op::Extract { .. } => format!("Extract {}", names(&spec.sources)),
+        Op::Copy => trf("Copy {} to {}", &[&names(&spec.sources), &dest]),
+        Op::Move => trf("Move {} to {}", &[&names(&spec.sources), &dest]),
+        Op::Trash => trf("Move {} to the trash", &[&names(&spec.sources)]),
+        Op::Delete => trf("Delete {}", &[&names(&spec.sources)]),
+        Op::Compress { name } => trf("Compress {} into {}", &[&names(&spec.sources), name]),
+        Op::Extract { .. } => trf("Extract {}", &[&names(&spec.sources)]),
     }
 }
 
@@ -494,7 +495,7 @@ fn run(job: &Job) {
         Op::Copy | Op::Move if remote => rjobs::transfer(&mut cx),
         Op::Trash | Op::Delete if remote => rjobs::delete(&mut cx),
         Op::Compress { .. } | Op::Extract { .. } if remote => {
-            cx.error(&job.spec.dest, "Archives on a server: copy them here first".into());
+            cx.error(&job.spec.dest, tr("Archives on a server: copy them here first").into());
             Ok(())
         }
         Op::Copy | Op::Move => transfer(&mut cx),
@@ -511,7 +512,7 @@ fn run(job: &Job) {
     p.status = match result {
         Err(Stop::Cancelled) => Status::Cancelled,
         Ok(()) if p.errors.is_empty() => Status::Done,
-        Ok(()) => Status::Failed(format!("{} errors", p.errors.len())),
+        Ok(()) => Status::Failed(trf("{} errors", &[&p.errors.len()])),
     };
 }
 
@@ -557,7 +558,7 @@ fn transfer(cx: &mut Ctx) -> R<()> {
     for s in &spec.sources {
         let real = fs::canonicalize(s).unwrap_or_else(|_| s.clone());
         if (spec.dest.starts_with(s) || dest_real.starts_with(&real)) && fs::symlink_metadata(s).map(|m| m.is_dir()).unwrap_or(false) {
-            cx.error(s, "Cannot copy or move a folder into itself".into());
+            cx.error(s, tr("Cannot copy or move a folder into itself").into());
             return Ok(());
         }
     }
@@ -566,7 +567,7 @@ fn transfer(cx: &mut Ctx) -> R<()> {
         return Ok(());
     }
     if !fsx::writable(&spec.dest) {
-        cx.error(&spec.dest, "The destination is not writable".into());
+        cx.error(&spec.dest, tr("The destination is not writable").into());
         return Ok(());
     }
     scan(cx, &spec.sources)?;
@@ -574,7 +575,7 @@ fn transfer(cx: &mut Ctx) -> R<()> {
     let dest_dev = fs::metadata(&spec.dest).map(|m| m.dev()).ok();
     for src in &spec.sources {
         let Ok(sm) = fs::symlink_metadata(src) else {
-            cx.error(src, "No longer exists".into());
+            cx.error(src, tr("No longer exists").into());
             continue;
         };
         let name = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -597,7 +598,7 @@ fn transfer(cx: &mut Ctx) -> R<()> {
         if moving && ok {
             match crate::trash::remove_tree(src) {
                 Ok(()) => {}
-                Err(e) => cx.error(src, format!("Copied, but the original could not be removed: {}", fsx::describe(&e))),
+                Err(e) => cx.error(src, trf("Copied, but the original could not be removed: {}", &[&fsx::describe(&e)])),
             }
         }
     }
@@ -680,13 +681,13 @@ fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
 fn clear_target(cx: &mut Ctx, src: &Path, dst: &Path) -> bool {
     let (s, d) = (fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf()), fs::canonicalize(dst).unwrap_or_else(|_| dst.to_path_buf()));
     if s.starts_with(&d) {
-        cx.error(src, "Cannot overwrite a folder that contains the item itself".into());
+        cx.error(src, tr("Cannot overwrite a folder that contains the item itself").into());
         return false;
     }
     match crate::trash::trash(dst) {
         Ok(_) => true,
         Err(e) => {
-            cx.error(dst, format!("The existing item could not be moved to the trash: {e}"));
+            cx.error(dst, trf("The existing item could not be moved to the trash: {}", &[&e]));
             false
         }
     }
@@ -815,7 +816,7 @@ fn copy_tree(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
         return Ok(true);
     }
     if !ft.is_file() {
-        cx.error(src, "Special files (devices, sockets, pipes) are not copied".into());
+        cx.error(src, tr("Special files (devices, sockets, pipes) are not copied").into());
         cx.p().done_files += 1;
         return Ok(false);
     }
@@ -904,7 +905,7 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
         }
         if !same {
             let _ = fs::remove_file(&part);
-            cx.error(src, "Verification failed: the copy differs from the original".into());
+            cx.error(src, tr("Verification failed: the copy differs from the original").into());
             return Ok(false);
         }
     }
@@ -1223,7 +1224,7 @@ fn extract(cx: &mut Ctx, into_folder: bool) -> R<()> {
             Ok(c) => c,
             Err(e) => {
                 let _ = fs::remove_dir(&staging);
-                cx.error(a, format!("Cannot start the extractor: {}", fsx::describe(&e)));
+                cx.error(a, trf("Cannot start the extractor: {}", &[&fsx::describe(&e)]));
                 continue;
             }
         };
@@ -1258,9 +1259,9 @@ fn extract(cx: &mut Ctx, into_folder: bool) -> R<()> {
         let err = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
         if !ok {
             let _ = crate::trash::remove_tree(&staging);
-            let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the extractor failed").trim().to_string();
+            let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(tr("the extractor failed")).trim().to_string();
             let msg = if msg.to_lowercase().contains("passw") || msg.to_lowercase().contains("encrypt") {
-                "The archive is protected by a password".into()
+                tr("The archive is protected by a password").into()
             } else {
                 msg
             };

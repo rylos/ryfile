@@ -1,6 +1,7 @@
 //! Preferences and the session, in ~/.config/ryfile/config.toml.
 
 use crate::fsx::SortKey;
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -28,11 +29,11 @@ pub enum Conflict {
 impl Conflict {
     pub fn label(self) -> &'static str {
         match self {
-            Conflict::Ask => "Ask",
-            Conflict::Overwrite => "Overwrite",
-            Conflict::Skip => "Skip",
-            Conflict::Rename => "Keep both",
-            Conflict::Newer => "Replace if newer",
+            Conflict::Ask => tr("Ask"),
+            Conflict::Overwrite => tr("Overwrite"),
+            Conflict::Skip => tr("Skip"),
+            Conflict::Rename => tr("Keep both"),
+            Conflict::Newer => tr("Replace if newer"),
         }
     }
 }
@@ -40,6 +41,8 @@ impl Conflict {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// the interface language: "en" or "it"
+    pub language: String,
     pub theme: ThemeChoice,
     pub ui_scale: f32,
     pub show_hidden: bool,
@@ -88,6 +91,7 @@ pub struct SessionTab {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            language: "en".into(),
             theme: ThemeChoice::Dark,
             ui_scale: 1.0,
             show_hidden: false,

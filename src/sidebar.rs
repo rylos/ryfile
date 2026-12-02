@@ -4,6 +4,7 @@
 use crate::app::App;
 use crate::egui::{self, Align2, CornerRadius, FontFamily, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use crate::fsx;
+use crate::i18n::{tr, trf};
 use crate::pane::{DragPayload, Loc};
 use crate::ui::*;
 use std::path::PathBuf;
@@ -35,16 +36,16 @@ impl App {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    section(ui, "Places", &pal);
+                    section(ui, tr("Places"), &pal);
                     let home = fsx::home();
-                    item(ui, G_HOME, "Home", Some(Loc::Dir(home.clone())), &current, &pal, &mut clicks, None, None);
+                    item(ui, G_HOME, tr("Home"), Some(Loc::Dir(home.clone())), &current, &pal, &mut clicks, None, None);
                     for (name, p) in self.user_dirs.clone() {
                         let g = crate::icons::folder_glyph(&name);
                         item(ui, g, &name, Some(Loc::Dir(p)), &current, &pal, &mut clicks, None, None);
                     }
                     let tg = if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL };
-                    item(ui, tg, "Trash", Some(Loc::Trash), &current, &pal, &mut clicks, None, Some(Click::EmptyTrash));
-                    item(ui, G_ROOT, "Root", Some(Loc::Dir(PathBuf::from("/"))), &current, &pal, &mut clicks, None, None);
+                    item(ui, tg, tr("Trash"), Some(Loc::Trash), &current, &pal, &mut clicks, None, Some(Click::EmptyTrash));
+                    item(ui, G_ROOT, tr("Root"), Some(Loc::Dir(PathBuf::from("/"))), &current, &pal, &mut clicks, None, None);
 
                     let favs: Vec<(PathBuf, String, bool)> = self
                         .cfg
@@ -55,7 +56,7 @@ impl App {
                         .collect();
                     if !favs.is_empty() {
                         ui.add_space(10.0);
-                        section(ui, "Favorites", &pal);
+                        section(ui, tr("Favorites"), &pal);
                         for (p, label, ours) in favs {
                             let g = crate::icons::folder_glyph(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                             let exists = self.fav_ok.get(&p).copied().unwrap_or(true);
@@ -65,7 +66,7 @@ impl App {
                     }
                     // the remote servers (SMB, SFTP)
                     ui.add_space(10.0);
-                    section(ui, "Network", &pal);
+                    section(ui, tr("Network"), &pal);
                     for c in crate::vfs::connections() {
                         let connected = crate::vfs::is_connected(&c.id);
                         let extra = connected.then(|| Click::Disconnect(c.id.clone()));
@@ -79,11 +80,11 @@ impl App {
                         }
                         let r = r.on_hover_text(c.uri());
                         r.context_menu(|ui| {
-                            if ui.button("Edit connection…").clicked() {
+                            if ui.button(tr("Edit connection…")).clicked() {
                                 clicks.push(Click::EditConn(c.id.clone()));
                                 ui.close();
                             }
-                            if connected && ui.button("Disconnect").clicked() {
+                            if connected && ui.button(tr("Disconnect")).clicked() {
                                 clicks.push(Click::Disconnect(c.id.clone()));
                                 ui.close();
                             }
@@ -100,16 +101,16 @@ impl App {
                         if r.middle_clicked() {
                             clicks.push(Click::OpenConn(c.id.clone(), true));
                         }
-                        r.on_hover_text(if connected { "Phone or camera on USB (MTP)" } else { "Phone or camera on USB (MTP): click to open; unlock it and allow file transfer" });
+                        r.on_hover_text(if connected { tr("Phone or camera on USB (MTP)") } else { tr("Phone or camera on USB (MTP): click to open; unlock it and allow file transfer") });
                     }
-                    let r = item(ui, G_PLUS, "Connect to server…", None, &current, &pal, &mut clicks, None, None);
+                    let r = item(ui, G_PLUS, tr("Connect to server…"), None, &current, &pal, &mut clicks, None, None);
                     if r.clicked() {
                         clicks.push(Click::NewConn);
                     }
                     let devices = self.devices.clone();
                     if !devices.is_empty() {
                         ui.add_space(10.0);
-                        section(ui, "Devices", &pal);
+                        section(ui, tr("Devices"), &pal);
                         for d in devices {
                             let g = if d.network {
                                 G_NET
@@ -129,7 +130,7 @@ impl App {
                                     if r.clicked() {
                                         clicks.push(Click::Mount(dev.clone()));
                                     }
-                                    r.on_hover_text(format!("{dev} · {} · not mounted: click to mount", d.fstype));
+                                    r.on_hover_text(trf("{} · {} · not mounted: click to mount", &[dev, &d.fstype]));
                                 }
                                 _ => {}
                             }
@@ -144,10 +145,10 @@ impl App {
                 Click::Go(l) => self.navigate(l),
                 Click::NewTab(l) => self.add_tab(l, None),
                 Click::Mount(dev) => {
-                    self.toast(format!("Mounting {dev}…"), false);
+                    self.toast(trf("Mounting {}…", &[&dev]), false);
                     self.in_background(move || match crate::devices::mount(&dev) {
                         Ok(p) => vec![crate::app::BgDone::Reload, crate::app::BgDone::Navigate(p)],
-                        Err(e) => vec![crate::app::BgDone::Toast(format!("Cannot mount {dev}: {e}"), true)],
+                        Err(e) => vec![crate::app::BgDone::Toast(trf("Cannot mount {}: {}", &[&dev, &e]), true)],
                     });
                 }
                 Click::Unmount(dev, power) => {
@@ -162,7 +163,7 @@ impl App {
                         }
                     }
                     self.in_background(move || match crate::devices::unmount(&dev, power) {
-                        Ok(()) => vec![crate::app::BgDone::Toast("The drive can be removed safely".into(), false), crate::app::BgDone::Reload],
+                        Ok(()) => vec![crate::app::BgDone::Toast(tr("The drive can be removed safely").into(), false), crate::app::BgDone::Reload],
                         Err(e) => vec![crate::app::BgDone::Toast(e, true)],
                     });
                 }
@@ -170,7 +171,7 @@ impl App {
                 Click::OpenConn(id, new_tab) => {
                     let name = crate::vfs::connection(&id).map(|c| c.name).unwrap_or_default();
                     if !crate::vfs::is_connected(&id) {
-                        self.toast(format!("Connecting to {name}…"), false);
+                        self.toast(trf("Connecting to {}…", &[&name]), false);
                     }
                     self.in_background(move || match crate::vfs::start_of(&id) {
                         Ok(p) if new_tab => vec![crate::app::BgDone::NewTab(p)],
@@ -275,9 +276,9 @@ fn item(
         && (resp.hovered() || matches!(x, Click::Unmount(..) | Click::Disconnect(_)))
     {
         let (glyph, tip) = match x {
-            Click::Unmount(..) => (G_EJECT, "Unmount and power off"),
-            Click::Disconnect(_) => (G_EJECT, "Disconnect"),
-            Click::RemoveFavorite(_) => (G_CLOSE, "Remove from favorites"),
+            Click::Unmount(..) => (G_EJECT, tr("Unmount and power off")),
+            Click::Disconnect(_) => (G_EJECT, tr("Disconnect")),
+            Click::RemoveFavorite(_) => (G_CLOSE, tr("Remove from favorites")),
             Click::EmptyTrash => ("", ""),
             _ => ("", ""),
         };

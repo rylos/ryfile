@@ -10,6 +10,7 @@
 //! `~/.local/share/ryfile/conns.key` (0600): a copy of the configuration alone (a backup,
 //! a dotfiles repository) reveals nothing.
 
+use crate::i18n::{tr, trf};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -131,7 +132,7 @@ pub fn parse_address(text: &str) -> Option<Conn> {
     };
     let path = decode(path.trim_matches('/'));
     let name = match kind {
-        Kind::Smb if !path.is_empty() => format!("{} on {host}", path.rsplit('/').next().unwrap_or(&path)),
+        Kind::Smb if !path.is_empty() => trf("{} on {}", &[&path.rsplit('/').next().unwrap_or(&path), &host]),
         _ => host.clone(),
     };
     Some(Conn { name, kind, host, port, domain, user, auth: if kind == Kind::Sftp { "auto".into() } else { String::new() }, path, ..Default::default() })
@@ -174,10 +175,10 @@ pub fn is_remote(path: &Path) -> bool {
 /// A name valid on Windows servers too.
 pub fn valid_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
-        return Err("invalid name".into());
+        return Err(tr("invalid name").into());
     }
     if name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']) {
-        return Err("the name cannot contain \\ : * ? \" < > |".into());
+        return Err(tr("the name cannot contain \\ : * ? \" < > |").into());
     }
     Ok(())
 }
@@ -271,7 +272,7 @@ pub fn new_id() -> String {
 /// size is an error, never replaced: that would lose every password sealed with it.
 fn key_at(path: &Path, create: bool) -> io::Result<Option<[u8; 32]>> {
     match std::fs::read(path) {
-        Ok(b) => return b.try_into().map(Some).map_err(|_| io::Error::other("the connections' key is damaged")),
+        Ok(b) => return b.try_into().map(Some).map_err(|_| io::Error::other(tr("the connections' key is damaged"))),
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         Err(_) => {}
     }

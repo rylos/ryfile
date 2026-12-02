@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::conns::{self, Conn};
 use crate::fsx::{Entry, Kind, Listing};
+use crate::i18n::{tr, trf};
 use crate::remote::{self, Connect, Fs};
 
 type Slot = Arc<Mutex<Option<Box<dyn Fs>>>>;
@@ -90,7 +91,7 @@ pub fn is_connected(id: &str) -> bool {
 
 /// A new connection of its own (a transfer's).
 pub fn connect(id: &str) -> io::Result<Box<dyn Fs>> {
-    let c = connection(id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the connection no longer exists"))?;
+    let c = connection(id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, tr("the connection no longer exists")))?;
     open_conn(&c)
 }
 
@@ -101,7 +102,7 @@ pub fn with<T>(id: &str, mut f: impl FnMut(&dyn Fs) -> io::Result<T>) -> io::Res
     let mut g = slot.lock().unwrap();
     for attempt in 0..2 {
         if g.is_none() {
-            let c = connection(id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the connection no longer exists"))?;
+            let c = connection(id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, tr("the connection no longer exists")))?;
             *g = Some(open_conn(&c)?);
         }
         match f(g.as_deref().unwrap()) {
@@ -115,7 +116,7 @@ pub fn with<T>(id: &str, mut f: impl FnMut(&dyn Fs) -> io::Result<T>) -> io::Res
 /// Opens a connection; an SFTP server seen for the first time has its key remembered.
 fn open_conn(c: &Conn) -> io::Result<Box<dyn Fs>> {
     if c.kind == conns::Kind::Mtp {
-        let f = pool().mtp.read().unwrap().iter().find(|f| f.id == c.id).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the device was unplugged"))?;
+        let f = pool().mtp.read().unwrap().iter().find(|f| f.id == c.id).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, tr("the device was unplugged")))?;
         crate::mtp::desktop::open(&f)?;
     }
     if c.kind == conns::Kind::Sftp {
@@ -170,7 +171,7 @@ fn entry_of(dir: &Path, r: remote::Entry) -> Entry {
 /// The entries of a remote folder.
 pub fn list(dir: &Path) -> Listing {
     let Some((id, parts)) = split(dir) else {
-        return Listing { entries: Vec::new(), error: Some("Invalid remote path".into()) };
+        return Listing { entries: Vec::new(), error: Some(tr("Invalid remote path").into()) };
     };
     match with(&id, |fs| fs.list(&parts)) {
         Ok(v) => Listing { entries: v.into_iter().filter(|e| remote::plain_name(&e.name)).map(|e| entry_of(dir, e)).collect(), error: None },
@@ -283,7 +284,7 @@ pub fn fetch(path: &Path, max: u64) -> io::Result<PathBuf> {
     let (id, parts) = split(path).ok_or_else(bad)?;
     let e = stat(path)?;
     if e.size > max {
-        return Err(io::Error::new(io::ErrorKind::FileTooLarge, format!("{} is too big to open from the server", crate::fsx::human(e.size))));
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, trf("{} is too big to open from the server", &[&crate::fsx::human(e.size)])));
     }
     let name = parts.last().cloned().unwrap_or_default();
     let key = {
@@ -347,7 +348,7 @@ pub fn resolve_address(text: &str) -> Option<Result<PathBuf, Conn>> {
 /// Where a connection opens: its folder, or for SFTP without one the user's home on the
 /// server (asked once, then kept with the connection). Blocking: call it on a thread.
 pub fn start_of(id: &str) -> io::Result<PathBuf> {
-    let c = connection(id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the connection no longer exists"))?;
+    let c = connection(id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, tr("the connection no longer exists")))?;
     if c.kind != crate::conns::Kind::Sftp || !c.path.is_empty() {
         // the connection is opened here, so a refused login shows at once
         with(id, |_| Ok(()))?;

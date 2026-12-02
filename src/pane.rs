@@ -5,6 +5,7 @@
 use crate::config::{Config, ViewMode};
 use crate::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use crate::fsx::{self, Entry, SortKey};
+use crate::i18n::{tr, trf};
 use crate::icons;
 use crate::theme::Palette;
 use crate::thumbs::Thumbs;
@@ -38,10 +39,10 @@ impl Loc {
 
     pub fn title(&self) -> String {
         match self {
-            Loc::Dir(p) if p == &fsx::home() => "Home".into(),
+            Loc::Dir(p) if p == &fsx::home() => tr("Home").into(),
             Loc::Dir(p) if crate::vfs::is_remote(p) && crate::vfs::split(p).is_some_and(|(_, v)| v.is_empty()) => crate::vfs::conn_name(p).unwrap_or_default(),
             Loc::Dir(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
-            Loc::Trash => "Trash".into(),
+            Loc::Trash => tr("Trash").into(),
         }
     }
 }
@@ -160,7 +161,7 @@ impl Pane {
 
     pub fn title(&self) -> String {
         if let Some(q) = &self.search {
-            return format!("Search: {q}");
+            return trf("Search: {}", &[q]);
         }
         self.loc.title()
     }
@@ -566,7 +567,7 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
                         generation,
                         entries: std::mem::take(&mut batch),
                         done: true,
-                        error: Some(format!("Stopped at {SEARCH_LIMIT} results")),
+                        error: Some(trf("Stopped at {} results", &[&SEARCH_LIMIT])),
                     });
                     return;
                 }
@@ -580,7 +581,7 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
             }
         }
         if started.elapsed() > Duration::from_secs(120) {
-            let _ = tx.send(LoadMsg::Batch { generation, entries: std::mem::take(&mut batch), done: true, error: Some("Stopped after two minutes".into()) });
+            let _ = tx.send(LoadMsg::Batch { generation, entries: std::mem::take(&mut batch), done: true, error: Some(tr("Stopped after two minutes").into()) });
             return;
         }
     }
@@ -620,18 +621,18 @@ impl Pane {
             events.push(Event::Focus);
         }
         if self.loading && self.visible.is_empty() {
-            ui.painter().text(full.center(), Align2::CENTER_CENTER, "Loading…", FontId::proportional(14.0), dc.pal.subtle);
+            ui.painter().text(full.center(), Align2::CENTER_CENTER, tr("Loading…"), FontId::proportional(14.0), dc.pal.subtle);
         } else if let Some(err) = &self.error {
             if self.visible.is_empty() {
                 ui.painter().text(full.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), dc.pal.crit);
             }
         } else if self.visible.is_empty() {
             let msg = if !self.filter.is_empty() {
-                "Nothing matches the filter"
+                tr("Nothing matches the filter")
             } else if self.search.is_some() {
-                "No results"
+                tr("No results")
             } else {
-                "Empty folder"
+                tr("Empty folder")
             };
             ui.painter().text(full.center(), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), dc.pal.subtle);
         }
@@ -808,10 +809,11 @@ impl Pane {
                 dc.pal.subtle
             };
             let pos = if align == Align2::RIGHT_CENTER { r.right_center() } else { r.left_center() };
-            let tr = ui.painter().text(pos, align, label, FontId::proportional(12.0), color);
+            // the English label is the id of the header cell: translated only here
+            let text_r = ui.painter().text(pos, align, tr(label), FontId::proportional(12.0), color);
             if active {
                 let arrow = if self.ascending { "\u{f005d}" } else { "\u{f0045}" };
-                let ax = if align == Align2::RIGHT_CENTER { tr.left() - 8.0 } else { tr.right() + 8.0 };
+                let ax = if align == Align2::RIGHT_CENTER { text_r.left() - 8.0 } else { text_r.right() + 8.0 };
                 ui.painter().text(Pos2::new(ax, r.center().y), Align2::CENTER_CENTER, arrow, icon_font(11.0), color);
             }
             if resp.clicked()

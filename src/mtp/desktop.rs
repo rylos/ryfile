@@ -84,7 +84,7 @@ pub fn open(f: &Found) -> std::io::Result<()> {
     let node = format!("/dev/bus/usb/{:03}/{:03}", f.busnum, f.devnum);
     let file = std::fs::OpenOptions::new().read(true).write(true).open(&node).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
-            std::io::Error::new(e.kind(), format!("no access to {node}: the udev rules of libmtp give it to the user at the desk"))
+            std::io::Error::new(e.kind(), t!("no access to {}: the udev rules of libmtp give it to the user at the desk", node))
         } else {
             e
         }
@@ -92,7 +92,7 @@ pub fn open(f: &Found) -> std::io::Result<()> {
     let fd: OwnedFd = file.into();
     let usb = Usb::open(fd, f.interface).map_err(|e| {
         if e.to_string().contains("busy") || e.raw_os_error() == Some(libc::EBUSY) {
-            std::io::Error::new(std::io::ErrorKind::ResourceBusy, "the device is in use by another program (a gvfs or KDE file manager): close it there first")
+            std::io::Error::new(std::io::ErrorKind::ResourceBusy, t!("the device is in use by another program (a gvfs or KDE file manager): close it there first"))
         } else {
             e
         }

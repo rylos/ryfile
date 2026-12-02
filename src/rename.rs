@@ -3,6 +3,7 @@
 //! chains (a→b, b→c) work.
 
 use crate::fsx::{self, Entry};
+use crate::i18n::trf;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,14 +113,14 @@ impl BatchRename {
         for i in 0..self.items.len() {
             let n = self.new_name(i);
             if n.is_empty() || n == "." || n == ".." || n.contains('/') {
-                return Some(format!("“{n}” is not a valid name"));
+                return Some(trf("“{}” is not a valid name", &[&n]));
             }
             if !seen.insert(n.clone()) {
-                return Some(format!("Two items would be called “{n}”"));
+                return Some(trf("Two items would be called “{}”", &[&n]));
             }
             let target = self.dir.join(&n);
             if fsx::rename_target_taken(&target) && !ours.contains(target.as_path()) {
-                return Some(format!("“{n}” exists already"));
+                return Some(trf("“{}” exists already", &[&n]));
             }
         }
         None
@@ -157,7 +158,7 @@ impl BatchRename {
                 let name = orig.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 match crate::vfs::rename(&park, &orig) {
                     Ok(()) => errors.push(format!("{name}: {}", fsx::describe(&e))),
-                    Err(_) => errors.push(format!("{name}: {} — left as {}", fsx::describe(&e), park.file_name().unwrap_or_default().to_string_lossy())),
+                    Err(_) => errors.push(trf("{}: {} — left as {}", &[&name, &fsx::describe(&e), &park.file_name().unwrap_or_default().to_string_lossy()])),
                 }
                 continue;
             }
@@ -168,7 +169,7 @@ impl BatchRename {
         } else if done.is_empty() {
             Err(errors.join("; "))
         } else {
-            Err(format!("Renamed {}, but: {}", done.len(), errors.join("; ")))
+            Err(trf("Renamed {}, but: {}", &[&done.len(), &errors.join("; ")]))
         }
     }
 }

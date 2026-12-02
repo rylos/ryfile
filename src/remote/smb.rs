@@ -682,7 +682,7 @@ impl Pipeline {
             }
             if s.stop && s.next <= i {
                 // stopped before this block was asked for (an earlier one failed)
-                return Some(Err(super::lost(io::ErrorKind::ConnectionAborted, "a read failed")));
+                return Some(Err(super::lost(io::ErrorKind::ConnectionAborted, t!("a read failed"))));
             }
             s = self.shared.wake.wait(s).unwrap();
         }

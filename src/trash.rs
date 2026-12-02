@@ -2,6 +2,7 @@
 //! $topdir/.Trash-$uid on the others. Shared with every other desktop file manager.
 
 use crate::fsx::{self, Entry, TrashInfo};
+use crate::i18n::{tr, trf};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -152,8 +153,8 @@ fn now_iso() -> String {
 /// Moves one item to the trash. Returns where it went (files/<name>), for undo.
 pub fn trash(path: &Path) -> Result<PathBuf, String> {
     let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
-    let trash = trash_for(&abs).map_err(|e| format!("No trash for this place: {}", fsx::describe(&e)))?;
-    let name_os = abs.file_name().ok_or("Cannot trash the root")?.to_os_string();
+    let trash = trash_for(&abs).map_err(|e| trf("No trash for this place: {}", &[&fsx::describe(&e)]))?;
+    let name_os = abs.file_name().ok_or(tr("Cannot trash the root"))?.to_os_string();
     let name = name_os.to_string_lossy().into_owned();
     let in_home = trash == home_trash();
     let top = topdir_of(abs.parent().unwrap_or(Path::new("/")));
@@ -261,7 +262,7 @@ pub fn is_empty() -> bool {
 
 /// Puts a trashed item back where it was (a new name if that place is taken now).
 pub fn restore(e: &Entry) -> Result<PathBuf, String> {
-    let info = e.trash.as_ref().ok_or("not in the trash")?;
+    let info = e.trash.as_ref().ok_or(tr("not in the trash"))?;
     let parent = info.original.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(parent).map_err(|e| fsx::describe(&e))?;
     let name = info.original.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -273,8 +274,8 @@ pub fn restore(e: &Entry) -> Result<PathBuf, String> {
 
 /// Restores an item trashed by this session (undo): `files/<name>` → original path.
 pub fn restore_path(trashed: &Path, original: &Path) -> Result<(), String> {
-    let trash = trashed.parent().and_then(Path::parent).ok_or("bad trash path")?;
-    let name = trashed.file_name().ok_or("bad trash path")?.to_string_lossy().into_owned();
+    let trash = trashed.parent().and_then(Path::parent).ok_or(tr("bad trash path"))?;
+    let name = trashed.file_name().ok_or(tr("bad trash path"))?.to_string_lossy().into_owned();
     if let Some(p) = original.parent() {
         let _ = fs::create_dir_all(p);
     }

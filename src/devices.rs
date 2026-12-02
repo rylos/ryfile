@@ -113,7 +113,7 @@ fn unmounted() -> Vec<Device> {
         let ty = n["type"].as_str().unwrap_or("");
         if rm && !mounted && !fstype.is_empty() && fstype != "swap" && fstype != "crypto_LUKS" && (ty == "part" || ty == "disk") {
             let size = n["size"].as_u64().unwrap_or(0);
-            let label = n["label"].as_str().map(String::from).unwrap_or_else(|| format!("{} drive", crate::fsx::human(size)));
+            let label = n["label"].as_str().map(String::from).unwrap_or_else(|| crate::i18n::trf("{} drive", &[&crate::fsx::human(size)]));
             out.push(Device { label, mount: None, dev: n["path"].as_str().map(String::from), removable: true, network: false, fstype: fstype.into() });
         }
         if let Some(kids) = n["children"].as_array() {
@@ -147,7 +147,7 @@ pub fn unmount(dev: &str, power_off: bool) -> Result<(), String> {
     let o = std::process::Command::new("udisksctl").args(["unmount", "--no-user-interaction", "-b", dev]).output().map_err(|e| e.to_string())?;
     if !o.status.success() {
         let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-        return Err(if err.contains("busy") { "The drive is busy: close the files open on it".into() } else { err });
+        return Err(if err.contains("busy") { crate::i18n::tr("The drive is busy: close the files open on it").into() } else { err });
     }
     if power_off {
         let _ = std::process::Command::new("udisksctl").args(["power-off", "--no-user-interaction", "-b", dev]).output();

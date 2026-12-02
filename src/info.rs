@@ -4,6 +4,7 @@
 use crate::app::App;
 use crate::egui::{self, RichText, Vec2};
 use crate::fsx::{self, Entry};
+use crate::i18n::{tr, trf};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -139,7 +140,7 @@ impl InfoState {
             let mut f = match opened {
                 Ok(f) => f,
                 Err(e) => {
-                    let _ = tx.send(("error".into(), crate::vfs::describe(&e)));
+                    let _ = tx.send((tr("error").into(), crate::vfs::describe(&e)));
                     let _ = tx.send(("done".into(), String::new()));
                     return;
                 }
@@ -156,7 +157,7 @@ impl InfoState {
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => {
                         // a file read halfway has no checksum
-                        let _ = tx.send(("error".into(), fsx::describe(&e)));
+                        let _ = tx.send((tr("error").into(), fsx::describe(&e)));
                         let _ = tx.send(("done".into(), String::new()));
                         c.request_repaint();
                         return;
@@ -206,16 +207,16 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     if multi {
-                        ui.label(RichText::new(format!("{sel_n} items selected")).strong().size(15.0));
-                        ui.label(format!("Files: {}", fsx::human(sel_bytes)));
+                        ui.label(RichText::new(trf("{} items selected", &[&sel_n])).strong().size(15.0));
+                        ui.label(trf("Files: {}", &[&fsx::human(sel_bytes)]));
                         ui.add_space(6.0);
                         match self.info.dir_size {
                             // the total belongs to this very selection
                             Some((b, f, done)) if self.info.path.is_none() && self.info.sel_key == sel_key => {
-                                ui.label(format!("In total: {} in {} files{}", fsx::human(b), fsx::human_count(f), if done { "" } else { "…" }));
+                                ui.label(trf("In total: {} in {} files{}", &[&fsx::human(b), &fsx::human_count(f), &if done { "" } else { "…" }]));
                             }
                             _ => {
-                                if ui.button("Calculate the total size").clicked() {
+                                if ui.button(tr("Calculate the total size")).clicked() {
                                     self.info.path = None;
                                     self.info.sel_key = sel_key;
                                     let paths: Vec<PathBuf> = self.pane().targets();
@@ -226,7 +227,7 @@ impl App {
                         return;
                     }
                     let Some(e) = entry else {
-                        ui.label(RichText::new("Nothing selected").color(pal.subtle));
+                        ui.label(RichText::new(tr("Nothing selected")).color(pal.subtle));
                         return;
                     };
                     self.info.select(&e, &ctx);
@@ -255,37 +256,38 @@ impl App {
                     let mut rows: Vec<(String, String)> = Vec::new();
                     if e.is_dir_like() {
                         if let Some((b, f, done)) = self.info.dir_size {
-                            rows.push(("Size".into(), format!("{} · {} files{}", fsx::human(b), fsx::human_count(f), if done { "" } else { "…" })))
+                            rows.push((tr("Size").into(), trf("{} · {} files{}", &[&fsx::human(b), &fsx::human_count(f), &if done { "" } else { "…" }])))
                         }
                     } else {
-                        rows.push(("Size".into(), format!("{} ({} bytes)", fsx::human(e.size), fsx::human_count(e.size))));
+                        rows.push((tr("Size").into(), trf("{} ({} bytes)", &[&fsx::human(e.size), &fsx::human_count(e.size)])));
                     }
                     if let Some(t) = &e.trash {
-                        rows.push(("Deleted".into(), t.deleted.clone()));
-                        rows.push(("From".into(), t.original.display().to_string()));
+                        rows.push((tr("Deleted").into(), t.deleted.clone()));
+                        rows.push((tr("From").into(), t.original.display().to_string()));
                     }
-                    rows.push(("Modified".into(), fsx::iso_date(e.mtime)));
+                    rows.push((tr("Modified").into(), fsx::iso_date(e.mtime)));
                     if let Ok(m) = std::fs::symlink_metadata(&e.path) {
                         use std::os::unix::fs::MetadataExt;
-                        rows.push(("Accessed".into(), fsx::iso_date(m.atime())));
+                        rows.push((tr("Accessed").into(), fsx::iso_date(m.atime())));
                         if let Ok(c) = m.created()
                             && let Ok(d) = c.duration_since(std::time::UNIX_EPOCH)
                         {
-                            rows.push(("Created".into(), fsx::iso_date(d.as_secs() as i64)));
+                            rows.push((tr("Created").into(), fsx::iso_date(d.as_secs() as i64)));
                         }
                     }
-                    rows.push(("Permissions".into(), format!("{}  {:04o}", fsx::mode_string(e.kind, e.mode), e.mode & 0o7777)));
+                    rows.push((tr("Permissions").into(), format!("{}  {:04o}", fsx::mode_string(e.kind, e.mode), e.mode & 0o7777)));
                     if crate::vfs::is_remote(&e.path) {
-                        rows.push(("Server".into(), crate::vfs::conn_name(&e.path).unwrap_or_default()));
+                        rows.push((tr("Server").into(), crate::vfs::conn_name(&e.path).unwrap_or_default()));
                     } else {
-                        rows.push(("Owner".into(), format!("{} : {}", fsx::user_name(e.uid), fsx::group_name(e.gid))));
+                        rows.push((tr("Owner").into(), format!("{} : {}", fsx::user_name(e.uid), fsx::group_name(e.gid))));
                     }
                     if let Some(t) = &e.link_target {
-                        rows.push(("Link to".into(), t.clone()));
+                        rows.push((tr("Link to").into(), t.clone()));
                     }
-                    rows.push(("Type".into(), self.info.mime.clone()));
+                    rows.push((tr("Type").into(), self.info.mime.clone()));
                     if let Some(facts) = &self.info.facts {
-                        rows.extend(facts.iter().cloned());
+                        // the media facts are named in English (their keys): translated here
+                        rows.extend(facts.iter().map(|(k, v)| (tr(k).to_string(), v.clone())));
                     }
                     egui::Grid::new("info-grid").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                         for (k, v) in rows {
@@ -296,17 +298,17 @@ impl App {
                     });
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
-                        if e.is_dir_like() && self.info.dir_size.is_none() && ui.button("Calculate size").clicked() {
+                        if e.is_dir_like() && self.info.dir_size.is_none() && ui.button(tr("Calculate size")).clicked() {
                             self.info.compute_size(vec![e.path.clone()], &ctx);
                         }
-                        if ui.button("Copy path").clicked() {
+                        if ui.button(tr("Copy path")).clicked() {
                             ctx.copy_text(crate::vfs::display(&e.path));
                         }
                         if !e.is_dir_like()
                             && e.kind == fsx::Kind::File
                             && !self.info.sums_busy
                             && self.info.sums.is_empty()
-                            && ui.button("Checksums").clicked()
+                            && ui.button(tr("Checksums")).clicked()
                         {
                             self.info.compute_sums(e.path.clone(), &ctx);
                         }
@@ -315,16 +317,16 @@ impl App {
                     if self.info.sums_busy {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Reading the file…");
+                            ui.label(tr("Reading the file…"));
                         });
                     }
                     for (algo, sum) in self.info.sums.clone() {
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&algo).color(pal.subtle).size(11.5));
-                            if ui.small_button("copy").clicked() {
+                            if ui.small_button(tr("copy")).clicked() {
                                 ctx.copy_text(sum.clone());
-                                self.toast(format!("{algo} copied"), false);
+                                self.toast(trf("{} copied", &[&algo]), false);
                             }
                         });
                         ui.add(egui::Label::new(RichText::new(&sum).monospace().size(11.0)).wrap());

@@ -1,6 +1,7 @@
 //! Filesystem basics: the entries of a folder, read on a background thread, and the
 //! formats the list shows them in (sizes, dates and modes the way eza prints them).
 
+use crate::i18n::tr;
 use std::cmp::Ordering;
 use std::ffi::CString;
 use std::fs::{self, Metadata};
@@ -147,15 +148,15 @@ pub fn list(dir: &Path) -> Listing {
 
 pub fn describe(e: &std::io::Error) -> String {
     match e.raw_os_error() {
-        Some(libc::EACCES) | Some(libc::EPERM) => "Permission denied".into(),
-        Some(libc::ENOENT) => "No such file or folder".into(),
-        Some(libc::ENOSPC) => "No space left on the device".into(),
-        Some(libc::EROFS) => "Read-only file system".into(),
-        Some(libc::EXDEV) => "Not on the same file system".into(),
-        Some(libc::ENOTEMPTY) => "Folder not empty".into(),
-        Some(libc::EEXIST) => "Already exists".into(),
-        Some(libc::ENAMETOOLONG) => "Name too long".into(),
-        Some(libc::EIO) => "Input/output error".into(),
+        Some(libc::EACCES) | Some(libc::EPERM) => tr("Permission denied").into(),
+        Some(libc::ENOENT) => tr("No such file or folder").into(),
+        Some(libc::ENOSPC) => tr("No space left on the device").into(),
+        Some(libc::EROFS) => tr("Read-only file system").into(),
+        Some(libc::EXDEV) => tr("Not on the same file system").into(),
+        Some(libc::ENOTEMPTY) => tr("Folder not empty").into(),
+        Some(libc::EEXIST) => tr("Already exists").into(),
+        Some(libc::ENAMETOOLONG) => tr("Name too long").into(),
+        Some(libc::EIO) => tr("Input/output error").into(),
         _ => {
             let s = e.to_string();
             s.split(" (os error").next().unwrap_or(&s).to_string()
@@ -370,7 +371,8 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/// translated where they are shown
+pub(crate) const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// The date column the way eza prints it: time for the last half year, year before.
 pub fn eza_date(t: i64, full: bool) -> String {
@@ -378,7 +380,7 @@ pub fn eza_date(t: i64, full: bool) -> String {
         return "-".into();
     }
     let lt = local_time(t);
-    let m = MONTHS[(lt.month as usize).clamp(1, 12) - 1];
+    let m = tr(MONTHS[(lt.month as usize).clamp(1, 12) - 1]);
     if full {
         return format!("{:>2} {} {} {:02}:{:02}", lt.day, m, lt.year, lt.hour, lt.min);
     }

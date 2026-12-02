@@ -10,6 +10,7 @@ pub mod error_codes {
 }
 
 pub mod fsops {
+    use crate::i18n::tr;
     use std::io;
 
     /// An I/O error that knows its error code (a server refusing the login, a changed host key).
@@ -38,21 +39,21 @@ pub mod fsops {
     /// An I/O error in words.
     pub fn describe(e: &io::Error) -> String {
         match e.raw_os_error() {
-            Some(libc::EACCES) | Some(libc::EPERM) => "permission denied".into(),
-            Some(libc::ENOENT) => "no longer exists".into(),
-            Some(libc::EEXIST) => "already exists".into(),
-            Some(libc::ENOSPC) => "the volume is full".into(),
-            Some(libc::EDQUOT) => "disk quota exceeded".into(),
-            Some(libc::EROFS) => "the volume is read-only".into(),
-            Some(libc::ENOTEMPTY) => "the folder is not empty".into(),
-            Some(libc::ENAMETOOLONG) => "name too long".into(),
-            Some(libc::EISDIR) => "is a folder".into(),
-            Some(libc::ENOTDIR) => "not a folder".into(),
-            Some(libc::EIO) => "read or write error".into(),
-            Some(libc::EBUSY) => "in use".into(),
-            Some(libc::ETIMEDOUT) => "timed out".into(),
-            Some(libc::ECONNREFUSED) => "connection refused".into(),
-            Some(libc::EHOSTUNREACH) => "host unreachable".into(),
+            Some(libc::EACCES) | Some(libc::EPERM) => tr("permission denied").into(),
+            Some(libc::ENOENT) => tr("no longer exists").into(),
+            Some(libc::EEXIST) => tr("already exists").into(),
+            Some(libc::ENOSPC) => tr("the volume is full").into(),
+            Some(libc::EDQUOT) => tr("disk quota exceeded").into(),
+            Some(libc::EROFS) => tr("the volume is read-only").into(),
+            Some(libc::ENOTEMPTY) => tr("the folder is not empty").into(),
+            Some(libc::ENAMETOOLONG) => tr("name too long").into(),
+            Some(libc::EISDIR) => tr("is a folder").into(),
+            Some(libc::ENOTDIR) => tr("not a folder").into(),
+            Some(libc::EIO) => tr("read or write error").into(),
+            Some(libc::EBUSY) => tr("in use").into(),
+            Some(libc::ETIMEDOUT) => tr("timed out").into(),
+            Some(libc::ECONNREFUSED) => tr("connection refused").into(),
+            Some(libc::EHOSTUNREACH) => tr("host unreachable").into(),
             _ => e.to_string(),
         }
     }

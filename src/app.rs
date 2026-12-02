@@ -5,6 +5,7 @@
 use crate::config::{Config, Conflict, SessionTab, ThemeChoice, ViewMode};
 use crate::egui::{self, Key, Modifiers};
 use crate::fsx::{self, Entry};
+use crate::i18n::{tr, trf};
 use crate::jobs::{self, Manager, Op, Spec};
 use crate::pane::{Event, Loc, Pane};
 use crate::preview::Preview;
@@ -71,6 +72,7 @@ pub struct Toast {
 
 pub struct App {
     pub editor: Option<crate::editor::Editor>,
+    pub assoc: Option<crate::assoc_ui::Assoc>,
     pub cfg: Config,
     pub pal: Palette,
     pub tabs: Vec<Tab>,
@@ -156,6 +158,7 @@ impl App {
         let pal = if cfg.theme == ThemeChoice::Dark { theme::DARK } else { theme::LIGHT };
         let mut app = App {
             editor: None,
+            assoc: None,
             pal,
             tabs: Vec::new(),
             cur: 0,
@@ -227,6 +230,7 @@ impl App {
     }
 
     pub fn apply_style(&mut self) {
+        crate::i18n::set(crate::i18n::Lang::from_code(&self.cfg.language));
         self.pal = if self.cfg.theme == ThemeChoice::Dark { theme::DARK } else { theme::LIGHT };
         self.ctx.set_visuals(self.pal.visuals());
         self.ctx.set_zoom_factor(self.cfg.ui_scale.clamp(0.6, 2.5));
@@ -358,7 +362,7 @@ impl App {
     /// Remote files open from a local copy fetched in the background (`app`: with that
     /// application, otherwise the default one).
     pub fn open_remote(&mut self, files: Vec<PathBuf>, app: Option<crate::open::App>) {
-        self.toast(format!("Fetching {}…", plural(files.len(), "file", "files")), false);
+        self.toast(trf("Fetching {}…", &[&plural(files.len(), "file", "files")]), false);
         self.in_background(move || {
             let mut local = Vec::new();
             for f in &files {
@@ -418,18 +422,18 @@ impl App {
     pub fn edit_file(&mut self, path: PathBuf) {
         let size = self.pane().entries.iter().find(|e| e.path == path).map(|e| e.size).unwrap_or(0);
         if size > crate::editor::MAX_SIZE {
-            self.toast(format!("Too big for the editor ({})", fsx::human(size)), true);
+            self.toast(trf("Too big for the editor ({})", &[&fsx::human(size)]), true);
             return;
         }
         self.in_background(move || {
             let read = if crate::vfs::is_remote(&path) { crate::vfs::read_head(&path, crate::editor::MAX_SIZE as usize + 1) } else { std::fs::read(&path) };
             match read {
-                Ok(b) if b.len() as u64 > crate::editor::MAX_SIZE => vec![BgDone::Toast("Too big for the editor".into(), true)],
+                Ok(b) if b.len() as u64 > crate::editor::MAX_SIZE => vec![BgDone::Toast(tr("Too big for the editor").into(), true)],
                 Ok(b) => {
                     let ro = !crate::vfs::is_remote(&path) && !fsx::writable(&path);
                     vec![BgDone::Edit(path, b, ro)]
                 }
-                Err(e) => vec![BgDone::Toast(format!("Cannot open: {}", crate::vfs::describe(&e)), true)],
+                Err(e) => vec![BgDone::Toast(trf("Cannot open: {}", &[&crate::vfs::describe(&e)]), true)],
             }
         });
     }
@@ -458,7 +462,8 @@ impl App {
             self.cut_set = if cut { paths.iter().cloned().collect() } else { HashSet::new() };
             let n = paths.len();
             self.clip = Some(Clip { paths, cut });
-            self.toast(format!("{} {}", if cut { "Cut" } else { "Copied" }, plural(n, "item", "items")), false);
+            let what = plural(n, "item", "items");
+            self.toast(if cut { trf("Cut {}", &[&what]) } else { trf("Copied {}", &[&what]) }, false);
             return;
         }
         crate::clip::offer(&paths, cut);
@@ -469,7 +474,8 @@ impl App {
         self.cut_set = if cut { paths.iter().cloned().collect() } else { HashSet::new() };
         let n = paths.len();
         self.clip = Some(Clip { paths, cut });
-        self.toast(format!("{} {}", if cut { "Cut" } else { "Copied" }, plural(n, "item", "items")), false);
+        let what = plural(n, "item", "items");
+        self.toast(if cut { trf("Cut {}", &[&what]) } else { trf("Copied {}", &[&what]) }, false);
     }
 
     pub fn copy_paths_text(&mut self) {
@@ -480,7 +486,7 @@ impl App {
         let text = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
         self.ctx.copy_text(text.clone());
         crate::clip::offer_text(text);
-        self.toast(format!("Copied {} as text", plural(paths.len(), "path", "paths")), false);
+        self.toast(trf("Copied {} as text", &[&plural(paths.len(), "path", "paths")]), false);
     }
 
     pub fn paste(&mut self, into: Option<PathBuf>, verify: bool) {
@@ -513,7 +519,7 @@ impl App {
             }
         }
         let Some(c) = clip else {
-            self.toast("Nothing to paste", false);
+            self.toast(tr("Nothing to paste"), false);
             return;
         };
         let op = if c.cut { Op::Move } else { Op::Copy };
@@ -586,7 +592,7 @@ impl App {
             }
         }
         if n > 0 {
-            self.toast(format!("Restored {}", plural(n, "item", "items")), false);
+            self.toast(trf("Restored {}", &[&plural(n, "item", "items")]), false);
         }
         self.reload_all();
     }
@@ -603,7 +609,7 @@ impl App {
             if entries.iter().all(|e| e.path.parent() == Some(dir.as_path())) {
                 self.dialog = Dialog::BatchRename(crate::rename::BatchRename::new(dir, entries));
             } else {
-                self.toast("A batch rename works on items of one folder", true);
+                self.toast(tr("A batch rename works on items of one folder"), true);
             }
             return;
         }
@@ -626,7 +632,7 @@ impl App {
             return;
         }
         if new.contains('/') || new == "." || new == ".." {
-            self.toast(format!("“{new}” is not a valid name"), true);
+            self.toast(trf("“{}” is not a valid name", &[&new]), true);
             return;
         }
         let to = edit.path.with_file_name(&new);
@@ -648,13 +654,13 @@ impl App {
                 self.pane_mut().select_after = Some(vec![to]);
                 self.reload_remote();
             }
-            Err(e) => self.toast(format!("Cannot rename: {}", crate::vfs::describe(&e)), true),
+            Err(e) => self.toast(trf("Cannot rename: {}", &[&crate::vfs::describe(&e)]), true),
         }
     }
 
     pub fn new_folder(&mut self, file: bool) {
         let Some(dir) = self.pane().dir().map(Path::to_path_buf) else { return };
-        let name = if file { "New file.txt" } else { "New folder" };
+        let name = if file { tr("New file.txt") } else { tr("New folder") };
         let unique = if crate::vfs::is_remote(&dir) {
             // the names on screen tell what is taken
             let taken: HashSet<String> = self.pane().entries.iter().map(|e| e.name.clone()).collect();
@@ -669,7 +675,7 @@ impl App {
     pub fn create(&mut self, dir: PathBuf, name: String, file: bool) {
         let name = name.trim().to_string();
         if name.is_empty() || name.contains('/') {
-            self.toast("Not a valid name", true);
+            self.toast(tr("Not a valid name"), true);
             return;
         }
         let path = dir.join(&name);
@@ -688,7 +694,7 @@ impl App {
                 self.pane_mut().select_after = Some(vec![path]);
                 self.reload_remote();
             }
-            Err(e) => self.toast(format!("Cannot create “{name}”: {}", crate::vfs::describe(&e)), true),
+            Err(e) => self.toast(trf("Cannot create “{}”: {}", &[&name, &crate::vfs::describe(&e)]), true),
         }
     }
 
@@ -703,7 +709,7 @@ impl App {
             let stem = if paths[0].is_dir() { n.as_str() } else { fsx::split_ext(&n).0 };
             format!("{stem}.zip")
         } else {
-            format!("{}.zip", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Archive".into()))
+            format!("{}.zip", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tr("Archive").into()))
         };
         self.dialog = Dialog::Compress { paths, dir, name, fresh: true };
     }
@@ -712,7 +718,7 @@ impl App {
         let paths: Vec<PathBuf> = self.pane().targets().into_iter().filter(|p| crate::icons::is_archive(&p.to_string_lossy())).collect();
         let Some(dir) = self.pane().dir().map(Path::to_path_buf) else { return };
         if paths.is_empty() {
-            self.toast("Select an archive to extract", false);
+            self.toast(tr("Select an archive to extract"), false);
             return;
         }
         self.start_job(Spec { op: Op::Extract { into_folder }, sources: paths, dest: dir, verify: false, policy: Conflict::Ask });
@@ -754,17 +760,17 @@ impl App {
     pub fn toggle_favorite(&mut self, path: PathBuf) {
         if let Some(i) = self.cfg.favorites.iter().position(|p| p == &path) {
             self.cfg.favorites.remove(i);
-            self.toast("Removed from favorites", false);
+            self.toast(tr("Removed from favorites"), false);
         } else {
             self.cfg.favorites.push(path);
-            self.toast("Added to favorites", false);
+            self.toast(tr("Added to favorites"), false);
         }
         self.cfg.save();
     }
 
     pub fn do_undo(&mut self) {
         let Some(u) = self.undo.pop() else {
-            self.toast("Nothing to undo", false);
+            self.toast(tr("Nothing to undo"), false);
             return;
         };
         let mut errors = 0;
@@ -775,7 +781,7 @@ impl App {
                         errors += 1;
                     }
                 }
-                "rename"
+                tr("rename")
             }
             Undo::Moved(pairs) => {
                 for (from, to) in pairs.iter().rev() {
@@ -788,7 +794,7 @@ impl App {
                         errors += 1;
                     }
                 }
-                "move"
+                tr("move")
             }
             Undo::Created(paths) => {
                 // what was made goes to the trash, never deleted for good
@@ -797,7 +803,7 @@ impl App {
                         errors += 1;
                     }
                 }
-                "creation"
+                tr("creation")
             }
             Undo::Trashed(pairs) => {
                 for (trashed, orig) in &pairs {
@@ -805,13 +811,13 @@ impl App {
                         errors += 1;
                     }
                 }
-                "deletion"
+                tr("deletion")
             }
         };
         if errors > 0 {
-            self.toast(format!("Undo {what}: {} could not be undone", plural(errors, "item", "items")), true);
+            self.toast(trf("Undo {}: {} could not be undone", &[&what, &plural(errors, "item", "items")]), true);
         } else {
-            self.toast(format!("Undone: {what}"), false);
+            self.toast(trf("Undone: {}", &[&what]), false);
         }
         self.reload_all();
     }
@@ -888,15 +894,15 @@ impl App {
         }
         let pal = self.pal;
         egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
-            ui.heading("Transfers are running");
-            ui.label(format!("{} will be cancelled if ryfile closes now.", plural(n, "transfer", "transfers")));
+            ui.heading(tr("Transfers are running"));
+            ui.label(trf("{} will be cancelled if ryfile closes now.", &[&plural(n, "transfer", "transfers")]));
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("Quit and cancel").color(pal.crit))).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new(tr("Quit and cancel")).color(pal.crit))).clicked() {
                     self.quitting = true;
                     self.confirm_quit = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if ui.button("Keep running").clicked() {
+                if ui.button(tr("Keep running")).clicked() {
                     self.confirm_quit = false;
                 }
             });
@@ -934,7 +940,7 @@ impl App {
                 p.refresh(&cfg);
             }
         }
-        self.toast(if self.cfg.show_hidden { "Hidden files shown" } else { "Hidden files hidden" }, false);
+        self.toast(if self.cfg.show_hidden { tr("Hidden files shown") } else { tr("Hidden files hidden") }, false);
     }
 
     pub fn space_of(&mut self, path: PathBuf) {
@@ -976,14 +982,14 @@ impl App {
             match &p.status {
                 jobs::Status::Done => {
                     let msg = match &spec.op {
-                        Op::Trash => format!("Moved {} to the trash", plural(p.trashed.len(), "item", "items")),
-                        Op::Copy if p.verify_bytes > 0 => "Copy completed and verified".into(),
-                        Op::Move if p.verify_bytes > 0 => "Move completed and verified".into(),
-                        Op::Copy => "Copy completed".into(),
-                        Op::Move => "Move completed".into(),
-                        Op::Delete => "Deleted".into(),
-                        Op::Compress { .. } => "Archive ready".into(),
-                        Op::Extract { .. } => "Extracted".into(),
+                        Op::Trash => trf("Moved {} to the trash", &[&plural(p.trashed.len(), "item", "items")]),
+                        Op::Copy if p.verify_bytes > 0 => tr("Copy completed and verified").into(),
+                        Op::Move if p.verify_bytes > 0 => tr("Move completed and verified").into(),
+                        Op::Copy => tr("Copy completed").into(),
+                        Op::Move => tr("Move completed").into(),
+                        Op::Delete => tr("Deleted").into(),
+                        Op::Compress { .. } => tr("Archive ready").into(),
+                        Op::Extract { .. } => tr("Extracted").into(),
                     };
                     if long && self.cfg.notify && !self.ctx.input(|i| i.focused) {
                         crate::open::notify(&msg, &title);
@@ -998,10 +1004,10 @@ impl App {
                         p.errors.first().map(|(path, e)| format!("{}: {e}", path.file_name().unwrap_or_default().to_string_lossy())).unwrap_or_default();
                     self.toast(format!("{title}: {} — {first}", plural(p.errors.len(), "error", "errors")), true);
                     if long && self.cfg.notify {
-                        crate::open::notify("Transfer finished with errors", &title);
+                        crate::open::notify(tr("Transfer finished with errors"), &title);
                     }
                 }
-                jobs::Status::Cancelled => self.toast("Cancelled", false),
+                jobs::Status::Cancelled => self.toast(tr("Cancelled"), false),
                 _ => {}
             }
             if matches!(spec.op, Op::Trash | Op::Delete) {
@@ -1523,13 +1529,14 @@ impl App {
                 let op = if mods.shift { Op::Move } else { Op::Copy };
                 self.start_job(Spec { op, sources: dropped, dest: dir, verify: false, policy: self.cfg.conflict });
             }
-            None => self.toast("Drop the files on a folder, not on the trash", true),
+            None => self.toast(tr("Drop the files on a folder, not on the trash"), true),
         }
     }
 }
 
+/// "1 item", "3 items": the count and the noun, translated (`one` and `many` are English).
 pub fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", fsx::human_count(n as u64), if n == 1 { one } else { many })
+    format!("{} {}", fsx::human_count(n as u64), tr(if n == 1 { one } else { many }))
 }
 
 impl eframe::App for App {
@@ -1670,6 +1677,13 @@ impl eframe::App for App {
         });
         self.draw_context_menu(&ctx);
         self.draw_dialogs(&ctx);
+        if let Some(a) = &mut self.assoc {
+            let pal = self.pal;
+            a.draw(&ctx, &pal);
+            if !a.open {
+                self.assoc = None;
+            }
+        }
         self.draw_preview(&ctx);
         self.draw_space(&ctx);
         self.draw_transfers(&ctx);

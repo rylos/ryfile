@@ -4,13 +4,14 @@
 use crate::app::App;
 use crate::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2};
 use crate::fsx;
+use crate::i18n::{mark, tr, trf};
 use crate::jobs::{Answer, Job, Progress, Status};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 const LIMITS: &[(u64, &str)] = &[
-    (0, "No limit"),
+    (0, mark("No limit")),
     (1 << 20, "1 MiB/s"),
     (5 << 20, "5 MiB/s"),
     (10 << 20, "10 MiB/s"),
@@ -30,18 +31,18 @@ fn eta(s: f64) -> String {
 
 fn status_text(p: &Progress) -> String {
     match &p.status {
-        Status::Queued => "Waiting for another transfer".into(),
-        Status::Scanning => format!("Counting… {} items", fsx::human_count(p.total_files)),
-        Status::Running if p.paused => "Paused".into(),
+        Status::Queued => tr("Waiting for another transfer").into(),
+        Status::Scanning => trf("Counting… {} items", &[&fsx::human_count(p.total_files)]),
+        Status::Running if p.paused => tr("Paused").into(),
         Status::Running => match p.eta() {
-            Some(e) => format!("{} · {} left", speed(p.speed()), eta(e)),
+            Some(e) => trf("{} · {} left", &[&speed(p.speed()), &eta(e)]),
             None => speed(p.speed()),
         },
-        Status::Verifying => "Verifying".into(),
-        Status::Waiting => "Waiting for your answer".into(),
-        Status::Done => format!("Done in {}", eta(p.elapsed() as f64)),
-        Status::Failed(e) => format!("Finished with {e}"),
-        Status::Cancelled => "Cancelled".into(),
+        Status::Verifying => tr("Verifying").into(),
+        Status::Waiting => tr("Waiting for your answer").into(),
+        Status::Done => trf("Done in {}", &[&eta(p.elapsed() as f64)]),
+        Status::Failed(e) => trf("Finished with {}", &[e]),
+        Status::Cancelled => tr("Cancelled").into(),
     }
 }
 
@@ -73,7 +74,7 @@ impl App {
         } else {
             painter.text(c, Align2::CENTER_CENTER, crate::ui::G_TRANSFER, FontId::new(11.0, egui::FontFamily::Name("icons".into())), pal.subtle);
         }
-        if resp.on_hover_text("Transfers (Ctrl+J)").clicked() {
+        if resp.on_hover_text(tr("Transfers (Ctrl+J)")).clicked() {
             self.drawer_open = !self.drawer_open;
         }
     }
@@ -82,7 +83,8 @@ impl App {
         let pal = self.pal;
         if self.drawer_open {
             let mut open = true;
-            egui::Window::new("Transfers")
+            egui::Window::new(tr("Transfers"))
+                .id(egui::Id::unique("transfers-drawer"))
                 .open(&mut open)
                 .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -36.0))
                 .default_width(380.0)
@@ -90,7 +92,7 @@ impl App {
                 .resizable(false)
                 .show(ctx, |ui| {
                     if self.jobs.jobs.is_empty() {
-                        ui.label(RichText::new("No transfers").color(pal.subtle));
+                        ui.label(RichText::new(tr("No transfers")).color(pal.subtle));
                     }
                     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                         for j in self.jobs.jobs.clone().iter().rev() {
@@ -120,7 +122,7 @@ impl App {
                         }
                     });
                     ui.add_space(4.0);
-                    if self.jobs.jobs.iter().any(|j| j.prog.lock().unwrap().status.finished()) && ui.button("Clear finished").clicked() {
+                    if self.jobs.jobs.iter().any(|j| j.prog.lock().unwrap().status.finished()) && ui.button(tr("Clear finished")).clicked() {
                         self.jobs.clear_finished();
                     }
                 });
@@ -156,56 +158,56 @@ impl App {
                     let k = |ui: &mut egui::Ui, s: &str| {
                         ui.label(RichText::new(s).color(pal.subtle).size(12.0));
                     };
-                    k(ui, "Data");
-                    ui.label(format!("{} of {}", fsx::human(p.done_bytes), fsx::human(p.total_bytes)));
-                    k(ui, "Items");
-                    ui.label(format!("{} of {}", fsx::human_count(p.done_files), fsx::human_count(p.total_files)));
+                    k(ui, tr("Data"));
+                    ui.label(trf("{} of {}", &[&fsx::human(p.done_bytes), &fsx::human(p.total_bytes)]));
+                    k(ui, tr("Items"));
+                    ui.label(trf("{} of {}", &[&fsx::human_count(p.done_files), &fsx::human_count(p.total_files)]));
                     ui.end_row();
-                    k(ui, "Speed");
+                    k(ui, tr("Speed"));
                     ui.label(speed(p.speed()));
-                    k(ui, "Average");
+                    k(ui, tr("Average"));
                     ui.label(speed(p.average()));
                     ui.end_row();
-                    k(ui, "Peak");
+                    k(ui, tr("Peak"));
                     ui.label(speed(p.peak));
-                    k(ui, "Time");
+                    k(ui, tr("Time"));
                     ui.label(match p.eta() {
-                        Some(e) if !p.status.finished() => format!("{} · {} left", eta(p.elapsed() as f64), eta(e)),
+                        Some(e) if !p.status.finished() => trf("{} · {} left", &[&eta(p.elapsed() as f64), &eta(e)]),
                         _ => eta(p.elapsed() as f64),
                     });
                     ui.end_row();
                     if p.skipped > 0 || p.verify_bytes > 0 {
-                        k(ui, "Skipped");
+                        k(ui, tr("Skipped"));
                         ui.label(fsx::human_count(p.skipped));
-                        k(ui, "Verified");
+                        k(ui, tr("Verified"));
                         ui.label(fsx::human(p.verify_bytes));
                         ui.end_row();
                     }
                 });
                 if let Some(c) = &p.conflict {
                     ui.separator();
-                    ui.label(RichText::new("This name exists already").strong().color(pal.warn));
+                    ui.label(RichText::new(tr("This name exists already")).strong().color(pal.warn));
                     ui.add(egui::Label::new(RichText::new(c.dst.display().to_string()).size(12.0)).wrap());
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("from {}", c.src.parent().map(|p| p.display().to_string()).unwrap_or_default())).size(11.5).color(pal.subtle),
+                            RichText::new(trf("from {}", &[&c.src.parent().map(|p| p.display().to_string()).unwrap_or_default()])).size(11.5).color(pal.subtle),
                         )
                         .wrap(),
                     );
                     egui::Grid::new(("conf", id)).num_columns(3).spacing([16.0, 2.0]).show(ui, |ui| {
                         ui.label("");
-                        ui.label(RichText::new("Size").color(pal.subtle));
-                        ui.label(RichText::new("Modified").color(pal.subtle));
+                        ui.label(RichText::new(tr("Size")).color(pal.subtle));
+                        ui.label(RichText::new(tr("Modified")).color(pal.subtle));
                         ui.end_row();
-                        let newer = |a: i64, b: i64| if a > b { RichText::new(" newer").color(pal.ok) } else { RichText::new("") };
-                        ui.label("New");
+                        let newer = |a: i64, b: i64| if a > b { RichText::new(tr(" newer")).color(pal.ok) } else { RichText::new("") };
+                        ui.label(tr("New"));
                         ui.label(fsx::human(c.src_size));
                         ui.horizontal(|ui| {
                             ui.label(fsx::iso_date(c.src_mtime));
                             ui.label(newer(c.src_mtime, c.dst_mtime));
                         });
                         ui.end_row();
-                        ui.label("Existing");
+                        ui.label(tr("Existing"));
                         ui.label(fsx::human(c.dst_size));
                         ui.horizontal(|ui| {
                             ui.label(fsx::iso_date(c.dst_mtime));
@@ -215,26 +217,26 @@ impl App {
                     });
                     let all_id = egui::Id::unique(("apply-all", id));
                     let mut all = ui.ctx().data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
-                    ui.checkbox(&mut all, "Do the same for the next conflicts");
+                    ui.checkbox(&mut all, tr("Do the same for the next conflicts"));
                     ui.ctx().data_mut(|d| d.insert_temp(all_id, all));
                     ui.horizontal(|ui| {
-                        if ui.button("Overwrite").clicked() {
+                        if ui.button(tr("Overwrite")).clicked() {
                             job.answer(Answer::Overwrite, all);
                         }
-                        if ui.button("Skip").clicked() {
+                        if ui.button(tr("Skip")).clicked() {
                             job.answer(Answer::Skip, all);
                         }
-                        if ui.button("Keep both").clicked() {
+                        if ui.button(tr("Keep both")).clicked() {
                             job.answer(Answer::Rename, all);
                         }
-                        if ui.button("Replace if newer").clicked() {
+                        if ui.button(tr("Replace if newer")).clicked() {
                             job.answer(Answer::Newer, all);
                         }
                     });
                 }
                 if !p.errors.is_empty() {
                     ui.separator();
-                    egui::CollapsingHeader::new(RichText::new(format!("{} errors", p.errors.len())).color(pal.crit)).default_open(p.errors.len() < 6).show(
+                    egui::CollapsingHeader::new(RichText::new(trf("{} errors", &[&p.errors.len()])).color(pal.crit)).default_open(p.errors.len() < 6).show(
                         ui,
                         |ui| {
                             egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
@@ -249,20 +251,20 @@ impl App {
                 ui.horizontal(|ui| {
                     if !p.status.finished() {
                         if p.paused {
-                            if ui.button("Resume").clicked() {
+                            if ui.button(tr("Resume")).clicked() {
                                 job.set_paused(false);
                             }
-                        } else if ui.button("Pause").clicked() {
+                        } else if ui.button(tr("Pause")).clicked() {
                             job.set_paused(true);
                         }
-                        if ui.button(RichText::new("Cancel").color(pal.crit)).clicked() {
+                        if ui.button(RichText::new(tr("Cancel")).color(pal.crit)).clicked() {
                             job.cancel();
                         }
                         let cur = job.limit.load(Ordering::Relaxed);
-                        let label = LIMITS.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or("Custom");
-                        egui::ComboBox::from_id_salt(("limit", id)).selected_text(format!("Speed: {label}")).show_ui(ui, |ui| {
+                        let label = LIMITS.iter().find(|(v, _)| *v == cur).map(|(_, l)| tr(l)).unwrap_or(tr("Custom"));
+                        egui::ComboBox::from_id_salt(("limit", id)).selected_text(trf("Speed: {}", &[&label])).show_ui(ui, |ui| {
                             for (v, l) in LIMITS {
-                                if ui.selectable_label(cur == *v, *l).clicked() {
+                                if ui.selectable_label(cur == *v, tr(l)).clicked() {
                                     job.limit.store(*v, Ordering::Relaxed);
                                     self.limit = *v;
                                 }
@@ -270,13 +272,13 @@ impl App {
                         });
                     } else {
                         if let Some(r) = &p.result_path
-                            && ui.button("Show").clicked()
+                            && ui.button(tr("Show")).clicked()
                             && let Some(parent) = r.parent()
                         {
                             self.navigate(crate::pane::Loc::Dir(parent.to_path_buf()));
                             self.pane_mut().select_after = Some(vec![r.clone()]);
                         }
-                        if ui.button("Close").clicked() {
+                        if ui.button(tr("Close")).clicked() {
                             self.job_window = None;
                         }
                     }

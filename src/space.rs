@@ -3,6 +3,7 @@
 //! snapshots left out; tiny items are folded into "smaller items".
 
 use crate::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Vec2};
+use crate::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -165,7 +166,7 @@ fn fold(mut n: Node) -> Node {
         }
     }
     if small_n > 0 {
-        keep.push(Node { name: format!("{small_n} smaller items"), path: PathBuf::new(), size: small, dir: false, kids: Vec::new() });
+        keep.push(Node { name: trf("{} smaller items", &[&small_n]), path: PathBuf::new(), size: small, dir: false, kids: Vec::new() });
     }
     n.kids = keep;
     n
@@ -200,7 +201,7 @@ impl Space {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
                 ui.spinner();
-                ui.label(format!("Reading… {} items, {:.0} s", crate::fsx::human_count(self.scanned.load(Ordering::Relaxed)), self.elapsed()));
+                ui.label(trf("Reading… {} items, {} s", &[&crate::fsx::human_count(self.scanned.load(Ordering::Relaxed)), &format!("{:.0}", self.elapsed())]));
             });
             ui.ctx().request_repaint_after(Duration::from_millis(200));
             return action;
@@ -208,14 +209,14 @@ impl Space {
         let Some(tree) = &self.tree else { return action };
         let node = find(tree, &self.focus);
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.focus.is_empty(), egui::Button::new("⬆ Up")).clicked() {
+            if ui.add_enabled(!self.focus.is_empty(), egui::Button::new(tr("⬆ Up"))).clicked() {
                 self.focus.pop();
             }
             let shown = if self.focus.is_empty() { crate::fsx::tilde(&self.root) } else { crate::fsx::tilde(&node.path) };
             ui.label(egui::RichText::new(shown).strong());
             ui.label(egui::RichText::new(crate::fsx::human(node.size)).color(pal.t_yellow));
             if self.partial {
-                ui.label(egui::RichText::new("incomplete: stopped after a minute").color(pal.warn));
+                ui.label(egui::RichText::new(tr("incomplete: stopped after a minute")).color(pal.warn));
             }
         });
         let avail = ui.available_size();

@@ -6,6 +6,7 @@
 //! same way; a save writes a new copy and puts it in place in one step.
 
 use crate::egui::{self, Color32, FontId, Key, Modifiers, RichText, TextFormat, Vec2, text::LayoutJob};
+use crate::i18n::{tr, trf};
 use crate::theme::Palette;
 use std::path::{Path, PathBuf};
 
@@ -64,9 +65,9 @@ impl Editor {
     /// Opens a file read beforehand (`bytes`); Err when it is not text.
     pub fn new(path: PathBuf, bytes: Vec<u8>, read_only: bool, dark: bool) -> Result<Self, String> {
         if bytes.iter().take(8192).any(|b| *b == 0) {
-            return Err("This is not a text file".into());
+            return Err(tr("This is not a text file").into());
         }
-        let text = String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text".to_string())?;
+        let text = String::from_utf8(bytes).map_err(|_| tr("The file is not UTF-8 text").to_string())?;
         let crlf = text.contains("\r\n");
         let text = if crlf { text.replace("\r\n", "\n") } else { text };
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -77,7 +78,7 @@ impl Editor {
             .or_else(|| ss.find_syntax_by_extension(&name))
             .or_else(|| text.lines().next().and_then(|l| ss.find_syntax_by_first_line(l)))
             .filter(|s| s.name != "Plain Text");
-        let file_type = syntax.map(|s| s.name.clone()).unwrap_or_else(|| "Plain text".into());
+        let file_type = syntax.map(|s| s.name.clone()).unwrap_or_else(|| tr("Plain text").into());
         let label = if crate::vfs::is_remote(&path) { crate::vfs::display(&path) } else { crate::fsx::tilde(&path) };
         Ok(Editor {
             label,
@@ -85,7 +86,7 @@ impl Editor {
             text,
             crlf,
             read_only,
-            message: (if read_only { "Read-only: you have no permission to change this file".into() } else { "Ctrl+G: the editor's keys".into() }, false),
+            message: (if read_only { tr("Read-only: you have no permission to change this file").into() } else { tr("Ctrl+G: the editor's keys").into() }, false),
             ask: Ask::None,
             input: String::new(),
             find: String::new(),
@@ -111,7 +112,7 @@ impl Editor {
 
     fn save(&mut self) {
         if self.read_only {
-            self.say("Read-only: the file cannot be saved", true);
+            self.say(tr("Read-only: the file cannot be saved"), true);
             return;
         }
         let data = if self.crlf { self.text.replace('\n', "\r\n") } else { self.text.clone() };
@@ -119,16 +120,16 @@ impl Editor {
             Ok(()) => {
                 self.saved = self.text.clone();
                 self.saved_once = true;
-                self.say(format!("Saved {}", self.label), false);
+                self.say(trf("Saved {}", &[&self.label]), false);
             }
-            Err(e) => self.say(format!("Cannot save: {}", crate::vfs::describe(&e)), true),
+            Err(e) => self.say(trf("Cannot save: {}", &[&crate::vfs::describe(&e)]), true),
         }
     }
 
     fn close(&mut self) {
         if self.modified() {
             self.ask = Ask::SaveFirst;
-            self.say("Save the changes? (y: yes, n: no, Esc: stay)", false);
+            self.say(tr("Save the changes? (y: yes, n: no, Esc: stay)"), false);
         } else {
             self.closed = true;
         }
@@ -290,7 +291,7 @@ impl Editor {
                 self.scroll_to_cursor = true;
                 self.say("", false);
             }
-            None => self.say(format!("“{}” not found", self.find), true),
+            None => self.say(trf("“{}” not found", &[&self.find]), true),
         }
     }
 
@@ -395,7 +396,7 @@ impl Editor {
                     "copyline" => {
                         let (s, e) = self.line_span(ca, cb);
                         ctx.copy_text(self.text[s..e].to_string());
-                        self.say("Line copied", false);
+                        self.say(tr("Line copied"), false);
                     }
                     "up" => self.move_line(ca, cb, true),
                     "down" => self.move_line(ca, cb, false),
@@ -432,7 +433,7 @@ impl Editor {
         egui::Panel::bottom("editor-status").exact_size(22.0).frame(egui::Frame::NONE.fill(pal.surface2).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
             let (line, col) = line_col(&self.text, ca);
             ui.horizontal(|ui| {
-                let left = format!("{}{}{}", self.label, if self.modified() { " +" } else { "" }, if self.read_only { "  [read-only]" } else { "" });
+                let left = format!("{}{}{}", self.label, if self.modified() { " +" } else { "" }, if self.read_only { tr("  [read-only]") } else { "" });
                 ui.label(RichText::new(left).font(FontId::monospace(12.5)).color(pal.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let enc = if self.crlf { "UTF-8 CRLF" } else { "UTF-8" };
@@ -517,7 +518,7 @@ impl Editor {
     fn message_line(&mut self, ui: &mut egui::Ui, pal: &Palette, cursor: usize) {
         ui.horizontal(|ui| match self.ask {
             Ask::Find | Ask::Line => {
-                ui.label(RichText::new(if self.ask == Ask::Find { "Find: " } else { "Line: " }).font(FontId::monospace(12.5)).color(pal.accent));
+                ui.label(RichText::new(if self.ask == Ask::Find { tr("Find: ") } else { tr("Line: ") }).font(FontId::monospace(12.5)).color(pal.accent));
                 let r = ui.add(egui::TextEdit::singleline(&mut self.input).font(FontId::monospace(12.5)).frame(egui::Frame::NONE).desired_width(ui.available_width()));
                 r.request_focus();
                 let (enter, esc, shift) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape), i.modifiers.shift));
@@ -533,7 +534,7 @@ impl Editor {
                     } else {
                         match text.trim().parse::<usize>() {
                             Ok(n) => self.go_line(n),
-                            Err(_) => self.say("Type a line number", true),
+                            Err(_) => self.say(tr("Type a line number"), true),
                         }
                     }
                     if self.put_cursor.is_none() {
@@ -550,21 +551,21 @@ impl Editor {
 
     fn help_window(&mut self, ctx: &egui::Context, pal: &Palette) {
         let rows = [
-            ("Ctrl+S", "save"),
-            ("Ctrl+Q, Esc", "close"),
-            ("Ctrl+F", "find"),
-            ("F3, Shift+F3", "next, previous match"),
-            ("Ctrl+L", "go to line"),
-            ("Ctrl+Z, Ctrl+Y", "undo, redo"),
-            ("Ctrl+C, Ctrl+X", "copy, cut (the line, without a selection)"),
-            ("Ctrl+V", "paste"),
-            ("Ctrl+D", "duplicate the line"),
-            ("Ctrl+K", "cut the line"),
-            ("Alt+↑, Alt+↓", "move the line"),
-            ("Tab, Shift+Tab", "indent, unindent"),
-            ("Ctrl+A", "select all"),
+            ("Ctrl+S", tr("save")),
+            ("Ctrl+Q, Esc", tr("close")),
+            ("Ctrl+F", tr("find")),
+            ("F3, Shift+F3", tr("next, previous match")),
+            ("Ctrl+L", tr("go to line")),
+            ("Ctrl+Z, Ctrl+Y", tr("undo, redo")),
+            ("Ctrl+C, Ctrl+X", tr("copy, cut (the line, without a selection)")),
+            ("Ctrl+V", tr("paste")),
+            ("Ctrl+D", tr("duplicate the line")),
+            ("Ctrl+K", tr("cut the line")),
+            ("Alt+↑, Alt+↓", tr("move the line")),
+            ("Tab, Shift+Tab", tr("indent, unindent")),
+            ("Ctrl+A", tr("select all")),
         ];
-        egui::Window::new("Editor keys").collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_TOP, [-16.0, 16.0]).show(ctx, |ui| {
+        egui::Window::new(tr("Editor keys")).id(egui::Id::unique("editor-keys")).collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_TOP, [-16.0, 16.0]).show(ctx, |ui| {
             egui::Grid::new("ed-keys").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
                 for (k, v) in rows {
                     ui.label(RichText::new(k).font(FontId::monospace(12.5)).color(pal.accent));
@@ -572,7 +573,7 @@ impl Editor {
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new("Esc or Ctrl+G closes this").small().color(pal.subtle));
+            ui.label(RichText::new(tr("Esc or Ctrl+G closes this")).small().color(pal.subtle));
         });
     }
 }

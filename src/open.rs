@@ -2,6 +2,7 @@
 //! applications of the .desktop files, opening with the default one or another,
 //! a terminal in a folder, desktop notifications.
 
+use crate::i18n::tr;
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -325,7 +326,7 @@ pub fn launch(app: &App, files: &[PathBuf]) -> Result<(), String> {
         argv.extend(paths.iter().cloned());
     }
     if argv.is_empty() {
-        return Err("empty command".into());
+        return Err(tr("empty command").into());
     }
     if multi_one_by_one {
         for f in files {
