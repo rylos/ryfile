@@ -933,7 +933,12 @@ pub static IT: &[(&str, &str)] = &[
     ("Show hidden sections ({})", "Mostra le sezioni nascoste ({})"),
     // archives opened like folders (rynas's files.archive.*, files.pane.archive_*)
     ("{} is not installed", "{} non è installato"),
-    ("Password-protected archive: use Extract", "Archivio protetto da password: usa Estrai"),
+    // password-protected archives (rynas's files.transfers.archive_password_protected)
+    ("Wrong password", "Password errata"),
+    ("Archive password", "Password dell'archivio"),
+    ("“{}” is protected by a password.", "«{}» è protetto da password."),
+    ("Kept in memory until ryfile closes, never saved.", "Resta in memoria finché ryfile non si chiude, non viene mai salvata."),
+    ("Extract", "Estrai"),
     ("Cannot read the archive: {}", "Impossibile leggere l'archivio: {}"),
     ("Not an archive", "Non è un archivio"),
     ("Not a folder", "Non è una cartella"),

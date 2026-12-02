@@ -120,6 +120,11 @@ pub struct Progress {
     pub paused_for: Duration,
     /// paused or waiting for an answer since then
     pub halted_since: Option<Instant>,
+    /// the archives that could not be extracted for want of their password (rynas's
+    /// `need_password`): the window asks for it and runs the job again on them
+    pub locked: Vec<PathBuf>,
+    /// the password given was not the archive's
+    pub wrong_password: bool,
 }
 
 impl Default for Progress {
@@ -149,6 +154,8 @@ impl Default for Progress {
             finished: None,
             paused_for: Duration::ZERO,
             halted_since: None,
+            locked: Vec::new(),
+            wrong_password: false,
         }
     }
 }
@@ -185,6 +192,8 @@ pub struct Job {
     answer: Mutex<Option<(Answer, bool)>>,
     cv: Condvar,
     ctx: egui::Context,
+    /// an extraction's archive password: in memory only, never shown or logged
+    password: Option<String>,
 }
 
 impl Job {
@@ -232,6 +241,24 @@ impl Manager {
     }
 
     pub fn start(&mut self, spec: Spec, limit: u64) -> Arc<Job> {
+        self.start_with(spec, limit, None)
+    }
+
+    /// The failed extraction `id` again with the archive's password (rynas's retry with
+    /// `password`): on the archives that wanted one only; the failed job leaves the list.
+    pub fn retry_with_password(&mut self, id: u64, password: String) -> Option<Arc<Job>> {
+        let i = self.jobs.iter().position(|j| j.id == id)?;
+        let old = self.jobs.remove(i);
+        let locked = old.prog.lock().unwrap().locked.clone();
+        let mut spec = old.spec.clone();
+        if matches!(spec.op, Op::Extract { .. }) && !locked.is_empty() {
+            spec.sources = locked;
+        }
+        Some(self.start_with(spec, old.limit.load(Ordering::Relaxed), Some(password)))
+    }
+
+    /// A job; `password`: an extraction's archive password.
+    pub fn start_with(&mut self, spec: Spec, limit: u64, password: Option<String>) -> Arc<Job> {
         let title = title_of(&spec);
         let job = Arc::new(Job {
             id: self.next,
@@ -244,6 +271,7 @@ impl Manager {
             answer: Mutex::new(None),
             cv: Condvar::new(),
             ctx: self.ctx.clone(),
+            password,
         });
         self.next += 1;
         self.jobs.push(job.clone());
@@ -567,7 +595,10 @@ fn run(job: &Job) {
     p.conflict = None;
     p.status = match result {
         Err(Stop::Cancelled) => Status::Cancelled,
-        Ok(()) if p.errors.is_empty() => Status::Done,
+        Ok(()) if p.errors.is_empty() && p.locked.is_empty() => Status::Done,
+        Ok(()) if p.errors.is_empty() => {
+            Status::Failed(crate::arcfs::lock_text(if p.wrong_password { crate::arcfs::Lock::Wrong } else { crate::arcfs::Lock::Needed }).into())
+        }
         Ok(()) => Status::Failed(trf("{} errors", &[&p.errors.len()])),
     };
 }
@@ -1303,22 +1334,43 @@ fn compress(cx: &mut Ctx, name: String, format: crate::archive::Format, level: c
 }
 
 /// The tool that extracts an archive: bsdtar (libarchive, on every Arch system), with
-/// unrar or 7z for the formats they read better.
-fn extract_command(archive: &Path, into: &Path) -> std::process::Command {
+/// unrar or 7z for the formats they read better. With a password (`pw`), what 7z reads
+/// goes to 7z, which takes the password on its standard input as unrar does
+/// ([`crate::arcfs::spawn`]); bsdtar takes it only on the command line, its last resort.
+fn extract_command(archive: &Path, into: &Path, pw: Option<&str>) -> std::process::Command {
     let lower = archive.to_string_lossy().to_lowercase();
     if lower.ends_with(".rar") && crate::open::has("unrar") {
         let mut c = std::process::Command::new("unrar");
-        c.arg("x").arg("-o-").arg("-p-").arg("-idq").arg(archive).arg(format!("{}/", into.display()));
+        // -y answers "use current password?" for every file after the first
+        c.arg("x").arg("-o-").arg("-y");
+        if pw.is_none() {
+            c.arg("-p-");
+        }
+        c.arg("-idq").arg("--").arg(archive).arg(format!("{}/", into.display()));
         return c;
     }
-    if (lower.ends_with(".7z") || lower.ends_with(".rar")) && crate::open::has("7z") {
+    let seven = lower.ends_with(".7z") || lower.ends_with(".rar") || (pw.is_some() && crate::arcfs::format(&lower) == Some(crate::arcfs::Format::SevenZip));
+    if seven && crate::open::has("7z") {
         let mut c = std::process::Command::new("7z");
-        c.arg("x").arg("-y").arg("-p").arg(format!("-o{}", into.display())).arg(archive);
+        c.arg("x").arg("-y");
+        if pw.is_none() {
+            c.arg("-p");
+        }
+        c.arg(format!("-o{}", into.display())).arg("--").arg(archive);
         return c;
     }
     let mut c = std::process::Command::new("bsdtar");
-    c.arg("-x").arg("-f").arg(archive).arg("-C").arg(into);
+    c.arg("-x");
+    if let Some(pw) = pw {
+        c.arg("--passphrase").arg(pw);
+    }
+    c.arg("-f").arg(archive).arg("-C").arg(into);
     c
+}
+
+/// Whether `cmd` reads the password on its standard input (7z, unrar), not in its arguments.
+fn password_on_stdin(cmd: &std::process::Command) -> bool {
+    cmd.get_program() != "bsdtar"
 }
 
 fn extract(cx: &mut Ctx, into_folder: bool) -> R<()> {
@@ -1340,9 +1392,12 @@ fn extract(cx: &mut Ctx, into_folder: bool) -> R<()> {
             cx.error(a, fsx::describe(&e));
             continue;
         }
-        let mut cmd = extract_command(a, &staging);
+        let job = cx.job;
+        let pw = job.password.as_deref();
+        let mut cmd = extract_command(a, &staging, pw);
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-        let mut child = match cmd.spawn() {
+        let stdin_pw = pw.filter(|_| password_on_stdin(&cmd));
+        let mut child = match crate::arcfs::spawn(&mut cmd, stdin_pw) {
             Ok(c) => c,
             Err(e) => {
                 let _ = fs::remove_dir(&staging);
@@ -1381,14 +1436,29 @@ fn extract(cx: &mut Ctx, into_folder: bool) -> R<()> {
         let err = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
         if !ok {
             let _ = crate::trash::remove_tree(&staging);
-            let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(tr("the extractor failed")).trim().to_string();
-            let msg = if msg.to_lowercase().contains("passw") || msg.to_lowercase().contains("encrypt") {
-                tr("The archive is protected by a password").into()
+            if crate::arcfs::says_password(&err) {
+                // asked in the window, the job run again on it with the password
+                let mut p = cx.p();
+                p.locked.push(a.clone());
+                p.wrong_password |= pw.is_some();
+                if pw.is_some() {
+                    crate::arcfs::forget_password(a);
+                }
             } else {
-                msg
-            };
-            cx.error(a, msg);
-        } else if into_folder {
+                let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(tr("the extractor failed")).trim().to_string();
+                cx.error(a, msg);
+            }
+            let mut p = cx.p();
+            p.done_bytes += size;
+            p.free_bytes += size;
+            p.done_files += 1;
+            continue;
+        }
+        if let Some(pw) = pw {
+            // right: the archive opens like a folder with it too, for the session
+            crate::arcfs::set_password(a, pw);
+        }
+        if into_folder {
             let stem = fsx::split_ext(&name).0.to_string();
             let target = fsx::unique_name(&spec.dest, &stem);
             match fsx::rename_noreplace(&staging, &target) {
@@ -1463,14 +1533,31 @@ fn extract_members(cx: &mut Ctx) -> R<()> {
         }
     };
     cx.checkpoint(0)?;
-    let all = match arcfs::members(&local, &name) {
+    // a password given for this job is tried as the archive's (forgotten if wrong)
+    if let Some(pw) = &cx.job.password {
+        arcfs::set_password(&archive, pw);
+    }
+    let locked = |cx: &mut Ctx, wrong: bool| {
+        let mut p = cx.p();
+        p.locked.push(archive.clone());
+        p.wrong_password = wrong;
+    };
+    let all = match arcfs::members(&archive, &local) {
         Ok(m) => m,
         Err(e) => {
-            cx.error(&archive, e);
+            match arcfs::lock_of(&archive) {
+                Some(lock) => locked(cx, lock == arcfs::Lock::Wrong),
+                None => cx.error(&archive, e),
+            }
             return Ok(());
         }
     };
+    let pw = arcfs::password_for(&archive, &local);
     let wanted = arcfs::wanted(&all, &picked);
+    if pw.is_none() && wanted.iter().any(|m| m.encrypted) {
+        locked(cx, false);
+        return Ok(());
+    }
     let sizes: std::collections::HashMap<String, u64> = wanted.iter().filter(|m| !m.dir).map(|m| (m.path.clone(), m.size)).collect();
     {
         let mut p = cx.p();
@@ -1502,9 +1589,9 @@ fn extract_members(cx: &mut Ctx) -> R<()> {
         cx.error(&spec.dest, fsx::describe(&e));
         return Ok(());
     }
-    let mut cmd = arcfs::extract_command(&local, fmt, &staging, &list);
+    let mut cmd = arcfs::extract_command(&local, fmt, &staging, &list, pw.is_some());
     cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = match cmd.spawn() {
+    let mut child = match arcfs::spawn(&mut cmd, pw.as_deref()) {
         Ok(c) => c,
         Err(e) => {
             tidy();
@@ -1603,14 +1690,15 @@ fn extract_members(cx: &mut Ctx) -> R<()> {
     // 7z: 1 = warnings (some files), 2+ = fatal; unrar and tar: 0 ok
     if !(code == 0 || (fmt == arcfs::Format::SevenZip && code == 1)) {
         tidy();
-        let low = tail.join("\n").to_lowercase();
-        let msg = if low.contains("passw") || low.contains("encrypt") {
-            tr("The archive is protected by a password").to_string()
-        } else {
-            let why = tail.iter().rev().find(|l| l.to_ascii_lowercase().contains("error")).or(tail.last()).cloned().unwrap_or_default();
-            trf("Extraction failed: {}", &[&why.trim()])
-        };
-        cx.error(&archive, msg);
+        if arcfs::says_password(&tail.join("\n")) || wanted.iter().any(|m| m.encrypted) {
+            if pw.is_some() {
+                arcfs::forget_password(&archive);
+            }
+            locked(cx, pw.is_some());
+            return Ok(());
+        }
+        let why = tail.iter().rev().find(|l| l.to_ascii_lowercase().contains("error")).or(tail.last()).cloned().unwrap_or_default();
+        cx.error(&archive, trf("Extraction failed: {}", &[&why.trim()]));
         return Ok(());
     }
     {
@@ -1834,6 +1922,102 @@ mod tests {
         let p = wait(&m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("d/sub/x.txt")], dest: base.join("one"), verify: false, policy: Conflict::Ask }, 0));
         assert_eq!(p.status, Status::Done, "{:?}", p.errors);
         assert_eq!(fs::read(base.join("one/x.txt")).unwrap(), b"x");
+    }
+
+    /// rynas's `need_password`: an extraction without the archive's password fails asking
+    /// for it, a wrong one asks again saying so, the right one extracts (the job run again on
+    /// the archives that wanted it only); then the archive opens like a folder with it.
+    #[test]
+    fn extract_asks_for_the_password() {
+        if !crate::open::has("7z") {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path();
+        fs::create_dir_all(base.join("src/d")).unwrap();
+        fs::write(base.join("src/d/a.txt"), b"secret").unwrap();
+        let mut made = Vec::new();
+        for (name, args) in [("p.7z", vec!["a", "-bd", "-pSECRET"]), ("ph.7z", vec!["a", "-bd", "-pSECRET", "-mhe=on"]), ("p.zip", vec!["a", "-bd", "-tzip", "-pSECRET"])] {
+            let st = std::process::Command::new("7z").args(&args).arg(format!("../{name}")).arg(".").current_dir(base.join("src")).stdout(std::process::Stdio::null()).status().unwrap();
+            assert!(st.success());
+            made.push(base.join(name));
+        }
+        if crate::open::has("rar") {
+            let st = std::process::Command::new("rar").args(["a", "-r", "-idq", "-pSECRET", "../p.rar", "."]).current_dir(base.join("src")).status().unwrap();
+            assert!(st.success());
+            made.push(base.join("p.rar"));
+        }
+        // and one without a password, which comes out the first time
+        let st = std::process::Command::new("7z").args(["a", "-bd", "../open.7z", "."]).current_dir(base.join("src")).stdout(std::process::Stdio::null()).status().unwrap();
+        assert!(st.success());
+        let out = base.join("out");
+        fs::create_dir(&out).unwrap();
+        let mut sources = made.clone();
+        sources.push(base.join("open.7z"));
+        let mut m = Manager::new(egui::Context::default());
+        let job = m.start(Spec { op: Op::Extract { into_folder: true }, sources, dest: out.clone(), verify: false, policy: Conflict::Ask }, 0);
+        let p = wait(&job);
+        assert_eq!(p.status, Status::Failed(crate::arcfs::lock_text(crate::arcfs::Lock::Needed).into()), "{:?}", p.errors);
+        assert_eq!(p.locked, made);
+        assert!(!p.wrong_password);
+        assert_eq!(fs::read(out.join("open/d/a.txt")).unwrap(), b"secret");
+        // a wrong password: asked again, saying so; nothing left behind
+        let job = m.retry_with_password(job.id, "WRONG".into()).unwrap();
+        assert_eq!(m.jobs.len(), 1);
+        assert_eq!(job.spec.sources, made);
+        let p = wait(&job);
+        assert_eq!(p.status, Status::Failed(crate::arcfs::lock_text(crate::arcfs::Lock::Wrong).into()), "{:?}", p.errors);
+        assert_eq!(p.locked, made);
+        assert!(p.wrong_password);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        let job = m.retry_with_password(job.id, "SECRET".into()).unwrap();
+        let p = wait(&job);
+        assert_eq!(p.status, Status::Done, "{:?}", p.errors);
+        for a in &made {
+            let stem = crate::fsx::split_ext(&a.file_name().unwrap().to_string_lossy()).0.to_string();
+            assert_eq!(fs::read(out.join(stem).join("d/a.txt")).unwrap(), b"secret", "{a:?}");
+            // kept for the session: browsing it needs nothing more
+            assert!(crate::arcfs::has_password(a));
+        }
+    }
+
+    /// Items copied out of an encrypted archive: without the password the job asks for it,
+    /// with it (given to the job, or kept for the archive) they come out.
+    #[test]
+    fn members_come_out_with_the_password() {
+        if crate::arcfs::missing(crate::arcfs::Format::SevenZip).is_some() {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path();
+        fs::create_dir_all(base.join("src/d")).unwrap();
+        fs::write(base.join("src/d/x.txt"), b"x").unwrap();
+        fs::write(base.join("src/top.txt"), b"t").unwrap();
+        for (name, extra) in [("a.7z", None), ("h.7z", Some("-mhe=on"))] {
+            let st = std::process::Command::new("7z").args(["a", "-bd", "-pSECRET"]).args(extra).arg(format!("../{name}")).arg(".").current_dir(base.join("src")).stdout(std::process::Stdio::null()).status().unwrap();
+            assert!(st.success());
+            let a = base.join(name);
+            crate::arcfs::remember(&a);
+            let out = base.join(format!("out-{name}"));
+            let mut m = Manager::new(egui::Context::default());
+            let job = m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("d")], dest: out.clone(), verify: false, policy: Conflict::Ask }, 0);
+            let p = wait(&job);
+            assert_eq!(p.locked, vec![a.clone()], "{name}: {:?}", p.errors);
+            assert!(p.errors.is_empty(), "{name}: {:?}", p.errors);
+            assert!(!p.wrong_password, "{name}");
+            let job = m.retry_with_password(job.id, "WRONG".into()).unwrap();
+            let p = wait(&job);
+            assert_eq!((p.locked.len(), p.wrong_password), (1, true), "{name}: {:?}", p.errors);
+            assert!(!crate::arcfs::has_password(&a), "{name}");
+            let job = m.retry_with_password(job.id, "SECRET".into()).unwrap();
+            let p = wait(&job);
+            assert_eq!(p.status, Status::Done, "{name}: {:?}", p.errors);
+            assert_eq!(fs::read(out.join("d/x.txt")).unwrap(), b"x", "{name}");
+            // the password kept for the archive serves the next copy
+            let p = wait(&m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("top.txt")], dest: out.clone(), verify: false, policy: Conflict::Ask }, 0));
+            assert_eq!(p.status, Status::Done, "{name}: {:?}", p.errors);
+            assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"t", "{name}");
+        }
     }
 
     #[test]

@@ -152,6 +152,7 @@ pub const G_COPY: &str = "@copy";
 pub const G_MOVE: &str = "@move";
 pub const G_OPEN_WITH: &str = "@external";
 pub const G_RENAME: &str = "@rename";
+pub const G_SHIELD: &str = "@shield";
 pub const G_ALERT: &str = "@alert";
 
 /// The name field of a dialog, focused on opening with the name (or its stem) selected.
@@ -351,6 +352,47 @@ impl App {
                                 done = Done::Close;
                             }
                             if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
+                Dialog::ArchivePassword { archive, password, wrong, fresh, then } => {
+                    widgets::head(ui, &pal, G_SHIELD, tr("Archive password"), Tone::Accent);
+                    let name = archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let ok = widgets::body(ui, |ui| {
+                        widgets::para(ui, &pal, &trf("“{}” is protected by a password.", &[&name]));
+                        let ok = widgets::field(ui, &pal, tr("Password"), |ui| {
+                            let id = ui.scope_id().with("archive-pw");
+                            let r = widgets::input(ui, &pal, egui::TextEdit::singleline(password).id(id).password(true), 0.0);
+                            if *fresh {
+                                *fresh = false;
+                                r.request_focus();
+                            }
+                            r.lost_focus() && enter(ui)
+                        });
+                        if *wrong {
+                            result_line(ui, tr("Wrong password"), pal.crit);
+                        }
+                        ui.add_space(6.0);
+                        widgets::hint(ui, &pal, tr("Kept in memory until ryfile closes, never saved."));
+                        ok
+                    });
+                    let job = matches!(then, crate::app::AfterPassword::Job(_));
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            let label = if job { tr("Extract") } else { tr("Open") };
+                            let filled = !password.is_empty();
+                            if widgets::btn(ui, &pal, None, label, Btn::Primary, filled, false).clicked() || (ok && filled) {
+                                let then = std::mem::replace(then, crate::app::AfterPassword::Retry);
+                                let (a, pw) = (archive.clone(), std::mem::take(password));
+                                self.archive_password(&a, &pw, then);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                password.clear();
                                 done = Done::Close;
                             }
                         },
@@ -688,7 +730,7 @@ impl App {
         // a click on the shade closes only the dialogs without anything typed in them
         let typed = matches!(
             dialog,
-            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. } | Dialog::Connect(_) | Dialog::RenameFavorite { .. } | Dialog::RenameSection { .. } | Dialog::RenameConn { .. }
+            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. } | Dialog::Connect(_) | Dialog::RenameFavorite { .. } | Dialog::RenameSection { .. } | Dialog::RenameConn { .. } | Dialog::ArchivePassword { .. }
         );
         if modal.should_close() && !typed {
             done = Done::Close;

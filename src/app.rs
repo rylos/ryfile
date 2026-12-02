@@ -61,6 +61,17 @@ pub enum Dialog {
     RenameSection { key: String, name: String, default: String, fresh: bool },
     RenameConn { id: String, name: String, fresh: bool },
     DeleteConn { id: String, name: String },
+    /// the password of an archive, to browse it or take items out (`wrong`: the last one
+    /// given was not it), and what to do with it
+    ArchivePassword { archive: PathBuf, password: String, wrong: bool, fresh: bool, then: AfterPassword },
+}
+
+/// What waits for an archive's password.
+pub enum AfterPassword {
+    /// the folders and the quick look showing the archive read again
+    Retry,
+    /// items copied out of it
+    Job(Spec),
 }
 
 pub struct CtxMenu {
@@ -118,6 +129,8 @@ pub struct App {
     pub pending_tab: bool,
     pub pending_clip: Option<ClipAct>,
     pub auto_opened: HashSet<u64>,
+    /// files inside an archive to open once its password is given
+    pub pw_open: Option<(Vec<PathBuf>, Option<crate::open::App>)>,
     pub confirm_quit: bool,
     pub quitting: bool,
     /// paths of an external clipboard offer already pasted (cut) or cancelled
@@ -149,6 +162,8 @@ pub enum BgDone {
     Reload,
     /// a file read for the editor: its bytes, and whether it is read-only
     Edit(PathBuf, Vec<u8>, bool),
+    /// files inside an archive that wait for its password to open (with that application)
+    OpenAfterPassword(Vec<PathBuf>, Option<crate::open::App>),
 }
 
 pub enum ClipAct {
@@ -207,6 +222,7 @@ impl App {
             pending_tab: false,
             pending_clip: None,
             auto_opened: HashSet::new(),
+            pw_open: None,
             confirm_quit: false,
             quitting: false,
             spent_clip: None,
@@ -677,6 +693,11 @@ impl App {
                     }
                     spec.op = Op::ExtractMembers;
                     spec.verify = false;
+                    // encrypted items: the password first
+                    if let Some(archive) = first.filter(|a| crate::arcfs::wants_password(a)) {
+                        self.dialog = Dialog::ArchivePassword { archive, password: String::new(), wrong: false, fresh: true, then: AfterPassword::Job(spec) };
+                        return;
+                    }
                 }
                 _ => {
                     self.toast(crate::arcfs::read_only_text(), false);
@@ -1166,6 +1187,8 @@ impl App {
             }
             let long = p.elapsed() > 5.0;
             match &p.status {
+                // the window asks for the archive's password (rynas's `need_password`)
+                jobs::Status::Failed(_) if !p.locked.is_empty() && p.errors.is_empty() => self.job_window = Some(id),
                 jobs::Status::Done => {
                     let msg = match &spec.op {
                         Op::Trash => trf("Moved {} to the trash", &[&plural(p.trashed.len(), "item", "items")]),
@@ -1207,6 +1230,51 @@ impl App {
             if self.pane().loc == Loc::Trash {
                 let ctx = self.ctx.clone();
                 self.pane_mut().reload(&ctx);
+            }
+        }
+    }
+
+    // ---- archive passwords ----
+
+    /// An archive that stopped for its password (browsed, a member opened or shown) asks for
+    /// it, unless another dialog is open.
+    fn check_asks(&mut self) {
+        if !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        if let Some(a) = crate::arcfs::take_ask() {
+            self.dialog = Dialog::ArchivePassword { archive: a.archive, password: String::new(), wrong: a.wrong, fresh: true, then: AfterPassword::Retry };
+        }
+    }
+
+    /// The password typed for `archive`: kept for the session, then what waited for it.
+    pub fn archive_password(&mut self, archive: &Path, password: &str, then: AfterPassword) {
+        crate::arcfs::set_password(archive, password);
+        match then {
+            AfterPassword::Job(spec) => {
+                let job = self.jobs.start_with(spec, self.limit, Some(password.to_string()));
+                let _ = job;
+            }
+            AfterPassword::Retry => {
+                let ctx = self.ctx.clone();
+                let inside = |p: &Path| crate::arcfs::archive_of(p).is_some_and(|(a, _)| a == archive);
+                for t in &mut self.tabs {
+                    for p in &mut t.panes {
+                        if p.dir().is_some_and(inside) {
+                            p.reload(&ctx);
+                        }
+                    }
+                }
+                if let Some(path) = self.preview.as_ref().map(|p| p.path.clone()).filter(|p| inside(p)) {
+                    self.preview = Some(Preview::open(path, self.pal.dark, &ctx));
+                }
+                if let Some((files, app)) = self.pw_open.take() {
+                    if files.first().is_some_and(|f| inside(f)) {
+                        self.open_remote(files, app);
+                    } else {
+                        self.pw_open = Some((files, app));
+                    }
+                }
             }
         }
     }
@@ -1753,6 +1821,7 @@ impl eframe::App for App {
         self.remember_views();
         self.info.poll();
         self.check_jobs();
+        self.check_asks();
         self.side_refresh(&ctx);
         while let Ok(done) = self.bg_rx.try_recv() {
             match done {
@@ -1767,6 +1836,7 @@ impl eframe::App for App {
                     self.reload_all();
                     self.devices_at = Instant::now() - Duration::from_secs(60);
                 }
+                BgDone::OpenAfterPassword(files, app) => self.pw_open = Some((files, app)),
             }
         }
         // the editor takes the whole window while it is open

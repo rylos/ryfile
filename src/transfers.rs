@@ -26,6 +26,8 @@ const LIMITS: &[(u64, &str)] = &[
 /// How a finished transfer ended: "Done in 1 min 05 s", "Finished with 2 errors".
 fn end_text(p: &Progress) -> String {
     match &p.status {
+        // the archive's password, asked below
+        Status::Failed(e) if !p.locked.is_empty() && p.errors.is_empty() => e.clone(),
         Status::Failed(e) => trf("Finished with {}", &[e]),
         Status::Cancelled => tr("Cancelled").into(),
         _ => trf("Done in {}", &[&duration(p.active_ms())]),
@@ -135,6 +137,8 @@ pub struct JobView {
     curve_key: (usize, u64, u64, bool),
     curve: Vec<Pt>,
     shown: Option<Shown>,
+    /// the archive's password being typed (an extraction that wants it)
+    password: String,
 }
 
 #[derive(Clone, Copy)]
@@ -268,6 +272,7 @@ impl App {
         }
         let shown = view.shown.clone().unwrap_or_default();
         let mut close = false;
+        let mut retry: Option<String> = None;
         let mut axis_time = self.cfg.xfer_axis_time;
         let frame = widgets::dlg_frame(&pal).corner_radius(CornerRadius::same(14));
         egui::Window::new(&job.title)
@@ -413,6 +418,43 @@ impl App {
                             });
                         });
                     }
+                    // rynas's `need_password` summary: the shield, the archive wants its
+                    // password, a field and Extract, which runs the job again with it
+                    if finished && !p.locked.is_empty() {
+                        ui.add_space(8.0);
+                        egui::Frame::NONE.fill(pal.crit_soft()).stroke(Stroke::new(1.0, pal.crit)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let (g, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                                widgets::glyph(ui.painter(), g.center(), 20.0, crate::dialogs::G_SHIELD, pal.crit);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(RichText::new(tr("The archive is protected by a password")).font(widgets::bold(13.5)).color(pal.text));
+                                    let names: Vec<String> = p.locked.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+                                    ui.add(egui::Label::new(RichText::new(names.join(", ")).size(11.5).family(egui::FontFamily::Monospace).color(pal.muted)).truncate());
+                                    if p.wrong_password {
+                                        ui.label(RichText::new(tr("Wrong password")).size(12.0).color(pal.crit));
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let id = egui::Id::unique(("job-pw", id));
+                                let edit = egui::TextEdit::singleline(&mut self.job_view.password).id(id).password(true).hint_text(widgets::placeholder(&pal, tr("Password")));
+                                let r = widgets::input(ui, &pal, edit, ui.available_width() - 90.0);
+                                if !r.has_focus() && !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+                                    r.request_focus();
+                                }
+                                let go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let filled = !self.job_view.password.is_empty();
+                                if (widgets::btn(ui, &pal, None, tr("Extract"), widgets::Btn::Primary, filled, true).clicked() || go) && filled {
+                                    retry = Some(std::mem::take(&mut self.job_view.password));
+                                }
+                            });
+                        });
+                    }
                 });
                 // the foot (`.xf-foot`): the speed limit on the left, the actions on the right
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 10 }).show(ui, |ui| {
@@ -462,6 +504,13 @@ impl App {
             });
         if close {
             self.job_window = None;
+            self.job_view.password.clear();
+        }
+        if let Some(pw) = retry
+            && let Some(next) = self.jobs.retry_with_password(id, pw)
+        {
+            // the window follows the job run again
+            self.job_window = Some(next.id);
         }
         if axis_time != self.cfg.xfer_axis_time {
             self.cfg.xfer_axis_time = axis_time;
