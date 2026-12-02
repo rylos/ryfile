@@ -474,12 +474,51 @@ impl App {
     }
 
     pub fn terminal_here(&mut self) {
-        if self.pane().dir().is_some_and(|d| crate::vfs::is_remote(d) || crate::arcfs::in_archive(d)) {
+        let dir = self.pane().dir().map(Path::to_path_buf).unwrap_or_else(fsx::home);
+        self.terminal_at(&dir);
+    }
+
+    /// A terminal in `dir`. On a server, as Dolphin's: SFTP through ssh into the folder,
+    /// SMB in the share where it is mounted here (cifs, gvfs, autofs's /smb).
+    pub fn terminal_at(&mut self, dir: &Path) {
+        if crate::arcfs::in_archive(dir) {
             return;
         }
-        let dir = self.pane().dir().map(Path::to_path_buf).unwrap_or_else(fsx::home);
-        if let Err(e) = crate::open::open_terminal(&dir, &self.cfg.terminal) {
-            self.toast(e, true);
+        let Some((id, parts)) = crate::vfs::split(dir) else {
+            if let Err(e) = crate::open::open_terminal(dir, &self.cfg.terminal) {
+                self.toast(e, true);
+            }
+            return;
+        };
+        let Some(c) = crate::vfs::connection(&id) else { return };
+        let term = self.cfg.terminal.clone();
+        match c.kind {
+            crate::conns::Kind::Sftp => {
+                let path = format!("/{}", parts.join("/"));
+                if let Err(e) = crate::open::open_terminal_running(&crate::open::ssh_command(&c, &path), &term) {
+                    self.toast(e, true);
+                }
+            }
+            crate::conns::Kind::Smb => {
+                let Some(share) = parts.first().cloned() else {
+                    self.toast(tr("Open a share first: the terminal opens inside one"), true);
+                    return;
+                };
+                // finding the mount may wait on autofs: on a thread
+                self.in_background(move || match crate::open::smb_local(&c.host, &share) {
+                    Some(mut local) => {
+                        for p in &parts[1..] {
+                            local.push(p);
+                        }
+                        match crate::open::open_terminal(&local, &term) {
+                            Ok(()) => Vec::new(),
+                            Err(e) => vec![BgDone::Toast(e, true)],
+                        }
+                    }
+                    None => vec![BgDone::Toast(trf("{} is not mounted on this computer: a terminal needs the share mounted (cifs, gvfs or autofs)", &[&format!("\\\\{}\\{}", c.host, share)]), true)],
+                });
+            }
+            crate::conns::Kind::Mtp => self.toast(tr("A phone has no terminal"), true),
         }
     }
 

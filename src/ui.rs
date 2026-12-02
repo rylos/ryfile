@@ -842,14 +842,10 @@ impl App {
                             self.copy_network_paths(true);
                         }
                     }
-                    if is_dir
-                        && single
-                        && !remote
-                        && !arch
-                        && item(ui, "Open terminal here", "")
-                        && let Err(e) = crate::open::open_terminal(t, &self.cfg.terminal)
-                    {
-                        self.toast(e, true);
+                    let mtp = crate::vfs::split(t).and_then(|(id, _)| crate::vfs::connection(&id)).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
+                    if is_dir && single && !arch && !mtp && item(ui, "Open terminal here", "") {
+                        let t = t.clone();
+                        self.terminal_at(&t);
                     }
                     if !arch {
                         ui.separator();
@@ -896,7 +892,8 @@ impl App {
                         self.compute_sizes(None);
                     }
                     ui.separator();
-                    if !remote && !arch && item(ui, "Open terminal here", "F4") {
+                    let mtp = self.pane().dir().and_then(crate::vfs::split).and_then(|(id, _)| crate::vfs::connection(&id)).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
+                    if !mtp && !arch && item(ui, "Open terminal here", "F4") {
                         self.terminal_here();
                     }
                     if let Some(d) = self.pane().dir().map(Path::to_path_buf) {

@@ -411,6 +411,90 @@ pub fn open_terminal(dir: &Path, configured: &str) -> Result<(), String> {
     spawn(&argv, Some(dir))
 }
 
+/// The option a terminal takes before the command it runs (none: the command follows).
+fn exec_flag(term: &str) -> &'static [&'static str] {
+    let name = Path::new(term).file_name().and_then(|n| n.to_str()).unwrap_or(term);
+    match name.trim_end_matches(".desktop") {
+        "xdg-terminal-exec" | "kitty" | "foot" | "footclient" => &[],
+        "wezterm" => &["start", "--"],
+        "gnome-terminal" | "kgx" | "ptyxis" => &["--"],
+        "xfce4-terminal" => &["-x"],
+        _ => &["-e"],
+    }
+}
+
+/// Opens a terminal running `cmd` (ssh for a folder on an SFTP server).
+pub fn open_terminal_running(cmd: &[String], configured: &str) -> Result<(), String> {
+    let mut argv = terminal_command(Some(configured));
+    let flag = exec_flag(&argv[0]);
+    // a configured command that already ends with its option keeps it
+    if !flag.is_empty() && argv.last().map(String::as_str) != flag.last().copied() {
+        argv.extend(flag.iter().map(|s| s.to_string()));
+    }
+    argv.extend(cmd.iter().cloned());
+    spawn(&argv, Some(&crate::fsx::home()))
+}
+
+/// The ssh command that opens a shell in `path` on an SFTP connection's server: the
+/// server's alias, user and port as the connection has them, ~/.ssh/config and the agent
+/// doing the rest (as Dolphin's terminal on sftp://).
+pub fn ssh_command(c: &crate::conns::Conn, path: &str) -> Vec<String> {
+    let mut argv = vec!["ssh".to_string(), "-t".to_string()];
+    if c.port != 0 && c.port != 22 {
+        argv.extend(["-p".to_string(), c.port.to_string()]);
+    }
+    argv.push(if c.user.is_empty() { c.host.clone() } else { format!("{}@{}", c.user, c.host) });
+    let q = format!("'{}'", path.replace('\'', "'\\''"));
+    argv.push(format!("cd {q} 2>/dev/null || cd; exec \"${{SHELL:-/bin/sh}}\" -l"));
+    argv
+}
+
+/// Where an SMB share is mounted on this computer: a cifs mount of //host/share, a gvfs
+/// one, or the autofs map /smb/host/share. None when it is not.
+pub fn smb_local(host: &str, share: &str) -> Option<PathBuf> {
+    let (h, s) = (host.to_lowercase(), share.to_lowercase());
+    let unesc = |x: &str| x.replace("\\040", " ").replace("\\011", "\t");
+    if let Ok(m) = std::fs::read_to_string("/proc/mounts") {
+        for line in m.lines() {
+            let f: Vec<&str> = line.split(' ').collect();
+            if f.len() < 3 || !matches!(f[2], "cifs" | "smb3") {
+                continue;
+            }
+            let src = unesc(f[0]).replace('\\', "/").to_lowercase();
+            let mut it = src.trim_start_matches('/').splitn(2, '/');
+            let (sh, ss) = (it.next().unwrap_or(""), it.next().unwrap_or("").trim_end_matches('/'));
+            let short = |x: &str| x.split('.').next().unwrap_or("").to_string();
+            if ss == s && (sh == h || short(sh) == short(&h)) {
+                return Some(PathBuf::from(unesc(f[1])));
+            }
+        }
+    }
+    let uid = unsafe { libc::getuid() };
+    if let Ok(rd) = std::fs::read_dir(format!("/run/user/{uid}/gvfs")) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            if n.starts_with("smb-share:") && n.contains(&format!("server={h}")) && (n.contains(&format!("share={s},")) || n.ends_with(&format!("share={s}"))) {
+                return Some(e.path());
+            }
+        }
+    }
+    // autofs's auto.smb: /smb/<host>/<share>, mounted on the first access (on a thread,
+    // so a server that does not answer never blocks)
+    let autofs = std::fs::read_to_string("/proc/mounts").ok()?.lines().any(|l| l.split(' ').nth(1) == Some("/smb") && l.split(' ').nth(2) == Some("autofs"));
+    if autofs {
+        let p = PathBuf::from("/smb").join(host).join(share);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let q = p.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(q.is_dir());
+        });
+        if rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false) {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// A desktop notification through notify-send, when it is there.
 pub fn notify(summary: &str, body: &str) {
     if which("notify-send") {
@@ -421,6 +505,16 @@ pub fn notify(summary: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_into_folder() {
+        let c: crate::conns::Conn = serde_json::from_str(r#"{"id":"x","name":"d","kind":"sftp","host":"docker","port":2222,"user":"root"}"#).unwrap();
+        let a = ssh_command(&c, "/srv/it's here");
+        assert_eq!(&a[..5], ["ssh", "-t", "-p", "2222", "root@docker"]);
+        assert_eq!(a[5], r#"cd '/srv/it'\''s here' 2>/dev/null || cd; exec "${SHELL:-/bin/sh}" -l"#);
+        assert_eq!(exec_flag("/usr/bin/foot"), &[] as &[&str]);
+        assert_eq!(exec_flag("konsole"), &["-e"]);
+    }
 
     #[test]
     fn exec_split() {

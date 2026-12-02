@@ -899,6 +899,9 @@ pub static IT: &[(&str, &str)] = &[
     ("Single pane", "Pannello singolo"),
     // sidebar: reorder, hide, rename (rynas's files.sidebar.*)
     ("Rename favorite", "Rinomina preferito"),
+    ("Open a share first: the terminal opens inside one", "Apri prima una condivisione: il terminale si apre dentro una"),
+    ("{} is not mounted on this computer: a terminal needs the share mounted (cifs, gvfs or autofs)", "{} non è montata su questo computer: per il terminale serve la condivisione montata (cifs, gvfs o autofs)"),
+    ("A phone has no terminal", "Un telefono non ha un terminale"),
     ("Rename section", "Rinomina sezione"),
     ("Empty: the usual name ({}).", "Vuoto: il nome solito ({})."),
     ("Only the name shown in the sidebar: the folder keeps its own. Empty: the folder's name.", "Solo il nome mostrato nella barra laterale: la cartella tiene il suo. Vuoto: il nome della cartella."),
