@@ -856,6 +856,8 @@ mod tests {
             assert_eq!(stat(&a.join("d")).unwrap().kind, Kind::Dir);
             let got = fetch(&a.join("d/sub/è.txt"), 1 << 20).unwrap();
             assert_eq!(fs::read_to_string(&got).unwrap(), "xyz\n", "{name}");
+            // the copy in the cache goes: the test leaves nothing behind
+            let _ = fs::remove_dir_all(got.parent().unwrap());
             assert!(list(&a.join("top.txt")).unwrap().error.is_some());
             // a folder and a file taken out together
             let ms = members_of(&a).unwrap();
