@@ -56,7 +56,7 @@ impl App {
                         .map(|p| (p.clone(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()), true))
                         .chain(self.bookmarks.iter().filter(|(p, _)| !self.cfg.favorites.contains(p)).map(|(p, l)| (p.clone(), l.clone(), false)))
                         .collect();
-                    if !favs.is_empty() {
+                    if self.cfg.show_favorites && !favs.is_empty() {
                         ui.add_space(10.0);
                         section(ui, tr("Favorites"), &pal);
                         for (p, label, ours) in favs {

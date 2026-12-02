@@ -15,6 +15,49 @@ pub enum ThemeChoice {
 pub enum ViewMode {
     List,
     Grid,
+    /// Miller columns: the folders above on the left, the one under the cursor on the right
+    Columns,
+}
+
+/// The size of the list's text (rynas's "Text size").
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum TextSize {
+    Small,
+    Normal,
+    Large,
+}
+
+/// The height of the list's rows (rynas's "Row density").
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Density {
+    Compact,
+    Normal,
+}
+
+/// What the first window opens: the tabs of the last session, the home folder or the
+/// chosen folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum StartIn {
+    Last,
+    Home,
+    Folder,
+}
+
+/// Where a new tab (Ctrl+T, the + of the tab bar) opens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NewTabIn {
+    Current,
+    Home,
+    Folder,
+}
+
+/// The view and sort remembered for one folder ("Remember view and sort for each folder").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolderView {
+    pub path: String,
+    pub view: ViewMode,
+    pub sort: SortKey,
+    pub ascending: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -69,7 +112,28 @@ pub struct Config {
     pub info_panel: bool,
     pub thumbnails: bool,
     pub terminal: String,
-    pub restore_session: bool,
+    pub start_in: StartIn,
+    pub new_tab_in: NewTabIn,
+    /// the folder of "the chosen folder" (start and new tabs)
+    pub start_folder: PathBuf,
+    /// in the list view an arrow opens a folder in place
+    pub expand_folders: bool,
+    /// view and sort remembered for each folder, else the last ones used apply to all
+    pub per_folder: bool,
+    /// the folders' own views and sorts, the latest last
+    pub folder_views: Vec<FolderView>,
+    /// "3 h ago" instead of the date, for the last week
+    pub relative_dates: bool,
+    /// today's dates in the accent colour
+    pub today_highlight: bool,
+    /// system folders (lost+found, $RECYCLE.BIN, .Trash-1000…) in gray
+    pub grey_system: bool,
+    pub text_size: TextSize,
+    pub density: Density,
+    /// j/k move, h goes up, l opens, gg and G
+    pub vim_keys: bool,
+    /// the Favorites section of the sidebar
+    pub show_favorites: bool,
     /// one ryfile stays in memory after its window closes: the next one opens at once
     pub stay_in_memory: bool,
     pub favorites: Vec<PathBuf>,
@@ -120,7 +184,19 @@ impl Default for Config {
             info_panel: false,
             thumbnails: true,
             terminal: String::new(),
-            restore_session: true,
+            start_in: StartIn::Last,
+            new_tab_in: NewTabIn::Current,
+            start_folder: PathBuf::new(),
+            expand_folders: true,
+            per_folder: false,
+            folder_views: Vec::new(),
+            relative_dates: false,
+            today_highlight: false,
+            grey_system: true,
+            text_size: TextSize::Normal,
+            density: Density::Normal,
+            vim_keys: false,
+            show_favorites: true,
             stay_in_memory: true,
             favorites: Vec::new(),
             notify: true,
@@ -149,7 +225,13 @@ impl Config {
     pub fn load() -> Config {
         let path = config_dir().join("config.toml");
         match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
+            Ok(text) => toml::from_str(&text).map(|mut c: Config| {
+                // the older "reopen the tabs of the last session" switch
+                if !text.contains("start_in") && text.lines().any(|l| l.replace(' ', "") == "restore_session=false") {
+                    c.start_in = StartIn::Home;
+                }
+                c
+            }).unwrap_or_else(|e| {
                 // kept aside, so that the next save does not throw away favorites and tabs
                 let bad = path.with_extension("toml.bad");
                 eprintln!("ryfile: {}: {e}; using the defaults, the file is kept as {}", path.display(), bad.display());
@@ -158,6 +240,12 @@ impl Config {
             }),
             Err(_) => Config::default(),
         }
+    }
+
+    /// The chosen folder of the start and new tabs settings; home when unset or gone.
+    pub fn chosen_folder(&self) -> PathBuf {
+        let p = &self.start_folder;
+        if !p.as_os_str().is_empty() && (crate::vfs::is_remote(p) || p.is_dir()) { p.clone() } else { crate::fsx::home() }
     }
 
     pub fn save(&self) {

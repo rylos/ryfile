@@ -22,27 +22,6 @@ impl App {
         tab.focus = other;
     }
 
-    /// The size of the folders (and files) of `paths`, counted in the info panel: one
-    /// folder's next to its facts, several items' as their total.
-    pub fn compute_size_of(&mut self, paths: Vec<PathBuf>) {
-        if paths.is_empty() {
-            return;
-        }
-        self.cfg.info_panel = true;
-        let ctx = self.ctx.clone();
-        if paths.len() == 1 {
-            let path = paths[0].clone();
-            let mime = crate::open::mime_of(&path, true);
-            self.info = Default::default();
-            self.info.path = Some(path);
-            self.info.mime = mime;
-        } else {
-            self.info = Default::default();
-            self.info.sel_key = crate::info::selection_key(self.pane());
-        }
-        self.info.compute_size(paths, &ctx);
-    }
-
     /// Copy (or move) the selection to a folder typed in a dialog, even with a second pane open.
     pub fn choose_folder(&mut self, op: Op) {
         let paths = self.pane().targets();

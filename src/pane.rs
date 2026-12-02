@@ -1,6 +1,10 @@
 //! One pane: a folder (or the trash, a flat view, a search) with its history,
 //! selection and cursor; read on a background thread and kept live with inotify.
-//! Drawn as the eza-style list or as a grid of thumbnails.
+//! Drawn as the eza-style list (folders open in place, `tree`), as a grid of thumbnails
+//! or as Miller columns (`columns`).
+
+mod columns;
+mod tree;
 
 use crate::config::{Config, ViewMode};
 use crate::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -10,17 +14,37 @@ use crate::icons;
 use crate::theme::Palette;
 use crate::thumbs::Thumbs;
 use notify::Watcher;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-pub const ROW_H: f32 = 26.0;
+/// The height of a list row for the text size and density settings (26 at the defaults).
+pub fn row_h(cfg: &Config) -> f32 {
+    use crate::config::{Density, TextSize};
+    match (cfg.text_size, cfg.density) {
+        (TextSize::Small, Density::Normal) => 24.0,
+        (TextSize::Small, Density::Compact) => 21.0,
+        (TextSize::Normal, Density::Normal) => 26.0,
+        (TextSize::Normal, Density::Compact) => 22.0,
+        (TextSize::Large, Density::Normal) => 30.0,
+        (TextSize::Large, Density::Compact) => 26.0,
+    }
+}
 
-/// (selection size, load generation, entries) → (selected items, bytes)
-type SelCache = ((usize, u64, usize), (usize, u64));
+/// The size of the names in the list for the text size setting, and of the columns.
+pub fn text_px(cfg: &Config) -> (f32, f32) {
+    match cfg.text_size {
+        crate::config::TextSize::Small => (13.0, 11.5),
+        crate::config::TextSize::Normal => (14.0, 12.5),
+        crate::config::TextSize::Large => (16.0, 14.0),
+    }
+}
+
+/// (selection size, load generation, entries, folder sizes) → (selected items, bytes)
+type SelCache = ((usize, u64, usize, usize), (usize, u64));
 const SEARCH_LIMIT: usize = 100_000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,10 +134,30 @@ pub struct Pane {
     rubber_rect: Option<Rect>,
     /// set by the rename box: Some(true) commit, Some(false) cancel
     pub rename_commit: Option<bool>,
+    /// `entries[..top_len]` are the folder's own items; the items of the folders opened in
+    /// place follow them, rebuilt by `refresh`
+    top_len: usize,
+    /// the folders opened in place: their items, None while they are read
+    pub tree: HashMap<PathBuf, Option<Vec<Entry>>>,
+    /// how far in each entry is (by index in `entries`)
+    depth: Vec<u16>,
+    tree_gen: u64,
+    tree_tx: Sender<tree::TreeMsg>,
+    tree_rx: Receiver<tree::TreeMsg>,
+    /// folder sizes computed on demand: bytes, and whether some of it could not be read
+    pub dir_sizes: HashMap<PathBuf, (u64, bool)>,
+    sizes_rx: Option<Receiver<(PathBuf, u64, bool)>>,
+    sizes_cancel: Arc<AtomicBool>,
+    /// letters typed to jump to a name, and when the last one came
+    typeahead: (String, Instant),
+    cols: columns::ColState,
+    /// the folder, view and sort last seen by the per-folder memory (`views.rs`)
+    pub view_seen: Option<(Loc, ViewMode, SortKey, bool)>,
 }
 
 impl Pane {
     pub fn new(loc: Loc, cfg: &Config) -> Self {
+        let (tree_tx, tree_rx) = channel();
         Pane {
             loc,
             back: Vec::new(),
@@ -152,6 +196,18 @@ impl Pane {
             rubber_base: HashSet::new(),
             rubber_rect: None,
             rename_commit: None,
+            top_len: 0,
+            tree: HashMap::new(),
+            depth: Vec::new(),
+            tree_gen: 0,
+            tree_tx,
+            tree_rx,
+            dir_sizes: HashMap::new(),
+            sizes_rx: None,
+            sizes_cancel: Arc::new(AtomicBool::new(false)),
+            typeahead: (String::new(), Instant::now() - Duration::from_secs(10)),
+            cols: columns::ColState::default(),
+            view_seen: None,
         }
     }
 
@@ -195,7 +251,13 @@ impl Pane {
             _ => None,
         };
         self.entries.clear();
+        self.top_len = 0;
         self.visible.clear();
+        self.tree.clear();
+        self.tree_gen += 1;
+        self.dir_sizes.clear();
+        self.sizes_cancel.store(true, Ordering::SeqCst);
+        self.sizes_rx = None;
         self.reload(ctx);
     }
 
@@ -255,6 +317,12 @@ impl Pane {
         let flat = self.flat;
         let c = ctx.clone();
         self.watch(ctx);
+        self.reload_tree(ctx);
+        if self.view == ViewMode::Columns
+            && let Some(d) = self.loc.path()
+        {
+            self.cols.refresh_inside(d, ctx);
+        }
         if let Some(d) = self.dir() {
             self.free = if crate::vfs::is_remote(d) { None } else { fsx::space(d) };
         }
@@ -324,9 +392,12 @@ impl Pane {
                 }
                 if self.keep_old {
                     self.entries.clear();
+                    self.top_len = 0;
                     self.keep_old = false;
                 }
+                self.entries.truncate(self.top_len);
                 self.entries.extend(entries);
+                self.top_len = self.entries.len();
                 if error.is_some() {
                     self.error = error;
                 }
@@ -340,6 +411,9 @@ impl Pane {
         if !self.loading {
             self.rx = None;
         }
+        changed |= self.poll_tree();
+        changed |= self.poll_sizes();
+        self.cols.poll();
         if changed {
             self.refresh(cfg);
         }
@@ -354,18 +428,25 @@ impl Pane {
     pub fn refresh(&mut self, cfg: &Config) {
         let cur = self.restore_cursor.take().or_else(|| self.cursor_entry().map(|e| e.path.clone()));
         self.anchor = None;
-        fsx::sort(&mut self.entries, self.sort, self.ascending, cfg.folders_first);
-        if cfg.hidden_last {
-            self.entries.sort_by_key(|e| e.hidden());
-        }
+        // the items of the folders opened in place are put back after the folder's own
+        self.entries.truncate(self.top_len);
+        let mut own = std::mem::take(&mut self.entries);
+        self.sort_entries(&mut own, cfg);
+        self.entries = own;
         let in_search = self.search.is_some() || self.flat || self.loc == Loc::Trash;
         let filter = self.filter.trim().to_string();
-        self.visible = (0..self.entries.len())
-            .filter(|&i| {
-                let e = &self.entries[i];
-                (cfg.show_hidden || in_search || !e.hidden()) && (filter.is_empty() || fsx::fuzzy_score(&filter, &e.name).is_some())
-            })
-            .collect();
+        self.depth.clear();
+        self.depth.resize(self.top_len, 0);
+        if self.tree_on(cfg) && !self.tree.is_empty() {
+            self.visible = self.tree_rows(cfg, &filter);
+        } else {
+            self.visible = (0..self.entries.len())
+                .filter(|&i| {
+                    let e = &self.entries[i];
+                    (cfg.show_hidden || in_search || !e.hidden()) && (filter.is_empty() || fsx::fuzzy_score(&filter, &e.name).is_some())
+                })
+                .collect();
+        }
         let names: HashSet<&PathBuf> = self.entries.iter().map(|e| &e.path).collect();
         self.selected.retain(|p| names.contains(p));
         if let Some(sel) = self.select_after.take() {
@@ -406,6 +487,11 @@ impl Pane {
             if v.is_empty() {
                 v = self.selected.iter().cloned().collect();
             }
+            if !self.tree.is_empty() {
+                // an item inside a folder that is picked too: the folder carries it already
+                let picked: HashSet<PathBuf> = v.iter().cloned().collect();
+                v.retain(|p| !p.ancestors().skip(1).any(|a| picked.contains(a)));
+            }
             return v;
         }
         self.cursor_entry().map(|e| vec![e.path.clone()]).unwrap_or_default()
@@ -419,7 +505,7 @@ impl Pane {
     /// How many selected items and the bytes of the selected files, cached until the
     /// selection or the listing changes.
     pub fn selection_summary(&self) -> (usize, u64) {
-        let key = (self.selected.len(), self.generation, self.entries.len());
+        let key = (self.selected.len(), self.generation, self.entries.len(), self.dir_sizes.len());
         if let Some((k, v)) = self.sel_cache.get()
             && k == key
         {
@@ -432,6 +518,8 @@ impl Pane {
                 n += 1;
                 if !e.is_dir_like() {
                     bytes += e.size;
+                } else if let Some((b, _)) = self.dir_sizes.get(&e.path) {
+                    bytes += b;
                 }
             }
         }
@@ -496,6 +584,7 @@ impl Pane {
         self.filter.clear();
         self.filter_open = false;
         self.entries.clear();
+        self.top_len = 0;
         self.visible.clear();
         self.selected.clear();
         self.cursor = 0;
@@ -504,8 +593,13 @@ impl Pane {
 
     pub fn set_flat(&mut self, flat: bool, ctx: &egui::Context) {
         self.flat = flat;
+        // a list of files from many folders: never in columns
+        if flat && self.view == ViewMode::Columns {
+            self.view = ViewMode::List;
+        }
         self.search = None;
         self.entries.clear();
+        self.top_len = 0;
         self.visible.clear();
         self.selected.clear();
         self.cursor = 0;
@@ -514,6 +608,67 @@ impl Pane {
 
     pub fn grid_columns(&self, width: f32, cfg: &Config) -> usize {
         ((width / (cfg.grid_size + 16.0)).floor() as usize).max(1)
+    }
+
+    /// Sorts like the list: folders first, hidden files last (when asked), then the key;
+    /// the folders whose size was computed by their size.
+    fn sort_entries(&self, v: &mut Vec<Entry>, cfg: &Config) {
+        if self.sort == SortKey::Size && !self.dir_sizes.is_empty() {
+            for e in v.iter_mut().filter(|e| e.is_dir_like()) {
+                if let Some((b, _)) = self.dir_sizes.get(&e.path) {
+                    e.size = *b;
+                }
+            }
+        }
+        fsx::sort(v, self.sort, self.ascending, cfg.folders_first);
+        if cfg.hidden_last {
+            // stable: the order above stays inside each group
+            v.sort_by_key(|e| (cfg.folders_first && !e.is_dir_like(), e.hidden()));
+        }
+    }
+
+    /// List, grid or columns (Ctrl+1/2/3); the columns are a folder at a time, never a flat view.
+    pub fn set_view(&mut self, view: ViewMode, cfg: &Config, ctx: &egui::Context) {
+        if view == ViewMode::Columns && self.flat {
+            self.set_flat(false, ctx);
+        }
+        if self.view == view {
+            return;
+        }
+        let cur = self.cursor_entry().map(|e| e.path.clone());
+        self.view = view;
+        // the folders opened in place show in the list view only
+        if !self.tree.is_empty() {
+            self.restore_cursor = cur;
+            self.refresh(cfg);
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    /// Whether letters were typed to jump to a name in the last moment: `+` and `-` are
+    /// part of the name then, not the pattern selection.
+    pub fn typing_name(&self) -> bool {
+        self.typeahead.1.elapsed() < Duration::from_millis(900)
+    }
+
+    /// Type to jump: the next name that starts with what was typed.
+    pub fn type_ahead(&mut self, c: char) {
+        if !self.typing_name() {
+            self.typeahead.0.clear();
+        }
+        self.typeahead.0.extend(c.to_lowercase());
+        self.typeahead.1 = Instant::now();
+        let q = self.typeahead.0.clone();
+        let n = self.visible.len();
+        // a first letter moves on to the next name with it, the next letters refine the current one
+        let start = if q.chars().count() == 1 { self.cursor + 1 } else { self.cursor };
+        for k in 0..n {
+            let v = (start + k) % n;
+            if self.entries[self.visible[v]].name.to_lowercase().starts_with(&q) {
+                self.move_cursor(v as isize, false);
+                return;
+            }
+        }
     }
 }
 
@@ -620,24 +775,15 @@ impl Pane {
         if bg.clicked() || bg.secondary_clicked() || bg.drag_started() {
             events.push(Event::Focus);
         }
-        if self.loading && self.visible.is_empty() {
-            ui.painter().text(full.center(), Align2::CENTER_CENTER, tr("Loading…"), FontId::proportional(14.0), dc.pal.subtle);
-        } else if let Some(err) = &self.error {
-            if self.visible.is_empty() {
-                ui.painter().text(full.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), dc.pal.crit);
-            }
-        } else if self.visible.is_empty() {
-            let msg = if !self.filter.is_empty() {
-                tr("Nothing matches the filter")
-            } else if self.search.is_some() {
-                tr("No results")
-            } else {
-                tr("Empty folder")
-            };
-            ui.painter().text(full.center(), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), dc.pal.subtle);
+        // search results and flat views come from many folders: a list then
+        let columns = self.view == ViewMode::Columns && self.search.is_none() && !self.flat && self.loc != Loc::Trash;
+        // in columns the message stays in the column of this folder
+        if !columns {
+            self.empty_state(ui, full, dc);
         }
         match self.view {
-            ViewMode::List => self.draw_list(ui, dc, &mut events),
+            ViewMode::Columns if columns => self.draw_columns(ui, dc, &mut events),
+            ViewMode::List | ViewMode::Columns => self.draw_list(ui, dc, &mut events),
             ViewMode::Grid => self.draw_grid(ui, dc, &mut events),
         }
         // empty space below the items
@@ -676,7 +822,27 @@ impl Pane {
         events
     }
 
-    fn row_interact(&mut self, ui: &mut egui::Ui, resp: &egui::Response, vis: usize, events: &mut Vec<Event>, dc: &DrawCtx) {
+    /// Loading, an error, an empty folder or nothing matching, in the middle of `rect`.
+    fn empty_state(&self, ui: &egui::Ui, rect: Rect, dc: &DrawCtx) {
+        if self.loading && self.visible.is_empty() {
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr("Loading…"), FontId::proportional(14.0), dc.pal.subtle);
+        } else if let Some(err) = &self.error {
+            if self.visible.is_empty() {
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), dc.pal.crit);
+            }
+        } else if self.visible.is_empty() {
+            let msg = if !self.filter.is_empty() {
+                tr("Nothing matches the filter")
+            } else if self.search.is_some() {
+                tr("No results")
+            } else {
+                tr("Empty folder")
+            };
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), dc.pal.subtle);
+        }
+    }
+
+    pub(crate) fn row_interact(&mut self, ui: &mut egui::Ui, resp: &egui::Response, vis: usize, events: &mut Vec<Event>, dc: &DrawCtx) {
         let Some(e) = self.entry_at(vis) else { return };
         let path = e.path.clone();
         let dir_like = e.is_dir_like();
@@ -696,12 +862,12 @@ impl Pane {
                 self.selected.insert(path.clone());
                 self.cursor = vis;
                 self.anchor = Some(vis);
-                if dc.cfg.single_click && dir_like {
+                if dc.cfg.single_click {
                     events.push(Event::Open(path.clone()));
                 }
             }
         }
-        if resp.double_clicked() && !(dc.cfg.single_click && dir_like) {
+        if resp.double_clicked() && !dc.cfg.single_click {
             events.push(Event::Open(path.clone()));
         }
         if resp.middle_clicked() {
@@ -837,7 +1003,9 @@ impl Pane {
             self.refresh(dc.cfg);
         }
         let n = self.visible.len();
-        let row_h = ROW_H;
+        let row_h = row_h(dc.cfg);
+        let tree_on = self.tree_on(dc.cfg);
+        let mut toggle = None;
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("list");
         if self.scroll_to_cursor {
             let spacing = ui.spacing().item_spacing.y;
@@ -860,9 +1028,17 @@ impl Pane {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click_and_drag());
                 self.paint_row(ui, rect, &resp, vis, dc, &cols);
                 self.row_interact(ui, &resp, vis, events, dc);
+                // the arrow that opens the folder in place, above the row
+                if tree_on && let Some(p) = self.twisty(ui, rect, vis, dc) {
+                    toggle = Some(p);
+                }
             }
         });
         ui.ctx().memory_mut(|m| m.data.insert_temp(ui.scope_id().with("list-off"), out.state.clamped_offset().y));
+        if let Some(p) = toggle {
+            events.push(Event::Focus);
+            self.toggle_open(&p, None, dc.cfg, ui.ctx());
+        }
     }
 
     fn paint_row(&mut self, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response, vis: usize, dc: &mut DrawCtx, cols: &[(Col, f32)]) {
@@ -889,17 +1065,22 @@ impl Pane {
             painter.rect_stroke(rect.shrink2(Vec2::new(2.5, 0.5)), CornerRadius::same(4), Stroke::new(1.0, pal.accent.gamma_multiply(0.8)), StrokeKind::Inside);
         }
         let cut = dc.cut.contains(&e.path);
-        let tint = icons::tint(e);
+        let tint = crate::views::tint(e, cfg);
         let mut color = if cfg.colors { pal.tint(tint) } else { pal.text };
         if cut {
             color = color.gamma_multiply(0.45);
         }
+        let (name_px, col_px) = text_px(cfg);
         let mut x = rect.left() + 10.0;
+        if self.tree_on(cfg) {
+            // indented by level, never more than 6: deep trees ellipsize their names instead
+            x += self.depth_of(vis).min(6) as f32 * 16.0 + 16.0;
+        }
         let cy = rect.center().y;
         if cfg.icons {
             let ic = icons::icon_color(e, color, pal);
             let ic = if cut && ic != color { ic.gamma_multiply(0.45) } else { ic };
-            painter.text(Pos2::new(x + 8.0, cy), Align2::CENTER_CENTER, icons::glyph(e), icon_font(15.0), ic);
+            painter.text(Pos2::new(x + 8.0, cy), Align2::CENTER_CENTER, icons::glyph(e), icon_font(name_px + 1.0), ic);
             x += 24.0;
         }
         // the columns, from the right
@@ -916,7 +1097,7 @@ impl Pane {
             let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(right - 6.0, rect.max.y)).intersect(painter.clip_rect()));
             let mut name = e.name.clone();
             // eza's bold classes in a real bold face
-            let font = if tint.bold() && cfg.colors { FontId::new(14.0, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(14.0) };
+            let font = if tint.bold() && cfg.colors { FontId::new(name_px, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(name_px) };
             let mut galley = painter.layout_no_wrap(name.clone(), font.clone(), color);
             if galley.size().x > name_max && name_max > 30.0 {
                 // ellipsis in the middle keeps the extension visible
@@ -952,7 +1133,7 @@ impl Pane {
                 painter.text(Pos2::new(tail_x, cy), Align2::LEFT_CENTER, rel, FontId::proportional(12.0), pal.subtle);
             }
         }
-        let small = mono(12.5);
+        let small = mono(col_px);
         for (c, r) in col_rects {
             match c {
                 Col::Perms => {
@@ -971,7 +1152,12 @@ impl Pane {
                     painter.text(r.left_center(), Align2::LEFT_CENTER, fsx::user_name(e.uid), small.clone(), col);
                 }
                 Col::Size => {
-                    if e.is_dir_like() {
+                    if let Some((b, partial)) = self.dir_sizes.get(&e.path).filter(|_| e.is_dir_like()) {
+                        // a folder's computed size; "+" when some of it could not be read
+                        let (s, unit) = fsx::size_parts(*b, cfg.binary_sizes);
+                        let col = if cfg.colors { pal.size_color(unit) } else { pal.muted };
+                        painter.text(r.right_center(), Align2::RIGHT_CENTER, if *partial { format!("{s}+") } else { s }, small.clone(), col);
+                    } else if e.is_dir_like() {
                         painter.text(r.right_center(), Align2::RIGHT_CENTER, "-", small.clone(), pal.t_gray);
                     } else {
                         let (s, unit) = fsx::size_parts(e.size, cfg.binary_sizes);
@@ -980,14 +1166,20 @@ impl Pane {
                     }
                 }
                 Col::Kind => {
-                    painter.text(r.left_center(), Align2::LEFT_CENTER, icons::kind_label(e), FontId::proportional(12.0), pal.subtle);
+                    painter.text(r.left_center(), Align2::LEFT_CENTER, icons::kind_label(e), FontId::proportional(col_px - 0.5), pal.subtle);
                 }
                 Col::Modified => {
                     let text = match &e.trash {
                         Some(t) => t.deleted.get(..16).unwrap_or(&t.deleted).to_string(),
+                        None if cfg.relative_dates => crate::views::relative_date(e.mtime, cfg.full_dates),
                         None => fsx::eza_date(e.mtime, cfg.full_dates),
                     };
-                    painter.text(r.left_center(), Align2::LEFT_CENTER, text, small.clone(), if cfg.colors { pal.t_blue } else { pal.muted });
+                    if cfg.today_highlight && e.trash.is_none() && crate::views::is_today(e.mtime) {
+                        // today's dates in the accent colour and bold (rynas's "Highlight today's dates")
+                        painter.text(r.left_center(), Align2::LEFT_CENTER, text, FontId::new(col_px, FontFamily::Name("bold".into())), pal.accent);
+                    } else {
+                        painter.text(r.left_center(), Align2::LEFT_CENTER, text, small.clone(), if cfg.colors { pal.t_blue } else { pal.muted });
+                    }
                 }
             }
         }
@@ -997,10 +1189,11 @@ impl Pane {
         }
     }
 
-    fn rename_box(&mut self, ui: &mut egui::Ui, r: Rect) {
+    pub(crate) fn rename_box(&mut self, ui: &mut egui::Ui, r: Rect) {
         let Some(edit) = &mut self.rename else { return };
         let id = egui::Id::unique(("rename", &edit.path));
-        let resp = ui.put(r, egui::TextEdit::singleline(&mut edit.text).id(id).font(FontId::proportional(14.0)).margin(Vec2::new(4.0, 2.0)));
+        let px = if r.height() >= 28.0 { 16.0 } else if r.height() <= 21.0 { 13.0 } else { 14.0 };
+        let resp = ui.put(r, egui::TextEdit::singleline(&mut edit.text).id(id).font(FontId::proportional(px)).margin(Vec2::new(4.0, 2.0)));
         if edit.fresh {
             edit.fresh = false;
             resp.request_focus();
@@ -1084,7 +1277,7 @@ impl Pane {
         }
         let size = dc.cfg.grid_size;
         let img_rect = Rect::from_center_size(Pos2::new(inner.center().x, inner.top() + 6.0 + size / 2.0), Vec2::splat(size));
-        let tint = icons::tint(&e);
+        let tint = crate::views::tint(&e, dc.cfg);
         let mut color = if dc.cfg.colors { pal.tint(tint) } else { pal.text };
         if dc.cut.contains(&e.path) {
             color = color.gamma_multiply(0.45);

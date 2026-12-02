@@ -46,6 +46,7 @@ mod rcore;
 #[allow(dead_code)]
 mod remote;
 mod rename;
+mod settings;
 mod sidebar;
 mod space;
 mod theme;
@@ -55,6 +56,7 @@ mod transfers;
 mod trash;
 mod ui;
 mod vfs;
+mod views;
 #[allow(dead_code)]
 mod widgets;
 mod zip;

@@ -61,7 +61,7 @@ resident size is program code and the graphics driver mapped from disk.</sub>
   conflicts with both files side by side, verify the copy with xxh3.
 - **Looks like `ll`.** The icons and colours of [eza](https://github.com/eza-community/eza):
   permissions, sizes and dates coloured the way your terminal shows them.
-- **Keyboard first, mouse friendly.** Type to filter, F5/F6 between panes, F2 renames,
+- **Keyboard first, mouse friendly.** Type to jump, `/` to filter, F5/F6 between panes, F2 renames,
   `+` selects by pattern, Ctrl+Z undoes; drag and drop, rubber band and context menus as well.
 - **A good neighbour.** The freedesktop trash, the GTK bookmarks, the shared thumbnail cache,
   `mimeapps.list` and the Wayland clipboard: copy in ryfile, paste in Dolphin or Nautilus, and
@@ -72,7 +72,7 @@ resident size is program code and the graphics driver mapped from disk.</sub>
 
 | | |
 |---|---|
-| **Browse** | tabs, dual pane, list and grid with thumbnails, breadcrumbs or a typed path, history, hidden files, natural sort |
+| **Browse** | tabs, dual pane, a list whose folders open in place, a grid with thumbnails, Miller columns, breadcrumbs or a typed path, history, hidden files, natural sort, view and sort remembered for each folder |
 | **Find** | fuzzy filter as you type, search in the subfolders (substring or glob), flat view of every file below a folder |
 | **Transfers** | copy and move with reflink and `copy_file_range`, conflicts (ask, overwrite, skip, keep both, newer), pause, speed limit, xxh3 verification, two at a time and a queue |
 | **Trash** | the freedesktop trash on every drive: move, browse, restore, delete, empty |
@@ -132,7 +132,8 @@ xdg-mime default ryfile.desktop inode/directory
 | | |
 |---|---|
 | <kbd>Enter</kbd> · <kbd>Backspace</kbd> · <kbd>Alt</kbd> <kbd>←</kbd> <kbd>→</kbd> | open · parent folder · back and forward |
-| type letters · <kbd>Ctrl</kbd> <kbd>F</kbd> | fuzzy filter; <kbd>Enter</kbd> in the filter searches the subfolders |
+| letters · <kbd>/</kbd> or <kbd>Ctrl</kbd> <kbd>F</kbd> | jump to a name · fuzzy filter; <kbd>Enter</kbd> in the filter searches the subfolders |
+| <kbd>→</kbd> · <kbd>←</kbd> · <kbd>Ctrl</kbd> <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> | open · close a folder in place · list, grid, columns |
 | <kbd>Space</kbd> | quick preview |
 | <kbd>Ctrl</kbd> <kbd>T</kbd> · <kbd>Ctrl</kbd> <kbd>W</kbd> · <kbd>F3</kbd> · <kbd>Tab</kbd> | new tab · close tab · dual pane · the other pane |
 | <kbd>Ctrl</kbd> <kbd>C</kbd> <kbd>X</kbd> <kbd>V</kbd> · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> | copy, cut, paste · paste with verification |
