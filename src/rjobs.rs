@@ -376,6 +376,66 @@ pub(super) fn transfer(cx: &mut Ctx) -> R<()> {
     Ok(())
 }
 
+/// The synchronization of two folders where one is on a server (an `Op::Sync`): each source
+/// below `base` lands at its relative path below the destination; missing folders are
+/// made, an existing file is replaced (on this computer its old version goes to the trash
+/// first; a server has none, the confirmation said so).
+pub(super) fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
+    let spec = cx.job.spec.clone();
+    let mut sides = Sides { fss: HashMap::new() };
+    for p in spec.sources.iter().chain(std::iter::once(&spec.dest)) {
+        if let Err(e) = sides.ready(p) {
+            cx.error(p, describe(&e));
+            return Ok(());
+        }
+    }
+    scan(cx, &sides, &spec.sources)?;
+    cx.p().status = Status::Running;
+    for src in &spec.sources {
+        let Ok(rel) = src.strip_prefix(base) else {
+            cx.error(src, tr("Invalid path").into());
+            continue;
+        };
+        let target = spec.dest.join(rel);
+        let sm = match sides.meta(src) {
+            Ok(m) => m,
+            Err(e) => {
+                cx.error(src, describe(&e));
+                continue;
+            }
+        };
+        // the folders above it, made when missing
+        let mut missing = Vec::new();
+        let mut up = target.parent();
+        while let Some(d) = up {
+            if d == spec.dest || sides.meta(d).is_ok() {
+                break;
+            }
+            missing.push(d.to_path_buf());
+            up = d.parent();
+        }
+        if let Some(e) = missing.iter().rev().find_map(|d| sides.mkdir(d).err()) {
+            cx.error(&target, describe(&e));
+            continue;
+        }
+        if !crate::vfs::is_remote(&target)
+            && let Ok(dm) = std::fs::symlink_metadata(&target)
+            && !(dm.is_dir() && sm.dir)
+        {
+            match crate::trash::trash(&target) {
+                Ok(to) => cx.p().trashed.push((to, target.clone())),
+                Err(e) => {
+                    cx.error(&target, trf("The existing item could not be moved to the trash: {}", &[&e]));
+                    skip_tree(cx, &sides, src, sm);
+                    continue;
+                }
+            }
+        }
+        copy_tree(cx, &mut sides, src, &target, sm, true)?;
+    }
+    Ok(())
+}
+
 /// A move on one server: a rename there. `false`: not done, copy instead (a conflict asked
 /// to merge into an existing folder, or the server refused).
 fn move_on_server(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) -> R<bool> {

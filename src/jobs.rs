@@ -31,8 +31,11 @@ pub enum Op {
     Move,
     Trash,
     Delete,
-    Compress { name: String },
+    Compress { name: String, format: crate::archive::Format, level: crate::archive::Level },
     Extract { into_folder: bool },
+    /// the synchronization of two folders: every source lies below `base` and lands at the
+    /// same relative path below `dest`, over what is there (its old version to the trash)
+    Sync { base: PathBuf },
 }
 
 #[derive(Clone, Debug)]
@@ -296,8 +299,9 @@ fn title_of(spec: &Spec) -> String {
         Op::Move => trf("Move {} to {}", &[&names(&spec.sources), &dest]),
         Op::Trash => trf("Move {} to the trash", &[&names(&spec.sources)]),
         Op::Delete => trf("Delete {}", &[&names(&spec.sources)]),
-        Op::Compress { name } => trf("Compress {} into {}", &[&names(&spec.sources), name]),
+        Op::Compress { name, .. } => trf("Compress {} into {}", &[&names(&spec.sources), name]),
         Op::Extract { .. } => trf("Extract {}", &[&names(&spec.sources)]),
+        Op::Sync { .. } => trf("Synchronize {} to {}", &[&names(&spec.sources), &dest]),
     }
 }
 
@@ -493,6 +497,7 @@ fn run(job: &Job) {
     let remote = job.spec.sources.iter().any(|p| crate::vfs::is_remote(p)) || crate::vfs::is_remote(&job.spec.dest);
     let result = match &job.spec.op {
         Op::Copy | Op::Move if remote => rjobs::transfer(&mut cx),
+        Op::Sync { base } if remote => rjobs::sync(&mut cx, base),
         Op::Trash | Op::Delete if remote => rjobs::delete(&mut cx),
         Op::Compress { .. } | Op::Extract { .. } if remote => {
             cx.error(&job.spec.dest, tr("Archives on a server: copy them here first").into());
@@ -501,8 +506,9 @@ fn run(job: &Job) {
         Op::Copy | Op::Move => transfer(&mut cx),
         Op::Trash => trash_all(&mut cx),
         Op::Delete => delete_all(&mut cx),
-        Op::Compress { name } => compress(&mut cx, name.clone()),
+        Op::Compress { name, format, level } => compress(&mut cx, name.clone(), *format, *level),
         Op::Extract { into_folder } => extract(&mut cx, *into_folder),
+        Op::Sync { base } => sync(&mut cx, base),
     };
     cx.sample(true);
     let mut p = job.prog.lock().unwrap();
@@ -1081,7 +1087,48 @@ fn delete_one(cx: &mut Ctx, p: &Path) -> R<()> {
     Ok(())
 }
 
-fn compress(cx: &mut Ctx, name: String) -> R<()> {
+/// Copies each source to its place below the destination (an `Op::Sync`): folders that are
+/// missing are made, a file that is there goes to the trash first (rynas puts it in the
+/// recycle bin), then the copy as any other.
+fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
+    let spec = cx.job.spec.clone();
+    scan(cx, &spec.sources)?;
+    cx.p().status = Status::Running;
+    for src in &spec.sources {
+        let Ok(rel) = src.strip_prefix(base) else {
+            cx.error(src, tr("Invalid path").into());
+            continue;
+        };
+        let target = spec.dest.join(rel);
+        let Ok(sm) = fs::symlink_metadata(src) else {
+            cx.error(src, tr("No longer exists").into());
+            continue;
+        };
+        if let Some(parent) = target.parent()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            cx.error(&target, fsx::describe(&e));
+            continue;
+        }
+        if let Ok(dm) = fs::symlink_metadata(&target)
+            && !(dm.is_dir() && sm.is_dir())
+        {
+            match crate::trash::trash(&target) {
+                Ok(to) => cx.p().trashed.push((to, target.clone())),
+                Err(e) => {
+                    cx.error(&target, trf("The existing item could not be moved to the trash: {}", &[&e]));
+                    let s = tree_size(src, &sm);
+                    cx.skip_bytes(s.0, s.1);
+                    continue;
+                }
+            }
+        }
+        copy_tree(cx, src, &target, &sm, true)?;
+    }
+    Ok(())
+}
+
+fn compress(cx: &mut Ctx, name: String, format: crate::archive::Format, level: crate::archive::Level) -> R<()> {
     let spec = cx.job.spec.clone();
     scan(cx, &spec.sources)?;
     cx.p().status = Status::Running;
@@ -1094,7 +1141,14 @@ fn compress(cx: &mut Ctx, name: String) -> R<()> {
             return Ok(());
         }
     };
-    let mut zip = crate::zip::ZipWriter::new(io::BufWriter::with_capacity(1 << 20, file));
+    let mut zip = match crate::archive::Writer::new(file, format, level) {
+        Ok(w) => w,
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            cx.error(&target, fsx::describe(&e));
+            return Ok(());
+        }
+    };
     let result = (|| -> R<io::Result<()>> {
         for src in &spec.sources {
             let base = src.parent().unwrap_or(Path::new("/"));
@@ -1110,10 +1164,10 @@ fn compress(cx: &mut Ctx, name: String) -> R<()> {
                         kids.reverse();
                         stack.extend(kids);
                     }
-                    zip.add_dir(&rel, m.mtime(), m.mode())
+                    zip.add_dir(&rel, &m)
                 } else if m.file_type().is_symlink() {
-                    let t = fs::read_link(&p).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
-                    zip.add_symlink(&rel, m.mtime(), &t)
+                    let t = fs::read_link(&p).unwrap_or_default();
+                    zip.add_symlink(&rel, &m, &t)
                 } else if m.is_file() {
                     cx.p().current = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     match File::open(&p) {
@@ -1126,9 +1180,16 @@ fn compress(cx: &mut Ctx, name: String) -> R<()> {
                                 job.prog.lock().unwrap().done_bytes += n;
                                 Ok(())
                             };
-                            let r = zip.add_file(&rel, m.mtime(), m.mode(), &mut f, crate::zip::Level::Normal, &mut prog);
+                            let r = zip.add_file(&rel, &m, &mut f, &mut prog);
                             cx.checkpoint(0)?;
-                            r
+                            match r {
+                                Ok(true) => {
+                                    cx.error(&p, tr("The file got shorter while it was archived: the rest is zeros").into());
+                                    Ok(())
+                                }
+                                Ok(false) => Ok(()),
+                                Err(e) => Err(e),
+                            }
                         }
                         Err(e) => {
                             cx.error(&p, fsx::describe(&e));
@@ -1159,7 +1220,7 @@ fn compress(cx: &mut Ctx, name: String) -> R<()> {
             Ok(())
         }
         Ok(Ok(())) => {
-            if let Err(e) = zip.finish().and_then(|w| w.into_inner().map_err(|e| e.into_error())).and_then(|f| f.sync_all()) {
+            if let Err(e) = zip.finish() {
                 let _ = fs::remove_file(&part);
                 cx.error(&target, fsx::describe(&e));
                 return Ok(());
@@ -1344,7 +1405,7 @@ mod tests {
         fs::write(base.join("src/a.txt"), b"new").unwrap();
         let mut m = Manager::new(egui::Context::default());
         let p = wait(&m.start(
-            Spec { op: Op::Compress { name: "x.zip".into() }, sources: vec![base.join("src/a.txt")], dest: base.clone(), verify: false, policy: Conflict::Ask },
+            Spec { op: Op::Compress { name: "x.zip".into(), format: Default::default(), level: Default::default() }, sources: vec![base.join("src/a.txt")], dest: base.clone(), verify: false, policy: Conflict::Ask },
             0,
         ));
         assert_eq!(p.status, Status::Done);
@@ -1402,7 +1463,7 @@ mod tests {
         assert!(c.join("a/y (2).txt").exists());
         // compress
         let p = wait(&m.start(
-            Spec { op: Op::Compress { name: "out.zip".into() }, sources: vec![c.join("a")], dest: base.clone(), verify: false, policy: Conflict::Ask },
+            Spec { op: Op::Compress { name: "out.zip".into(), format: Default::default(), level: Default::default() }, sources: vec![c.join("a")], dest: base.clone(), verify: false, policy: Conflict::Ask },
             0,
         ));
         assert_eq!(p.status, Status::Done, "{:?}", p.errors);
@@ -1469,10 +1530,66 @@ mod tests {
         assert_eq!(crate::vfs::read_head(&remote_dir.join("tree/big.bin"), 100).unwrap(), b"short now");
         let names: Vec<String> = crate::vfs::list(&remote_dir.join("tree")).entries.into_iter().map(|e| e.name).collect();
         assert!(names.iter().all(|n| !n.contains("ryfile-part") && !n.contains("ryfile-aside")), "{names:?}");
+        // a synchronization: a new file deep in new folders, and one replaced
+        fs::create_dir_all(base.join("tree/new/deep")).unwrap();
+        fs::write(base.join("tree/new/deep/n.txt"), b"new").unwrap();
+        fs::write(base.join("tree/sub/small.txt"), b"hello again").unwrap();
+        let sources = vec![base.join("tree/new/deep/n.txt"), base.join("tree/sub/small.txt")];
+        let p = wait(&m.start(Spec { op: Op::Sync { base: base.clone() }, sources, dest: remote_dir.clone(), verify: false, policy: Conflict::Overwrite }, 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(crate::vfs::read_head(&remote_dir.join("tree/new/deep/n.txt"), 100).unwrap(), b"new");
+        assert_eq!(crate::vfs::read_head(&remote_dir.join("tree/sub/small.txt"), 100).unwrap(), b"hello again");
         // and away
         let p = wait(&m.start(Spec { op: Op::Delete, sources: vec![remote_dir.clone()], dest: PathBuf::new(), verify: false, policy: Conflict::Ask }, 0));
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert!(!crate::vfs::exists(&remote_dir));
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A synchronization copies each item to its place, making the folders above it.
+    #[test]
+    fn sync_lands_at_the_same_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir_all(a.join("x/y")).unwrap();
+        fs::create_dir_all(a.join("whole/in")).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("x/y/f.txt"), b"f").unwrap();
+        fs::write(a.join("whole/in/g.txt"), b"g").unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        let spec = Spec { op: Op::Sync { base: a.clone() }, sources: vec![a.join("x/y/f.txt"), a.join("whole")], dest: b.clone(), verify: false, policy: Conflict::Overwrite };
+        let p = wait(&m.start(spec, 0));
+        assert_eq!(p.status, Status::Done, "{:?}", p.errors);
+        assert_eq!(fs::read(b.join("x/y/f.txt")).unwrap(), b"f");
+        assert_eq!(fs::read(b.join("whole/in/g.txt")).unwrap(), b"g");
+        assert!(!b.join("x/y/g.txt").exists());
+    }
+
+    /// A tar.zst archive keeps permissions and links, and extracts again.
+    #[test]
+    fn tar_zst_round_trip() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().to_path_buf();
+        fs::create_dir_all(base.join("pack/sub")).unwrap();
+        fs::write(base.join("pack/sub/run.sh"), b"#!/bin/sh\necho hi\n").unwrap();
+        fs::set_permissions(base.join("pack/sub/run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+        std::os::unix::fs::symlink("sub/run.sh", base.join("pack/link")).unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        let op = Op::Compress { name: "pack.tar.zst".into(), format: crate::archive::Format::TarZst, level: crate::archive::Level::Fast };
+        let p = wait(&m.start(Spec { op, sources: vec![base.join("pack")], dest: base.clone(), verify: false, policy: Conflict::Ask }, 0));
+        assert_eq!(p.status, Status::Done, "{:?}", p.errors);
+        assert!(base.join("pack.tar.zst").exists());
+        if !crate::open::has("bsdtar") {
+            return;
+        }
+        let out = base.join("out");
+        fs::create_dir(&out).unwrap();
+        let p = wait(&m.start(Spec { op: Op::Extract { into_folder: true }, sources: vec![base.join("pack.tar.zst")], dest: out.clone(), verify: false, policy: Conflict::Ask }, 0));
+        assert_eq!(p.status, Status::Done, "{:?}", p.errors);
+        let run = out.join("pack/pack/sub/run.sh");
+        assert_eq!(fs::read(&run).unwrap(), b"#!/bin/sh\necho hi\n");
+        assert_eq!(fs::metadata(&run).unwrap().permissions().mode() & 0o777, 0o750);
+        assert_eq!(fs::read_link(out.join("pack/pack/link")).unwrap(), PathBuf::from("sub/run.sh"));
     }
 }

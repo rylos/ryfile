@@ -49,7 +49,7 @@ pub enum Dialog {
     NewFolder { dir: PathBuf, name: String, file: bool, fresh: bool },
     ConfirmDelete { paths: Vec<PathBuf> },
     ConfirmEmptyTrash,
-    Compress { paths: Vec<PathBuf>, dir: PathBuf, name: String, fresh: bool },
+    Compress { paths: Vec<PathBuf>, dir: PathBuf, name: String, fresh: bool, format: crate::archive::Format, level: crate::archive::Level },
     SelectPattern { add: bool, pattern: String, fresh: bool },
     BatchRename(crate::rename::BatchRename),
     OpenWith { files: Vec<PathBuf>, apps: Vec<crate::open::App>, all: bool, filter: String, apps_all: Vec<crate::open::App> },
@@ -91,6 +91,8 @@ pub struct App {
     /// the folder icon picker (iconpick.rs)
     pub icon_pick: Option<crate::iconpick::IconPick>,
     pub space: Option<Space>,
+    /// the duplicate finder and the synchronization of the panes
+    pub tools: crate::tools::Tools,
     pub settings_open: bool,
     pub keys_open: bool,
     pub about_open: bool,
@@ -177,6 +179,7 @@ impl App {
             ctx_menu: None,
             icon_pick: None,
             space: None,
+            tools: Default::default(),
             settings_open: false,
             keys_open: false,
             about_open: false,
@@ -493,6 +496,19 @@ impl App {
         self.toast(trf("Copied {} as text", &[&plural(paths.len(), "path", "paths")]), false);
     }
 
+    /// "Copy network path" (\\server\share\…) or "Copy smb:// address" of the targets.
+    pub fn copy_network_paths(&mut self, url: bool) {
+        let paths = self.pane().targets();
+        let list: Vec<String> = paths.iter().filter_map(|p| if url { crate::tools::netpath::smb_url(p) } else { crate::tools::netpath::unc(p) }).collect();
+        if list.is_empty() {
+            return;
+        }
+        let text = list.join("\n");
+        self.ctx.copy_text(text.clone());
+        crate::clip::offer_text(text);
+        self.toast(trf("Copied {} as text", &[&plural(list.len(), "address", "addresses")]), false);
+    }
+
     pub fn paste(&mut self, into: Option<PathBuf>, verify: bool) {
         self.paste_text(into, verify, None)
     }
@@ -716,7 +732,7 @@ impl App {
         } else {
             format!("{}.zip", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tr("Archive").into()))
         };
-        self.dialog = Dialog::Compress { paths, dir, name, fresh: true };
+        self.dialog = Dialog::Compress { paths, dir, name, fresh: true, format: Default::default(), level: Default::default() };
     }
 
     pub fn extract_selection(&mut self, into_folder: bool) {
@@ -966,7 +982,7 @@ impl App {
             if p.conflict.is_some() && self.job_window != Some(j.id) && !shown_asks {
                 self.job_window = Some(j.id);
             }
-            let big = matches!(j.spec.op, Op::Copy | Op::Move | Op::Compress { .. } | Op::Extract { .. });
+            let big = matches!(j.spec.op, Op::Copy | Op::Move | Op::Compress { .. } | Op::Extract { .. } | Op::Sync { .. });
             if big && self.cfg.open_transfer_window && !p.status.finished() && p.elapsed() > 1.0 && self.job_window.is_none() && self.auto_opened.insert(j.id) {
                 self.job_window = Some(j.id);
             }
@@ -995,6 +1011,7 @@ impl App {
                         Op::Delete => tr("Deleted").into(),
                         Op::Compress { .. } => tr("Archive ready").into(),
                         Op::Extract { .. } => tr("Extracted").into(),
+                        Op::Sync { .. } => tr("Folders synchronized").into(),
                     };
                     if long && self.cfg.notify && !self.ctx.input(|i| i.focused) {
                         crate::open::notify(&msg, &title);
@@ -1065,9 +1082,10 @@ impl App {
             }
             return;
         }
-        if !matches!(self.dialog, Dialog::None) || self.space.is_some() || self.settings_open || self.confirm_quit {
+        if !matches!(self.dialog, Dialog::None) || self.space.is_some() || self.tools.open() || self.settings_open || self.confirm_quit {
             if k(none, Key::Escape) {
                 self.dialog = Dialog::None;
+                self.tools.close();
                 if let Some(s) = &self.space {
                     s.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
@@ -1674,6 +1692,7 @@ impl eframe::App for App {
         }
         self.draw_preview(&ctx);
         self.draw_space(&ctx);
+        self.draw_tools(&ctx);
         self.draw_transfers(&ctx);
         self.draw_settings(&ctx);
         self.draw_keys(&ctx);
