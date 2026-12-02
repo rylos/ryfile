@@ -565,6 +565,13 @@ pub static IT: &[(&str, &str)] = &[
     ("move the line", "sposta la riga"),
     ("indent, unindent", "aumenta, riduci il rientro"),
     ("select all", "seleziona tutto"),
+    ("Redo", "Ripeti"),
+    ("Copy the line", "Copia la riga"),
+    ("Previous match", "Risultato precedente"),
+    ("Next match", "Risultato successivo"),
+    ("Go to line", "Vai alla riga"),
+    ("Word wrap", "A capo automatico"),
+    ("Keys", "Tasti"),
     // default applications and file types (assoc_ui.rs)
     ("Default applications and file types", "Applicazioni predefinite e tipi di file"),
     ("Default applications", "Applicazioni predefinite"),

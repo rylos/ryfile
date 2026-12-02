@@ -51,7 +51,14 @@ pub struct Preview {
     entry: Option<Entry>,
     place: Option<(usize, usize)>,
     looked: bool,
+    /// the text selected, from where the mouse went down to where it is: (line, char) each
+    sel: Option<(TextPos, TextPos)>,
+    /// the mouse went down on the text and is still down
+    dragging: bool,
 }
+
+/// A place in a text preview: the line and the char in it.
+type TextPos = (usize, usize);
 
 pub fn syntax_set() -> &'static syntect::parsing::SyntaxSet {
     &syntax().0
@@ -77,7 +84,7 @@ impl Preview {
             let _ = tx.send(load(&p, true));
             c.request_repaint();
         });
-        Preview { path, content: Content::Loading, rx: Some(rx), view: Default::default(), entry: None, place: None, looked: false }
+        Preview { path, content: Content::Loading, rx: Some(rx), view: Default::default(), entry: None, place: None, looked: false, sel: None, dragging: false }
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
@@ -92,6 +99,85 @@ impl Preview {
             self.rx = None;
         }
     }
+
+    /// Ctrl+A on a text: all of it.
+    pub fn select_all(&mut self) {
+        if let Content::Text { lines, .. } = &self.content
+            && let Some(last) = lines.last()
+        {
+            self.sel = Some(((0, 0), (lines.len() - 1, line_text(last).chars().count())));
+        }
+    }
+
+    /// The text selected, without the line numbers; None when nothing is.
+    pub fn selected_text(&self) -> Option<String> {
+        let Content::Text { lines, .. } = &self.content else { return None };
+        let (a, b) = ordered(self.sel?);
+        if a == b {
+            return None;
+        }
+        let mut out = String::new();
+        for (i, line) in lines.iter().enumerate().take(b.0 + 1).skip(a.0) {
+            let t = line_text(line);
+            let from = if i == a.0 { a.1 } else { 0 };
+            let to = if i == b.0 { b.1 } else { usize::MAX };
+            out.extend(t.chars().skip(from).take(to.saturating_sub(from)));
+            if i < b.0 {
+                out.push('\n');
+            }
+        }
+        Some(out)
+    }
+
+    /// The selection on the clipboard (egui's, and the system one on Wayland, as "Copy path").
+    pub fn copy_selection(&self, ctx: &egui::Context) {
+        if let Some(text) = self.selected_text() {
+            ctx.copy_text(text.clone());
+            crate::clip::offer_text(text);
+        }
+    }
+}
+
+/// A line of a text preview as plain text.
+fn line_text(line: &Line) -> String {
+    line.iter().map(|(_, s)| s.as_str()).collect()
+}
+
+/// A line of a text preview laid out in its colours, on one row.
+fn line_job(line: &Line, font: &FontId) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (c, s) in line {
+        let color = if *c == Color32::PLACEHOLDER { QL_TEXT } else { *c };
+        job.append(s, 0.0, egui::TextFormat { font_id: font.clone(), color, ..Default::default() });
+    }
+    job
+}
+
+/// A selection from its start to its end, whichever way it was made.
+fn ordered((a, b): (TextPos, TextPos)) -> (TextPos, TextPos) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// The word around char `at` of `text` (letters, digits, `_`), as a char range; the char
+/// alone when it is not part of a word.
+fn word_at(text: &str, at: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let at = at.min(chars.len());
+    // the char under the pointer, or the one before it at the end of the line
+    let probe = if at < chars.len() { at } else { at.saturating_sub(1) };
+    if chars.get(probe).is_none_or(|c| !word(*c)) {
+        return (probe, (probe + 1).min(chars.len()));
+    }
+    let mut s = probe;
+    while s > 0 && word(chars[s - 1]) {
+        s -= 1;
+    }
+    let mut e = probe;
+    while e < chars.len() && word(chars[e]) {
+        e += 1;
+    }
+    (s, e)
 }
 
 // the quick look's own colours (rynas's .ql-*): light on the dark backdrop in both themes
@@ -100,6 +186,8 @@ const QL_SMALL: Color32 = Color32::from_rgb(0x98, 0xa2, 0xb3);
 const QL_ICON: Color32 = Color32::from_rgb(0xc9, 0xce, 0xd8);
 const QL_PRE: Color32 = Color32::from_rgb(0x1c, 0x20, 0x27);
 const QL_BORDER: Color32 = Color32::from_rgb(0x2e, 0x34, 0x40);
+/// selected text: the accent, see-through
+const QL_SEL: Color32 = Color32::from_rgba_premultiplied(0x1d, 0x3e, 0x76, 0x80);
 
 const G_ZOOM_OUT: &str = "@zoomOut";
 const G_ZOOM_IN: &str = "@zoomIn";
@@ -154,9 +242,20 @@ impl App {
     }
 
     /// The keys of the quick look: Esc and Space close it, the arrows move, Enter opens the
-    /// file, + - 0 1 zoom the picture.
-    pub fn preview_keys(&mut self, ctx: &egui::Context) {
+    /// file, + - 0 1 zoom the picture; on a text Ctrl+A selects it all and Ctrl+C (`clip`,
+    /// caught before egui) copies the selection.
+    pub fn preview_keys(&mut self, ctx: &egui::Context, clip: Option<crate::app::ClipAct>) {
         use egui::Key;
+        if let Some(pv) = &mut self.preview
+            && matches!(pv.content, Content::Text { .. })
+        {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A)) {
+                pv.select_all();
+            }
+            if matches!(clip, Some(crate::app::ClipAct::Copy)) {
+                pv.copy_selection(ctx);
+            }
+        }
         let pressed = |key: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
         if pressed(Key::Escape) || pressed(Key::Space) {
             self.preview = None;
@@ -217,8 +316,11 @@ impl App {
             let file = |&i: &usize| !p.entries[i].is_dir_like();
             (p.visible.iter().take(c).any(file), p.visible.iter().skip(c + 1).any(file))
         };
+        let pal = self.pal;
         let Some(pv) = &mut self.preview else { return };
         let screen = ctx.content_rect();
+        // the text menu's Copy and Select all, done once the text is drawn
+        let (mut text_copy, mut text_all) = (false, false);
         let mut close = false;
         let mut step = 0;
         let mut open = false;
@@ -313,30 +415,119 @@ impl App {
                         let digits = n.to_string().len();
                         let line_h = 19.0;
                         let rows = n + usize::from(*truncated) * 2;
+                        let cw = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+                        // the numbers and two spaces: drawn apart, never selected
+                        let num_w = cw * (digits + 2) as f32;
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, line_h, rows, |ui, range| {
+                            let origin = ui.max_rect().min;
+                            let sel = pv.sel.map(ordered);
                             for i in range {
-                                let mut job = egui::text::LayoutJob::default();
-                                if i < n {
-                                    job.append(
-                                        &format!("{:>digits$}  ", i + 1),
-                                        0.0,
-                                        egui::TextFormat { font_id: font.clone(), color: QL_SMALL.gamma_multiply(0.7), ..Default::default() },
-                                    );
-                                    for (c, s) in &lines[i] {
-                                        let color = if *c == Color32::PLACEHOLDER { QL_TEXT } else { *c };
-                                        job.append(s, 0.0, egui::TextFormat { font_id: font.clone(), color, ..Default::default() });
+                                if i >= n {
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), line_h), Sense::hover());
+                                    if i == n + 1 {
+                                        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, format!("… {}", tr("Only the first megabyte is shown")), font.clone(), QL_SMALL);
                                     }
-                                } else if i == n + 1 {
-                                    job.append(
-                                        &format!("… {}", tr("Only the first megabyte is shown")),
-                                        0.0,
-                                        egui::TextFormat { font_id: font.clone(), color: QL_SMALL, ..Default::default() },
-                                    );
+                                    continue;
                                 }
-                                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), line_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
-                                });
+                                let g = ui.painter().layout_job(line_job(&lines[i], &font));
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new((num_w + g.size().x + cw).max(ui.available_width()), line_h), Sense::hover());
+                                let text_x = rect.left() + num_w;
+                                if let Some((a, b)) = sel
+                                    && a != b
+                                    && (a.0..=b.0).contains(&i)
+                                {
+                                    let x = |c: usize| g.pos_from_cursor(egui::text::CCursor::new(c)).min.x;
+                                    let from = if i == a.0 { x(a.1) } else { 0.0 };
+                                    // a selection going on past the line covers its end, as a browser shows it
+                                    let to = if i == b.0 { x(b.1) } else { g.size().x + cw * 0.5 };
+                                    if to > from {
+                                        let r = Rect::from_min_max(Pos2::new(text_x + from, rect.top()), Pos2::new(text_x + to, rect.bottom()));
+                                        ui.painter().rect_filled(r, CornerRadius::ZERO, QL_SEL);
+                                    }
+                                }
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + num_w - 2.0 * cw, rect.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    (i + 1).to_string(),
+                                    font.clone(),
+                                    QL_SMALL.gamma_multiply(0.7),
+                                );
+                                ui.painter().galley(Pos2::new(text_x, rect.center().y - g.size().y / 2.0), g, QL_TEXT);
                             }
+                            if n == 0 {
+                                return;
+                            }
+                            // the mouse over the text in view: drag, double click a word, triple click a line
+                            let resp = ui.interact(ui.clip_rect(), ui.scope_id().with("ql-text"), Sense::click_and_drag());
+                            let pos_at = |ui: &egui::Ui, p: Pos2| -> TextPos {
+                                let row = ((p.y - origin.y) / line_h).floor();
+                                if row < 0.0 {
+                                    return (0, 0);
+                                }
+                                let row = row as usize;
+                                if row >= n {
+                                    return (n - 1, line_text(&lines[n - 1]).chars().count());
+                                }
+                                let g = ui.painter().layout_job(line_job(&lines[row], &font));
+                                let c = g.cursor_from_pos(Vec2::new(p.x - origin.x - num_w, g.size().y / 2.0));
+                                (row, c.index.0)
+                            };
+                            if resp.hovered() || pv.dragging {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                            }
+                            let (pressed, down, shift, ptr) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.interact_pos()));
+                            if let Some(p) = ptr {
+                                if pressed && resp.hovered() {
+                                    let at = pos_at(ui, p);
+                                    pv.sel = Some(match pv.sel {
+                                        Some((anchor, _)) if shift => (anchor, at),
+                                        _ => (at, at),
+                                    });
+                                    pv.dragging = true;
+                                } else if pv.dragging && down {
+                                    let at = pos_at(ui, p);
+                                    if let Some(s) = &mut pv.sel {
+                                        s.1 = at;
+                                    }
+                                    // past the top or the bottom the text scrolls along
+                                    let clip = ui.clip_rect();
+                                    let dy = if p.y < clip.top() {
+                                        (clip.top() - p.y).min(40.0)
+                                    } else if p.y > clip.bottom() {
+                                        -(p.y - clip.bottom()).min(40.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    if dy != 0.0 {
+                                        ui.scroll_with_delta(Vec2::new(0.0, dy));
+                                        ui.ctx().request_repaint();
+                                    }
+                                }
+                                if resp.triple_clicked() {
+                                    let (row, _) = pos_at(ui, p);
+                                    pv.sel = Some(((row, 0), (row, line_text(&lines[row]).chars().count())));
+                                } else if resp.double_clicked() {
+                                    let (row, c) = pos_at(ui, p);
+                                    let (s, e) = word_at(&line_text(&lines[row]), c);
+                                    pv.sel = Some(((row, s), (row, e)));
+                                }
+                            }
+                            if !down {
+                                pv.dragging = false;
+                            }
+                            resp.context_menu(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let has = pv.sel.is_some_and(|(a, b)| a != b);
+                                if has && crate::widgets::menu_row(ui, &pal, "@copy", tr("Copy"), "Ctrl+C", false).clicked() {
+                                    text_copy = true;
+                                    ui.close();
+                                }
+                                if crate::widgets::menu_row(ui, &pal, "@check", tr("Select all"), "Ctrl+A", false).clicked() {
+                                    text_all = true;
+                                    ui.close();
+                                }
+                            });
                         });
                     });
                 }
@@ -368,6 +559,12 @@ impl App {
                 }
             }
         });
+        if text_all {
+            pv.select_all();
+        }
+        if text_copy {
+            pv.copy_selection(ctx);
+        }
         if close {
             self.preview = None;
         } else if open {
@@ -578,7 +775,7 @@ pub fn highlight(text: &str, name: &str, dark: bool) -> Vec<Line> {
     for line in syntect::util::LinesWithEndings::from(text).take(LINES_MAX) {
         // highlighting costs: past the first lines (or very long ones) plain text
         if plain || out.len() >= HIGHLIGHT_MAX || line.len() > 2000 {
-            out.push(vec![(Color32::PLACEHOLDER, line.trim_end_matches(['\n', '\r']).replace('\t', "    "))]);
+            out.push(vec![(Color32::PLACEHOLDER, line.trim_end_matches(['\n', '\r']).to_string())]);
             continue;
         }
         match h.highlight_line(line, ss) {
@@ -586,7 +783,7 @@ pub fn highlight(text: &str, name: &str, dark: bool) -> Vec<Line> {
                 ranges
                     .into_iter()
                     .map(|(st, s)| {
-                        (Color32::from_rgb(st.foreground.r, st.foreground.g, st.foreground.b), s.trim_end_matches(['\n', '\r']).replace('\t', "    "))
+                        (Color32::from_rgb(st.foreground.r, st.foreground.g, st.foreground.b), s.trim_end_matches(['\n', '\r']).to_string())
                     })
                     .collect(),
             ),
@@ -594,4 +791,23 @@ pub fn highlight(text: &str, name: &str, dark: bool) -> Vec<Line> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_copies_the_text_without_numbers() {
+        let lines: Vec<Line> = vec![vec![(Color32::RED, "fn ".into()), (Color32::BLUE, "main()".into())], vec![(Color32::PLACEHOLDER, "\tx = 1;".into())]];
+        let mut pv = Preview { path: PathBuf::new(), content: Content::Text { lines, truncated: false }, rx: None, view: Default::default(), entry: None, place: None, looked: true, sel: None, dragging: false };
+        assert_eq!(pv.selected_text(), None);
+        pv.sel = Some(((1, 3), (0, 3)));
+        assert_eq!(pv.selected_text().as_deref(), Some("main()\n\tx "));
+        pv.select_all();
+        assert_eq!(pv.selected_text().as_deref(), Some("fn main()\n\tx = 1;"));
+        assert_eq!(word_at("let foo_bar = 1", 6), (4, 11));
+        assert_eq!(word_at("a = b", 2), (2, 3));
+        assert_eq!(word_at("abc", 3), (0, 3));
+    }
 }

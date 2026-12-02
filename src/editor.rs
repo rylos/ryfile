@@ -47,6 +47,12 @@ pub struct Editor {
     input: String,
     find: String,
     help: bool,
+    /// long lines wrapped at the window's edge (the toolbar's switch)
+    wrap: bool,
+    /// the toolbar's undo and redo enabled: something to undo, an undo to redo (egui's
+    /// undoer is cloned whole to be asked, so it is asked only on a click)
+    can_undo: bool,
+    can_redo: bool,
     colors: Colors,
     file_type: String,
     /// a cursor to put in place at the next frame (char index)
@@ -91,6 +97,9 @@ impl Editor {
             input: String::new(),
             find: String::new(),
             help: false,
+            wrap: false,
+            can_undo: false,
+            can_redo: false,
             colors: Colors { syntax, dark, lines: Vec::new() },
             file_type,
             put_cursor: Some((0, 0)),
@@ -234,7 +243,7 @@ impl Editor {
 
     fn cut_line(&mut self, ctx: &egui::Context, a: usize, b: usize) {
         let (s, e) = self.line_span(a, b);
-        ctx.copy_text(self.text[s..e].to_string());
+        copy(ctx, self.text[s..e].to_string());
         self.text.replace_range(s..e, "");
         let c = self.text[..s.min(self.text.len())].chars().count();
         self.put_cursor = Some((c, c));
@@ -317,11 +326,23 @@ impl Editor {
         let cursor = egui::TextEdit::load_state(&ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0, r.secondary.index.0)).unwrap_or((0, 0));
         let (ca, cb) = cursor;
         let editing = self.ask == Ask::None && !self.help;
+        // Some(false) for an undo key of this frame, Some(true) for a redo one
+        let mut undo_key: Option<bool> = None;
         // keys of the editor, before the text field takes them
         if editing {
             let mut acts: Vec<&str> = Vec::new();
             ctx.input_mut(|i| {
                 let ctrl = Modifiers::COMMAND;
+                // Ctrl+Z and Ctrl+Y stay the text field's: only noted for the toolbar
+                for e in &i.events {
+                    if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
+                        if modifiers.matches_logically(ctrl) && *key == Key::Y || modifiers.matches_logically(Modifiers::SHIFT | ctrl) && *key == Key::Z {
+                            undo_key = Some(true);
+                        } else if modifiers.matches_logically(ctrl) && *key == Key::Z {
+                            undo_key = Some(false);
+                        }
+                    }
+                }
                 if i.consume_key(ctrl, Key::S) {
                     acts.push("save");
                 }
@@ -391,15 +412,27 @@ impl Editor {
                         self.input.clear();
                     }
                     "help" => self.help = true,
-                    "dup" => self.duplicate_line(ca, cb),
-                    "cutline" => self.cut_line(&ctx, ca, cb),
+                    "dup" => {
+                        self.duplicate_line(ca, cb);
+                        self.edited();
+                    }
+                    "cutline" => {
+                        self.cut_line(&ctx, ca, cb);
+                        self.edited();
+                    }
                     "copyline" => {
                         let (s, e) = self.line_span(ca, cb);
-                        ctx.copy_text(self.text[s..e].to_string());
+                        copy(&ctx, self.text[s..e].to_string());
                         self.say(tr("Line copied"), false);
                     }
-                    "up" => self.move_line(ca, cb, true),
-                    "down" => self.move_line(ca, cb, false),
+                    "up" => {
+                        self.move_line(ca, cb, true);
+                        self.edited();
+                    }
+                    "down" => {
+                        self.move_line(ca, cb, false);
+                        self.edited();
+                    }
                     _ => {}
                 }
             }
@@ -420,6 +453,11 @@ impl Editor {
             });
         } else if self.help && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::COMMAND, Key::G)) {
             self.help = false;
+        }
+
+        // the toolbar, for the mouse (rynas's `.ed-bar`): each button says its key
+        if let Some(act) = self.toolbar(ui, pal, ca != cb) {
+            self.bar_act(&ctx, id, act, ca, cb);
         }
 
         // a prompt or the help opened by a key of this frame takes the keys from now on
@@ -443,8 +481,11 @@ impl Editor {
         });
         let (top, bottom) = self.changed();
         let n_lines = self.text.split('\n').count();
+        let cur_line = line_col(&self.text, ca).0;
+        let wrap = self.wrap;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal.bg_sunken)).show(ui, |ui| {
-            let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]).id_salt("editor-scroll");
+            // wrapped lines need the window's width: no sideways scrolling then
+            let mut scroll = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() }.auto_shrink([false, false]).id_salt("editor-scroll");
             if self.scroll_to_cursor {
                 let (line, _) = line_col(&self.text, self.put_cursor.map(|c| c.0).unwrap_or(ca));
                 let y = (line as f32 - 5.0).max(0.0) * row_h;
@@ -454,23 +495,14 @@ impl Editor {
             scroll.show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    // the gutter: a mark for changed lines, the numbers
+                    // the gutter: a mark for changed lines, the numbers; painted once the
+                    // text is laid out, beside the first row of each line
                     let digits = n_lines.to_string().len().max(3);
-                    let mut gutter = LayoutJob::default();
-                    for i in 0..n_lines {
-                        let changed = i >= top && i < bottom;
-                        let mark = if changed { "▎" } else { " " };
-                        gutter.append(mark, 0.0, TextFormat { font_id: mono.clone(), color: pal.warn, ..Default::default() });
-                        let cur = line_col(&self.text, ca).0 == i + 1;
-                        gutter.append(&format!("{:>digits$} \n", i + 1), 0.0, TextFormat { font_id: mono.clone(), color: if cur { pal.text } else { pal.subtle }, ..Default::default() });
-                    }
-                    let g = ui.painter().layout_job(gutter);
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 6.0, g.size().y.max(ui.available_height())), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 0.0, pal.surface);
-                    ui.painter().galley(r.min + Vec2::new(0.0, 2.0), g, pal.subtle);
+                    let cw = ui.fonts_mut(|f| f.glyph_width(&mono, '0'));
+                    let (gutter, _) = ui.allocate_exact_size(Vec2::new((digits + 2) as f32 * cw + 6.0, ui.available_height()), egui::Sense::hover());
                     let plain = pal.text;
-                    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
-                        let job = self_layout(ui, text.as_str(), &mono, plain);
+                    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                        let job = self_layout(ui, text.as_str(), &mono, plain, if wrap { wrap_width } else { f32::INFINITY });
                         ui.fonts_mut(|f| f.layout_job(job))
                     };
                     // the colours need &mut self: worked out here, then handed to the layouter
@@ -490,6 +522,29 @@ impl Editor {
                         edit = edit.interactive(false);
                     }
                     let out = edit.show(ui);
+                    let painter = ui.painter();
+                    let fill = egui::Rect::from_min_max(gutter.min, egui::pos2(gutter.right(), gutter.bottom().max(out.response.rect.bottom())));
+                    painter.rect_filled(fill, 0.0, pal.surface);
+                    let clip = ui.clip_rect();
+                    let mut line = 0;
+                    let mut first = true;
+                    for row in &out.galley.rows {
+                        let y = out.galley_pos.y + row.pos.y;
+                        if first && y + row_h >= clip.top() && y <= clip.bottom() {
+                            if line >= top && line < bottom {
+                                painter.text(egui::pos2(gutter.left(), y), egui::Align2::LEFT_TOP, "▎", mono.clone(), pal.warn);
+                            }
+                            let color = if line + 1 == cur_line { pal.text } else { pal.subtle };
+                            painter.text(egui::pos2(gutter.right() - 6.0 - cw, y), egui::Align2::RIGHT_TOP, (line + 1).to_string(), mono.clone(), color);
+                        }
+                        first = row.ends_with_newline;
+                        if first {
+                            line += 1;
+                        }
+                        if y > clip.bottom() {
+                            break;
+                        }
+                    }
                     if self.focus_once || (editing && !out.response.has_focus() && self.put_cursor.is_some()) {
                         out.response.request_focus();
                         self.focus_once = false;
@@ -503,6 +558,11 @@ impl Editor {
                     if out.response.changed() {
                         // the colours of the new text come at the next frame
                         ctx.request_repaint();
+                        match undo_key {
+                            Some(false) => self.can_redo = true,
+                            Some(true) => self.can_undo = true,
+                            None => self.edited(),
+                        }
                     }
                     if out.response.changed() && self.ask == Ask::None {
                         self.message = (String::new(), false);
@@ -512,6 +572,128 @@ impl Editor {
         });
         if self.help {
             self.help_window(&ctx, pal);
+        }
+    }
+
+    /// The toolbar at the top, as rynas's editor: Save; undo, redo; cut, copy; find, previous
+    /// and next match, go to line; word wrap; the file's name in the middle; the keys, close.
+    fn toolbar(&mut self, ui: &mut egui::Ui, pal: &Palette, selection: bool) -> Option<Bar> {
+        let mut act = None;
+        let frame = egui::Frame::NONE.fill(pal.surface2).inner_margin(egui::Margin::symmetric(8, 4));
+        egui::Panel::top("editor-bar").exact_size(37.0).frame(frame).show(ui, |ui| {
+            let r = ui.max_rect().expand2(Vec2::new(8.0, 4.0));
+            ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, pal.border));
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let ro = self.read_only;
+                let mut b = |ui: &mut egui::Ui, which: Bar, icon: &str, label: Option<&str>, tip: String, enabled: bool, on: bool| {
+                    if bar_btn(ui, pal, icon, label, &tip, enabled, on) {
+                        act = Some(which);
+                    }
+                };
+                let key = |what: &str, k: &str| format!("{what} ({k})");
+                b(ui, Bar::Save, "@save", Some(tr("Save")), key(tr("Save"), "Ctrl+S"), !ro && self.modified(), false);
+                bar_sep(ui, pal);
+                b(ui, Bar::Undo, "@undo", None, key(tr("Undo"), "Ctrl+Z"), !ro && self.can_undo, false);
+                b(ui, Bar::Redo, "@redo", None, key(tr("Redo"), "Ctrl+Y"), !ro && self.can_redo, false);
+                bar_sep(ui, pal);
+                b(ui, Bar::Cut, "@cut", None, key(tr("Cut"), "Ctrl+X"), !ro, false);
+                b(ui, Bar::Copy, "@copy", None, key(if selection { tr("Copy") } else { tr("Copy the line") }, "Ctrl+C"), true, false);
+                bar_sep(ui, pal);
+                let found = !self.find.is_empty();
+                b(ui, Bar::Find, "@search", None, key(tr("Find"), "Ctrl+F"), true, false);
+                b(ui, Bar::Prev, "@up", None, key(tr("Previous match"), "Shift+F3"), found, false);
+                b(ui, Bar::Next, "@down", None, key(tr("Next match"), "F3"), found, false);
+                b(ui, Bar::Line, "@hash", None, key(tr("Go to line"), "Ctrl+L"), true, false);
+                bar_sep(ui, pal);
+                b(ui, Bar::Wrap, "@wrap", None, tr("Word wrap").to_string(), true, self.wrap);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    b(ui, Bar::Close, "@close", None, key(tr("Close"), "Ctrl+Q"), true, false);
+                    b(ui, Bar::Help, "@keyboard", None, key(tr("Keys"), "Ctrl+G"), true, self.help);
+                    // the file's name in the room left, in the middle (`.ed-title`)
+                    let room = ui.available_rect_before_wrap();
+                    let w = (room.width() - 24.0).max(0.0);
+                    let name = self.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let mut job = LayoutJob::simple_singleline(name, FontId::proportional(12.5), pal.subtle);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+                    let g = ui.painter().layout_job(job);
+                    ui.painter().galley(egui::pos2(room.center().x - g.size().x / 2.0, room.center().y - g.size().y / 2.0), g, pal.subtle);
+                });
+            });
+        });
+        act
+    }
+
+    /// Something was typed or changed: an undo for the toolbar, no redo any more.
+    fn edited(&mut self) {
+        self.can_undo = true;
+        self.can_redo = false;
+    }
+
+    /// Undo or redo for the toolbar, with the text field's own history.
+    fn undo_redo(&mut self, ctx: &egui::Context, id: egui::Id, redo: bool) {
+        let Some(mut st) = egui::TextEdit::load_state(ctx, id) else { return };
+        let Some(range) = st.cursor.char_range() else { return };
+        let mut u = st.undoer();
+        let got = if redo { u.redo(&(range, self.text.clone())).cloned() } else { u.undo(&(range, self.text.clone())).cloned() };
+        if let Some((r, text)) = got {
+            self.text = text;
+            self.can_undo = u.has_undo(&(r, self.text.clone()));
+            self.can_redo = u.has_redo(&(r, self.text.clone()));
+            st.set_undoer(u);
+            st.store(ctx, id);
+            self.put_cursor = Some((r.primary.index.0, r.secondary.index.0));
+        } else if redo {
+            self.can_redo = false;
+        } else {
+            self.can_undo = false;
+        }
+    }
+
+    /// A toolbar button: what its key does, then the keys go back to the text.
+    fn bar_act(&mut self, ctx: &egui::Context, id: egui::Id, act: Bar, ca: usize, cb: usize) {
+        match act {
+            Bar::Save => self.save(),
+            Bar::Undo => self.undo_redo(ctx, id, false),
+            Bar::Redo => self.undo_redo(ctx, id, true),
+            // the selection, or the line as micro does
+            Bar::Cut | Bar::Copy if ca == cb => {
+                if act == Bar::Cut && !self.read_only {
+                    self.cut_line(ctx, ca, cb);
+                    self.edited();
+                } else {
+                    let (s, e) = self.line_span(ca, cb);
+                    copy(ctx, self.text[s..e].to_string());
+                    self.say(tr("Line copied"), false);
+                }
+            }
+            Bar::Cut | Bar::Copy => {
+                let (a, b) = (ca.min(cb), ca.max(cb));
+                let (s, e) = (char_to_byte(&self.text, a), char_to_byte(&self.text, b));
+                copy(ctx, self.text[s..e].to_string());
+                if act == Bar::Cut && !self.read_only {
+                    self.text.replace_range(s..e, "");
+                    self.put_cursor = Some((a, a));
+                    self.edited();
+                }
+            }
+            Bar::Find => {
+                self.ask = Ask::Find;
+                self.input = self.find.clone();
+            }
+            Bar::Prev => self.find_next(ca.min(cb), true),
+            Bar::Next => self.find_next(ca.max(cb), false),
+            Bar::Line => {
+                self.ask = Ask::Line;
+                self.input.clear();
+            }
+            Bar::Wrap => self.wrap = !self.wrap,
+            Bar::Help => self.help = !self.help,
+            Bar::Close => self.close(),
+        }
+        // the buttons keep the text's focus and selection (the prompts take the keys)
+        if !matches!(act, Bar::Find | Bar::Line) && self.put_cursor.is_none() {
+            self.put_cursor = Some((ca, cb));
         }
     }
 
@@ -594,11 +776,65 @@ thread_local! {
     static LAST_JOB: std::cell::RefCell<Option<(String, LayoutJob)>> = const { std::cell::RefCell::new(None) };
 }
 
-fn self_layout(_ui: &egui::Ui, text: &str, font: &FontId, plain: Color32) -> LayoutJob {
+fn self_layout(_ui: &egui::Ui, text: &str, font: &FontId, plain: Color32, width: f32) -> LayoutJob {
     let cached = LAST_JOB.with(|j| j.borrow().as_ref().filter(|(t, _)| t == text).map(|(_, job)| job.clone()));
     let mut job = cached.unwrap_or_else(|| LayoutJob::simple(text.to_string(), font.clone(), plain, f32::INFINITY));
-    job.wrap.max_width = f32::INFINITY;
+    job.wrap.max_width = width;
     job
+}
+
+/// Text on the clipboard: egui's, and on Wayland the system one too (as "Copy path").
+fn copy(ctx: &egui::Context, text: String) {
+    ctx.copy_text(text.clone());
+    crate::clip::offer_text(text);
+}
+
+/// The toolbar's buttons, in rynas's order.
+#[derive(Clone, Copy, PartialEq)]
+enum Bar {
+    Save,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Find,
+    Prev,
+    Next,
+    Line,
+    Wrap,
+    Help,
+    Close,
+}
+
+/// A button of the toolbar (rynas's `.ed-btn`): 28 px high, 6 px corners, a 16 px icon and
+/// its label when given; the hovered surface and a border under the pointer, the selection's
+/// colour when `on`, faded when not `enabled`. True when clicked.
+fn bar_btn(ui: &mut egui::Ui, pal: &Palette, icon: &str, label: Option<&str>, tip: &str, enabled: bool, on: bool) -> bool {
+    let font = FontId::proportional(12.5);
+    let fg = if enabled { pal.text } else { pal.text.gamma_multiply(0.35) };
+    let g = label.map(|l| ui.painter().layout_no_wrap(l.to_string(), font, fg));
+    let w = g.as_ref().map(|g| (8.0 + 16.0 + 6.0 + g.size().x + 10.0).round()).unwrap_or(28.0);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 28.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    if enabled && r.hovered() {
+        ui.painter().rect(rect, 6.0, pal.surface3, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    } else if on {
+        ui.painter().rect_filled(rect, 6.0, pal.sel);
+    }
+    match g {
+        Some(g) => {
+            crate::widgets::glyph(ui.painter(), egui::pos2(rect.left() + 16.0, rect.center().y), 16.0, icon, fg);
+            ui.painter().galley(egui::pos2(rect.left() + 30.0, rect.center().y - g.size().y / 2.0), g, fg);
+        }
+        None => crate::widgets::glyph(ui.painter(), rect.center(), 16.0, icon, fg),
+    }
+    let r = r.on_hover_text(tip);
+    enabled && r.clicked()
+}
+
+/// A separator of the toolbar (`.ed-sep`): a line 18 px high, 6 px of room at its sides.
+fn bar_sep(ui: &mut egui::Ui, pal: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(13.0, 18.0), egui::Sense::hover());
+    ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, pal.border));
 }
 
 fn char_to_byte(s: &str, c: usize) -> usize {

@@ -1334,7 +1334,7 @@ impl App {
             return;
         }
         if self.preview.is_some() {
-            self.preview_keys(ctx);
+            self.preview_keys(ctx, clip_act);
             return;
         }
         // with the rename box or the path field focused only these
