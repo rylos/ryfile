@@ -701,7 +701,18 @@ impl App {
                     }
                     r.clicked()
                 };
+                // separators only between rows: none first, last or twice (rynas's tidy menus)
+                let sep = std::cell::Cell::new(false);
+                let drawn = std::cell::Cell::new(false);
+                let flush = |ui: &mut egui::Ui| {
+                    if sep.get() && drawn.get() {
+                        ui.separator();
+                    }
+                    sep.set(false);
+                };
                 let mut item = |ui: &mut egui::Ui, label: &str, key: &str| -> bool {
+                    flush(ui);
+                    drawn.set(true);
                     let danger = label.starts_with("Delete") || label.starts_with("Move to trash") || label.starts_with("Empty the trash");
                     row(ui, label, key, danger)
                 };
@@ -714,7 +725,7 @@ impl App {
                             let paths = self.pane().targets();
                             self.dialog = Dialog::ConfirmDelete { paths };
                         }
-                        ui.separator();
+                        sep.set(true);
                     }
                     if item(ui, "Empty the trash", "") {
                         self.dialog = Dialog::ConfirmEmptyTrash;
@@ -757,7 +768,7 @@ impl App {
                     }
                     // the order shared with rynas and SynoFile: open, clipboard, transfer,
                     // organise, tools, deletion, properties last
-                    ui.separator();
+                    sep.set(true);
                     if !arch && item(ui, "Cut", "Ctrl+X") {
                         self.set_clip(true);
                     }
@@ -767,7 +778,7 @@ impl App {
                     if is_dir && single && !arch && item(ui, "Paste into folder", "") {
                         self.paste(Some(t.clone()), false);
                     }
-                    ui.separator();
+                    sep.set(true);
                     if self.other_pane_dir().is_some() {
                         if item(ui, "Copy to other pane", "F5") {
                             self.send_to_other_pane(Op::Copy, false);
@@ -794,7 +805,7 @@ impl App {
                     if other_pane && item(ui, "Choose folder…", "") {
                         self.choose_folder(Op::Copy);
                     }
-                    ui.separator();
+                    sep.set(true);
                     if !arch && item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
                         self.start_rename();
                     }
@@ -817,7 +828,7 @@ impl App {
                             self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
                         }
                     }
-                    ui.separator();
+                    sep.set(true);
                     let dirs: Vec<PathBuf> = entries.iter().filter(|e| e.is_dir_like()).map(|e| e.path.clone()).collect();
                     if !dirs.is_empty() && item(ui, "Compute size", "") {
                         let paths = self.pane().targets();
@@ -848,7 +859,7 @@ impl App {
                         self.terminal_at(&t);
                     }
                     if !arch {
-                        ui.separator();
+                        sep.set(true);
                         if !remote && item(ui, "Move to trash", "Del") {
                             self.trash_selection(false);
                         }
@@ -856,7 +867,7 @@ impl App {
                             self.trash_selection(true);
                         }
                     }
-                    ui.separator();
+                    sep.set(true);
                     if item(ui, "Properties", "Ctrl+I") {
                         self.cfg.info_panel = true;
                     }
@@ -875,7 +886,7 @@ impl App {
                         if item(ui, "Paste with verification", "Ctrl+Shift+V") {
                             self.paste(None, true);
                         }
-                        ui.separator();
+                        sep.set(true);
                     }
                     if item(ui, "Select all", "Ctrl+A") {
                         self.pane_mut().select_all();
@@ -886,12 +897,14 @@ impl App {
                     if item(ui, "Select by pattern…", "+") {
                         self.dialog = Dialog::SelectPattern { add: true, pattern: "*".into(), fresh: true };
                     }
-                    ui.separator();
+                    sep.set(true);
+                    flush(ui);
+                    drawn.set(true);
                     sort_row = Some(ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(270.0, 300.0), 30.0), Sense::hover()).0);
                     if item(ui, "Compute folder sizes", "") {
                         self.compute_sizes(None);
                     }
-                    ui.separator();
+                    sep.set(true);
                     let mtp = self.pane().dir().and_then(crate::vfs::split).and_then(|(id, _)| crate::vfs::connection(&id)).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
                     if !mtp && !arch && item(ui, "Open terminal here", "F4") {
                         self.terminal_here();
