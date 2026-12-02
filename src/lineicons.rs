@@ -221,7 +221,7 @@ fn parse_path(d: &str) -> Vec<Line> {
                 last_ctrl = None;
             }
             b'C' | b'S' => {
-                let c1 = if cmd.to_ascii_uppercase() == b'C' {
+                let c1 = if cmd.eq_ignore_ascii_case(&b'C') {
                     let (x, y) = (t.number(), t.number());
                     pos2(base.x + x, base.y + y)
                 } else {
