@@ -181,6 +181,8 @@ enum Click {
 enum Row {
     Sep,
     Act(&'static str, String, Click, bool),
+    /// shown but not available now (Empty the trash with nothing in it)
+    Off(&'static str, String),
 }
 
 fn act(icon: &'static str, label: &str, c: Click) -> Row {
@@ -629,12 +631,17 @@ impl App {
                                     it.slot = Some((Group::Place, i));
                                     let mut rows = match &pl.loc {
                                         Loc::Dir(p) => self.folder_rows(p, split, true),
-                                        Loc::Trash => vec![
-                                            act("@plus", tr("Open in new tab"), Click::NewTab(Loc::Trash)),
-                                            Row::Sep,
-                                            Row::Act("@trash", tr("Empty the trash").into(), Click::EmptyTrash, true),
-                                            Row::Sep,
-                                        ],
+                                        Loc::Trash => {
+                                            let mut r = vec![act("@plus", tr("Open in new tab"), Click::NewTab(Loc::Trash)), Row::Sep];
+                                            // nothing to empty: the row is there, disabled
+                                            r.push(if self.trash_empty {
+                                                Row::Off("@trash", tr("Empty the trash").into())
+                                            } else {
+                                                Row::Act("@trash", tr("Empty the trash").into(), Click::EmptyTrash, true)
+                                            });
+                                            r.push(Row::Sep);
+                                            r
+                                        }
                                     };
                                     move_rows(&mut rows, Group::Place, i, count);
                                     rows.push(Row::Sep);
@@ -646,8 +653,12 @@ impl App {
                                             self.tree_item(ui, it, &p, &current, &pal, &mut clicks, hidden, &ctx, split);
                                         }
                                         Loc::Trash => {
-                                            it.extra = Some(Click::EmptyTrash);
-                                            item(ui, it, &current, &pal, &mut clicks);
+                                            if !self.trash_empty {
+                                                it.extra = Some(Click::EmptyTrash);
+                                            }
+                                            // the arrow's room kept: its icon and name line up with the folders'
+                                            it.arrow = Some(false);
+                                            item_ex(ui, it, &current, &pal, &mut clicks, false, true);
                                         }
                                     }
                                 }
@@ -1173,6 +1184,13 @@ fn menu(resp: &egui::Response, pal: &Palette, rows: &[Row], rect: Rect, clicks: 
         for (i, row) in rows.iter().enumerate() {
             match row {
                 Row::Sep => sep = i > 0,
+                Row::Off(icon, label) => {
+                    if sep {
+                        ui.separator();
+                        sep = false;
+                    }
+                    ui.add_enabled_ui(false, |ui| widgets::menu_row(ui, pal, icon, label, "", false));
+                }
                 Row::Act(icon, label, c, danger) => {
                     if sep {
                         ui.separator();

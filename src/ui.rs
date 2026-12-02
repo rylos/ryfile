@@ -45,7 +45,7 @@ pub const G_MENU: &str = "@more";
 pub const G_PLUS: &str = "@plus";
 pub const G_CLOSE: &str = "@close";
 pub const G_HOME: &str = "\u{f02dc}";
-pub const G_TRASH_FULL: &str = "\u{f01b4}";
+pub const G_TRASH_FULL: &str = "\u{f0a7a}";
 pub const G_TRASH_EMPTY: &str = "\u{f09e7}";
 pub const G_DRIVE: &str = "\u{f02ca}";
 pub const G_USB: &str = "\u{f0553}";
@@ -156,7 +156,7 @@ impl App {
             for (i, &tab_w) in widths.iter().enumerate() {
                 let title = self.tabs[i].pane().title();
                 let (glyph, tint) = match &self.tabs[i].pane().loc {
-                    Loc::Trash => (G_TRASH_FULL, pal.t_blue),
+                    Loc::Trash => (if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL }, pal.t_blue),
                     Loc::Dir(p) => {
                         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
@@ -588,7 +588,7 @@ impl App {
         // (label, path, icon of the first crumb)
         let mut parts: Vec<(String, PathBuf, Option<&str>)> = Vec::new();
         match &p.loc {
-            Loc::Trash => parts.push((tr("Trash").into(), PathBuf::new(), Some(G_TRASH_FULL))),
+            Loc::Trash => parts.push((tr("Trash").into(), PathBuf::new(), Some(if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL }))),
             Loc::Dir(d) if crate::vfs::is_remote(d) => {
                 if let Some((id, rest)) = crate::vfs::split(d) {
                     let mut acc = crate::conns::join(&id, &[]);
@@ -799,7 +799,9 @@ impl App {
                             }
                             sep.set(true);
                         }
-                        if item(ui, "Empty the trash", "") {
+                        // nothing in it: the row is there, disabled
+                        let any = !self.pane().entries.is_empty();
+                        if ui.add_enabled_ui(any, |ui| item(ui, "Empty the trash", "")).inner && any {
                             self.dialog = Dialog::ConfirmEmptyTrash;
                         }
                         return;
