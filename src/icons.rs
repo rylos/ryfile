@@ -209,7 +209,7 @@ pub fn kind_label(e: &Entry) -> String {
 /// A picture ryfile decodes: the image crate's formats, and HEIC/HEIF through libheif.
 pub fn is_image(name: &str) -> bool {
     matches!(crate::fsx::ext(name).as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "qoi" | "jfif")
-        || (crate::heif::AVAILABLE && crate::heif::is_heif(name))
+        || (crate::heif::is_heif(name) && crate::heif::available())
 }
 
 pub fn is_video(name: &str) -> bool {
