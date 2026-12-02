@@ -69,6 +69,9 @@ fn eza_ext(name: &str) -> String {
 pub fn glyph(e: &Entry) -> &'static str {
     let t = tables();
     if e.is_dir_like() {
+        if let Some((Some(g), _)) = crate::iconpick::lookup(&e.path, &e.name) {
+            return g;
+        }
         return folder_glyph(&e.name);
     }
     if let Some(g) = t.names.get(&e.name) {
@@ -79,6 +82,31 @@ pub fn glyph(e: &Entry) -> &'static str {
         return t.exts.get(&x).or_else(|| t.icons.get("file")).map(|s| s.as_str()).unwrap_or("?");
     }
     t.icons.get("file_unknow").or_else(|| t.icons.get("file")).map(|s| s.as_str()).unwrap_or("?")
+}
+
+/// A folder's icon in the sidebar, the tabs and the path bar: the one chosen by hand
+/// (iconpick.rs), or `fallback`.
+pub fn dir_glyph<'a>(path: &std::path::Path, fallback: &'a str) -> &'a str {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match crate::iconpick::lookup(path, &name) {
+        Some((Some(g), _)) => g,
+        _ => fallback,
+    }
+}
+
+/// The colour chosen by hand for a folder's icon, if any (the name keeps eza's colour).
+pub fn dir_color(path: &std::path::Path, name: &str, pal: &crate::theme::Palette) -> Option<crate::egui::Color32> {
+    crate::iconpick::lookup(path, name).and_then(|(_, c)| c).map(|c| c.color(pal))
+}
+
+/// The colour of an entry's icon: a folder's chosen by hand, otherwise `base`.
+pub fn icon_color(e: &Entry, base: crate::egui::Color32, pal: &crate::theme::Palette) -> crate::egui::Color32 {
+    if e.is_dir_like()
+        && let Some(c) = dir_color(&e.path, &e.name, pal)
+    {
+        return c;
+    }
+    base
 }
 
 /// A folder's icon from its name alone, as eza gives it, plus the XDG folders.
@@ -178,8 +206,10 @@ pub fn kind_label(e: &Entry) -> String {
     if x.is_empty() { base.into() } else { format!("{base} {}", x.to_uppercase()) }
 }
 
+/// A picture ryfile decodes: the image crate's formats, and HEIC/HEIF through libheif.
 pub fn is_image(name: &str) -> bool {
     matches!(crate::fsx::ext(name).as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "qoi" | "jfif")
+        || (crate::heif::AVAILABLE && crate::heif::is_heif(name))
 }
 
 pub fn is_video(name: &str) -> bool {

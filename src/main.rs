@@ -23,13 +23,16 @@ mod devices;
 mod dialogs;
 mod editor;
 mod fsx;
+mod heif;
 mod i18n;
 mod i18n_it;
+mod iconpick;
 mod icons;
 mod info;
 mod instance;
 mod jobs;
 mod media;
+mod menus;
 mod mimeassoc;
 #[allow(dead_code)]
 mod mtp;
@@ -53,6 +56,7 @@ mod vfs;
 #[allow(dead_code)]
 mod widgets;
 mod zip;
+mod zoom;
 
 use eframe::egui;
 use std::path::PathBuf;

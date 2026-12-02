@@ -88,6 +88,8 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub dialog: Dialog,
     pub ctx_menu: Option<CtxMenu>,
+    /// the folder icon picker (iconpick.rs)
+    pub icon_pick: Option<crate::iconpick::IconPick>,
     pub space: Option<Space>,
     pub settings_open: bool,
     pub keys_open: bool,
@@ -173,6 +175,7 @@ impl App {
             toasts: Vec::new(),
             dialog: Dialog::None,
             ctx_menu: None,
+            icon_pick: None,
             space: None,
             settings_open: false,
             keys_open: false,
@@ -231,6 +234,7 @@ impl App {
 
     pub fn apply_style(&mut self) {
         crate::i18n::set(crate::i18n::Lang::from_code(&self.cfg.language));
+        crate::iconpick::set(&self.cfg.folder_icons);
         self.pal = if self.cfg.theme == ThemeChoice::Dark { theme::DARK } else { theme::LIGHT };
         self.ctx.set_visuals(self.pal.visuals());
         self.ctx.set_zoom_factor(self.cfg.ui_scale.clamp(0.6, 2.5));
@@ -650,6 +654,7 @@ impl App {
         match result {
             Ok(()) => {
                 self.undo.push(Undo::Renamed(vec![(edit.path.clone(), to.clone())]));
+                self.folder_moved(&edit.path, &to);
                 self.thumbs.forget(&edit.path);
                 self.pane_mut().select_after = Some(vec![to]);
                 self.reload_remote();
@@ -1054,6 +1059,12 @@ impl App {
             }
             return;
         }
+        if self.icon_pick.is_some() {
+            if k(none, Key::Escape) {
+                self.icon_pick = None;
+            }
+            return;
+        }
         if !matches!(self.dialog, Dialog::None) || self.space.is_some() || self.settings_open || self.confirm_quit {
             if k(none, Key::Escape) {
                 self.dialog = Dialog::None;
@@ -1070,31 +1081,7 @@ impl App {
             return;
         }
         if self.preview.is_some() {
-            if k(none, Key::Escape) || k(none, Key::Space) {
-                self.preview = None;
-                return;
-            }
-            let step = if k(none, Key::ArrowDown) || k(none, Key::ArrowRight) {
-                1
-            } else if k(none, Key::ArrowUp) || k(none, Key::ArrowLeft) {
-                -1
-            } else {
-                0
-            };
-            if step != 0 {
-                let p = self.pane_mut();
-                let c = p.cursor as isize + step;
-                p.move_cursor(c, false);
-                if let Some(e) = self.pane().cursor_entry() {
-                    let path = e.path.clone();
-                    self.preview = Some(Preview::open(path, self.pal.dark, ctx));
-                }
-            }
-            if k(none, Key::Enter)
-                && let Some(p) = self.preview.take()
-            {
-                let _ = crate::open::open_default(&[p.path]);
-            }
+            self.preview_keys(ctx);
             return;
         }
         // with the rename box or the path field focused only these
@@ -1676,6 +1663,7 @@ impl eframe::App for App {
             }
         });
         self.draw_context_menu(&ctx);
+        self.draw_icon_pick(&ctx);
         self.draw_dialogs(&ctx);
         if let Some(a) = &mut self.assoc {
             let pal = self.pal;
@@ -1708,7 +1696,7 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // dialogs and text fields keep Tab and the clipboard keys for themselves
-        if self.editor.is_some() || ctx.egui_wants_keyboard_input() || !matches!(self.dialog, Dialog::None) || self.settings_open || self.confirm_quit || self.ctx_menu.is_some() {
+        if self.editor.is_some() || ctx.egui_wants_keyboard_input() || !matches!(self.dialog, Dialog::None) || self.settings_open || self.confirm_quit || self.ctx_menu.is_some() || self.icon_pick.is_some() {
             return;
         }
         // egui-winit turns Ctrl+C/X/V into clipboard events: outside a text field they

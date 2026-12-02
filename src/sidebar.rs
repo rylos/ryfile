@@ -21,6 +21,8 @@ enum Click {
     OpenConn(String, bool),
     EditConn(String),
     Disconnect(String),
+    /// the icon picker for a folder, beside its row
+    Icon(PathBuf, Rect),
 }
 
 impl App {
@@ -197,6 +199,7 @@ impl App {
                     crate::vfs::disconnect(&id);
                 }
                 Click::EmptyTrash => self.dialog = crate::app::Dialog::ConfirmEmptyTrash,
+                Click::Icon(p, anchor) => self.pick_icon(p, anchor),
                 Click::Drop(target, paths) => {
                     let mods = ctx.input(|i| i.modifiers);
                     if target.as_os_str() == "trash:" {
@@ -254,13 +257,16 @@ fn item(
     };
     ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
     let top = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 26.0));
-    ui.painter().text(
-        top.left_center() + Vec2::new(14.0, 0.0),
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::new(15.0, FontFamily::Name("icons".into())),
-        if loc.is_some() { pal.t_blue } else { pal.subtle },
-    );
+    // a folder's icon chosen by hand (iconpick.rs)
+    let (glyph, tint) = match &loc {
+        Some(Loc::Dir(p)) => {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            (crate::icons::dir_glyph(p, glyph), crate::icons::dir_color(p, &name, pal).unwrap_or(pal.t_blue))
+        }
+        Some(_) => (glyph, pal.t_blue),
+        None => (glyph, pal.subtle),
+    };
+    ui.painter().text(top.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, glyph, FontId::new(15.0, FontFamily::Name("icons".into())), tint);
     let painter = ui.painter_at(Rect::from_min_max(rect.min, Pos2::new(rect.right() - 24.0, rect.bottom())));
     painter.text(top.left_center() + Vec2::new(30.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(13.0), if active { pal.text } else { pal.muted });
     if let Some((free, total)) = usage {
@@ -312,6 +318,15 @@ fn item(
         }
         if matches!(l, Loc::Trash) && resp.secondary_clicked() {
             clicks.push(Click::EmptyTrash);
+        }
+        // the folder's menu: its icon (rynas's sidebar menu, "Icon…")
+        if let Loc::Dir(p) = l {
+            resp.context_menu(|ui| {
+                if ui.button(tr("Icon…")).clicked() {
+                    clicks.push(Click::Icon(p.clone(), rect));
+                    ui.close();
+                }
+            });
         }
     }
     let _ = Stroke::NONE;

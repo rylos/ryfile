@@ -8,9 +8,11 @@ use crate::fsx;
 use crate::i18n::{tr, trf};
 use crate::jobs::Op;
 use crate::pane::{DrawCtx, Event, Loc};
-use crate::preview::Content;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// The room a folder's icon chosen by hand takes in its crumb of the path bar.
+const CRUMB_ICON: f32 = 18.0;
 
 /// `a` blended towards `b` by `t`.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -82,10 +84,14 @@ impl App {
                 let tab_w = (avail / n as f32).clamp(60.0, 220.0);
                 for i in 0..n {
                     let title = self.tabs[i].pane().title();
-                    let glyph = match &self.tabs[i].pane().loc {
-                        Loc::Trash => G_TRASH_FULL,
-                        Loc::Dir(p) if p == &fsx::home() => G_HOME,
-                        Loc::Dir(p) => crate::icons::folder_glyph(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                    let (glyph, tint) = match &self.tabs[i].pane().loc {
+                        Loc::Trash => (G_TRASH_FULL, pal.t_blue),
+                        Loc::Dir(p) => {
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
+                            // a folder's icon chosen by hand (iconpick.rs)
+                            (crate::icons::dir_glyph(p, auto), crate::icons::dir_color(p, &name, &pal).unwrap_or(pal.t_blue))
+                        }
                     };
                     let active = i == self.cur;
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 26.0), Sense::click());
@@ -107,7 +113,7 @@ impl App {
                         Align2::CENTER_CENTER,
                         glyph,
                         FontId::new(14.0, FontFamily::Name("icons".into())),
-                        pal.t_blue,
+                        tint,
                     );
                     painter.text(
                         rect.left_center() + Vec2::new(26.0, 0.0),
@@ -430,7 +436,13 @@ impl App {
         }
         // from the right: the last crumbs that fit
         let font = FontId::proportional(13.0);
-        let widths: Vec<f32> = parts.iter().map(|(s, _)| ui.painter().layout_no_wrap(s.clone(), font.clone(), pal.text).size().x + 14.0).collect();
+        let widths: Vec<f32> = parts
+            .iter()
+            .map(|(s, p)| {
+                let icon = if !p.as_os_str().is_empty() && crate::iconpick::lookup(p, s).is_some() { CRUMB_ICON } else { 0.0 };
+                ui.painter().layout_no_wrap(s.clone(), font.clone(), pal.text).size().x + 14.0 + icon
+            })
+            .collect();
         let mut first = parts.len();
         let mut used = 8.0;
         while first > 0 && used + widths[first - 1] + 12.0 < width {
@@ -453,7 +465,18 @@ impl App {
                 ui.painter().rect_filled(r, CornerRadius::same(4), if drop_ok { pal.accent.gamma_multiply(0.35) } else { pal.surface_hover });
             }
             let color = if i == last { pal.text } else { pal.t_blue };
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font.clone(), color);
+            match crate::iconpick::lookup(path, label) {
+                Some((g, c)) if !path.as_os_str().is_empty() => {
+                    let g = g.unwrap_or_else(|| crate::icons::folder_glyph(label));
+                    let ic = c.map(|c| c.color(&pal)).unwrap_or(pal.t_blue);
+                    let icon_font = FontId::new(13.0, FontFamily::Name("icons".into()));
+                    ui.painter().text(Pos2::new(r.left() + 7.0 + CRUMB_ICON / 2.0 - 2.0, r.center().y), Align2::CENTER_CENTER, g, icon_font, ic);
+                    ui.painter().text(Pos2::new(r.left() + 7.0 + CRUMB_ICON, r.center().y), Align2::LEFT_CENTER, label, font.clone(), color);
+                }
+                _ => {
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font.clone(), color);
+                }
+            }
             if resp.clicked() && !path.as_os_str().is_empty() {
                 go = Some(path.clone());
             }
@@ -484,6 +507,10 @@ impl App {
         let entries = self.pane().target_entries();
         let single = entries.len() == 1;
         let any_archive = entries.iter().any(|e| crate::icons::is_archive(&e.name));
+        // rows that carry a value ("Paste (3)", "Extract to «x»"), by their English name
+        let single_archive = entries.first().filter(|e| single && crate::icons::is_archive(&e.name)).map(|e| e.name.clone());
+        let labels = self.menu_labels(single_archive.as_deref());
+        let other_pane = self.other_pane_dir().is_some();
         let mut close = false;
         let area = egui::Area::new(egui::Id::unique("ctx-menu")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
             egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(egui::Stroke::new(1.0, pal.border)).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
@@ -506,7 +533,8 @@ impl App {
                         ui.painter().text(rect.left_center() + Vec2::new(19.0, 0.0), Align2::CENTER_CENTER, icon, FontId::new(15.0, FontFamily::Name("icons".into())), ic);
                     }
                     // the label stays English for the icon and the colour: translated only here
-                    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, tr(label), egui::FontId::proportional(14.0), fg);
+                    let text = labels.get(label).map(String::as_str).unwrap_or_else(|| tr(label));
+                    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), fg);
                     if !key.is_empty() {
                         let kc = if hot { pal.muted } else { pal.subtle };
                         ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, egui::FontId::monospace(11.5), kc);
@@ -539,11 +567,23 @@ impl App {
                 let remote = self.pane().dir().is_some_and(crate::vfs::is_remote);
                 if let Some(t) = &target {
                     let is_dir = if remote { entries.iter().any(|e| &e.path == t && e.is_dir_like()) } else { t.is_dir() };
+                    if !single {
+                        // rynas's title row: how many items the rows act on
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(trf("{} items selected", &[&entries.len()])).size(12.0).strong().color(pal.subtle));
+                        });
+                        ui.add_space(3.0);
+                    }
                     if item(ui, "Open", "Enter") {
                         self.open_selection();
                     }
                     if is_dir && single && item(ui, "Open in new tab", "Ctrl+Enter") {
                         self.add_tab(Loc::Dir(t.clone()), None);
+                    }
+                    if is_dir && single && other_pane && item(ui, "Open in the other pane", "") {
+                        self.open_in_other_pane(t.clone());
                     }
                     if !is_dir && item(ui, "Open with…", "") {
                         let files = self.pane().targets();
@@ -583,6 +623,10 @@ impl App {
                             self.send_to_other_pane(Op::Move, false);
                         }
                     }
+                    // with two panes, a folder of one's own choosing still
+                    if other_pane && item(ui, "Choose folder…", "") {
+                        self.choose_folder(Op::Copy);
+                    }
                     ui.separator();
                     if item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
                         self.start_rename();
@@ -591,14 +635,21 @@ impl App {
                         self.compress_selection();
                     }
                     if any_archive && !remote {
-                        if item(ui, "Extract here", "") {
-                            self.extract_selection(false);
-                        }
                         if item(ui, "Extract to folder", "") {
                             self.extract_selection(true);
                         }
+                        if item(ui, "Extract here", "") {
+                            self.extract_selection(false);
+                        }
                     }
                     ui.separator();
+                    let dirs: Vec<PathBuf> = entries.iter().filter(|e| e.is_dir_like()).map(|e| e.path.clone()).collect();
+                    if !dirs.is_empty() && item(ui, "Compute size", "") {
+                        self.compute_size_of(entries.iter().map(|e| e.path.clone()).collect());
+                    }
+                    if is_dir && single && item(ui, "Change icon…", "") {
+                        self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
+                    }
                     if is_dir && single {
                         if item(ui, if self.cfg.favorites.contains(t) { "Remove from favorites" } else { "Add to favorites" }, "") {
                             self.toggle_favorite(t.clone());
@@ -651,6 +702,9 @@ impl App {
                         if !remote && item(ui, "Analyze space", "") {
                             self.space_of(d.clone());
                         }
+                        if d.parent().is_some() && item(ui, "Copy folder path", "") {
+                            self.copy_folder_path();
+                        }
                         if item(ui, if self.cfg.favorites.contains(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {
                             self.toggle_favorite(d);
                         }
@@ -695,112 +749,6 @@ impl App {
                 ui.add_space(4.0);
             }
         });
-    }
-
-    pub fn draw_preview(&mut self, ctx: &egui::Context) {
-        let Some(pv) = &mut self.preview else { return };
-        let pal = self.pal;
-        let screen = ctx.content_rect();
-        let mut close = false;
-        let name = pv.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        egui::Area::new(egui::Id::unique("preview-shade")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(170));
-            if resp.clicked() {
-                close = true;
-            }
-        });
-        let win = screen.shrink2(Vec2::new(screen.width() * 0.08, screen.height() * 0.06));
-        egui::Area::new(egui::Id::unique("preview")).order(egui::Order::Foreground).fixed_pos(win.min).show(ctx, |ui| {
-            egui::Frame::window(ui.style()).fill(pal.surface).show(ui, |ui| {
-                ui.set_min_size(win.size() - Vec2::splat(16.0));
-                ui.set_max_size(win.size() - Vec2::splat(16.0));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&name).strong().size(15.0));
-                    if let Content::Image { w, h, .. } = &pv.content {
-                        ui.label(RichText::new(format!("{w} × {h} · {:.0}%", pv.zoom * 100.0)).color(pal.subtle));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr("Close")).clicked() {
-                            close = true;
-                        }
-                        if ui.button(tr("Open")).clicked() {
-                            let _ = crate::open::open_default(std::slice::from_ref(&pv.path));
-                        }
-                        ui.label(RichText::new(tr("←/→ next · wheel zoom · Space closes")).color(pal.subtle).size(12.0));
-                    });
-                });
-                ui.separator();
-                match &pv.content {
-                    Content::Loading => {
-                        ui.centered_and_justified(|ui| ui.spinner());
-                    }
-                    Content::Image { tex, .. } => {
-                        let avail = ui.available_rect_before_wrap();
-                        let resp = ui.allocate_rect(avail, Sense::click_and_drag());
-                        let ts = tex.resolution_vec2();
-                        let fit = (avail.width() / ts.x).min(avail.height() / ts.y).min(1.0);
-                        if pv.fit {
-                            pv.zoom = fit;
-                        }
-                        if resp.hovered() {
-                            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-                            if scroll != 0.0 {
-                                pv.fit = false;
-                                pv.zoom = (pv.zoom * (1.0 + scroll * 0.002)).clamp(0.05, 16.0);
-                            }
-                        }
-                        if resp.dragged() {
-                            pv.pan += resp.drag_delta();
-                            pv.fit = false;
-                        }
-                        if resp.double_clicked() {
-                            pv.fit = !pv.fit;
-                            pv.pan = Vec2::ZERO;
-                            if !pv.fit {
-                                pv.zoom = 1.0;
-                            }
-                        }
-                        let r = Rect::from_center_size(avail.center() + pv.pan, ts * pv.zoom);
-                        ui.painter_at(avail).image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                    }
-                    Content::Text { lines, truncated } => {
-                        let n = lines.len();
-                        let font = FontId::monospace(12.5);
-                        let digits = n.to_string().len();
-                        egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, 17.0, n, |ui, range| {
-                            for i in range {
-                                let mut job = egui::text::LayoutJob::default();
-                                job.append(
-                                    &format!("{:>digits$}  ", i + 1),
-                                    0.0,
-                                    egui::TextFormat { font_id: font.clone(), color: pal.subtle.gamma_multiply(0.7), ..Default::default() },
-                                );
-                                for (c, s) in &lines[i] {
-                                    let color = if *c == Color32::PLACEHOLDER { pal.text } else { *c };
-                                    job.append(s, 0.0, egui::TextFormat { font_id: font.clone(), color, ..Default::default() });
-                                }
-                                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 17.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
-                                });
-                            }
-                        });
-                        if *truncated {
-                            ui.label(RichText::new(tr("Only the first megabyte is shown")).color(pal.warn));
-                        }
-                    }
-                    Content::Nothing(s) => {
-                        ui.add_space(40.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(s).color(pal.muted));
-                        });
-                    }
-                }
-            });
-        });
-        if close {
-            self.preview = None;
-        }
     }
 
     pub fn draw_space(&mut self, ctx: &egui::Context) {
@@ -1020,6 +968,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
 pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
     ("Open", "\u{f0142}"),
     ("Open in new tab", "\u{f0415}"),
+    ("Open in the other pane", "\u{f0bcc}"),
     ("Open with…", "\u{f03cc}"),
     ("Edit", "\u{f03ed}"),
     ("Quick preview", "\u{f06d0}"),
@@ -1032,7 +981,9 @@ pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
     ("Paste with verification", "\u{f0cc8}"),
     ("Move to other pane", "\u{f0054}"),
     ("Move to…", "\u{f0054}"),
+    ("Choose folder…", "\u{f0252}"),
     ("Copy path", "\u{f0339}"),
+    ("Copy folder path", "\u{f0339}"),
     ("Rename…", "\u{f0cb6}"),
     ("Rename all…", "\u{f0cb6}"),
     ("Compress to zip…", "\u{f120e}"),
@@ -1041,6 +992,8 @@ pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
     ("Add to favorites", "\u{f04d2}"),
     ("Remove from favorites", "\u{f04d2}"),
     ("Analyze space", "\u{f07af}"),
+    ("Compute size", "\u{f02ca}"),
+    ("Change icon…", "\u{f03d8}"),
     ("Open terminal here", "\u{f018d}"),
     ("Properties", "\u{f02fd}"),
     ("Move to trash", "\u{f0a7a}"),
