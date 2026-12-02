@@ -899,6 +899,8 @@ pub static IT: &[(&str, &str)] = &[
     ("Single pane", "Pannello singolo"),
     // sidebar: reorder, hide, rename (rynas's files.sidebar.*)
     ("Rename favorite", "Rinomina preferito"),
+    ("Rename section", "Rinomina sezione"),
+    ("Empty: the usual name ({}).", "Vuoto: il nome solito ({})."),
     ("Only the name shown in the sidebar: the folder keeps its own. Empty: the folder's name.", "Solo il nome mostrato nella barra laterale: la cartella tiene il suo. Vuoto: il nome della cartella."),
     ("Rename connection", "Rinomina connessione"),
     ("The name cannot be empty", "Il nome non può essere vuoto"),

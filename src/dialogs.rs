@@ -383,6 +383,32 @@ impl App {
                         },
                     );
                 }
+                Dialog::RenameSection { key, name, default, fresh } => {
+                    widgets::head(ui, &pal, G_RENAME, tr("Rename section"), Tone::Accent);
+                    let ok = widgets::body(ui, |ui| {
+                        let ok = widgets::field(ui, &pal, tr("Name in the sidebar"), |ui| {
+                            let r = name_field(ui, &pal, name, fresh, false, default);
+                            r.lost_focus() && enter(ui)
+                        });
+                        ui.add_space(6.0);
+                        widgets::hint(ui, &pal, &trf("Empty: the usual name ({}).", &[&default]));
+                        ok
+                    });
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::button(ui, &pal, tr("Rename"), Btn::Primary).clicked() || ok {
+                                let (k, n, d) = (key.clone(), name.clone(), default.clone());
+                                self.rename_section(&k, &n, &d);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
                 Dialog::RenameConn { id, name, fresh } => {
                     widgets::head(ui, &pal, G_RENAME, tr("Rename connection"), Tone::Accent);
                     let valid = !name.trim().is_empty();
@@ -662,7 +688,7 @@ impl App {
         // a click on the shade closes only the dialogs without anything typed in them
         let typed = matches!(
             dialog,
-            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. } | Dialog::Connect(_) | Dialog::RenameFavorite { .. } | Dialog::RenameConn { .. }
+            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. } | Dialog::Connect(_) | Dialog::RenameFavorite { .. } | Dialog::RenameSection { .. } | Dialog::RenameConn { .. }
         );
         if modal.should_close() && !typed {
             done = Done::Close;

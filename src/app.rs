@@ -58,6 +58,7 @@ pub enum Dialog {
     Connect(Box<crate::dialogs::ConnForm>),
     /// a favorite's name in the sidebar
     RenameFavorite { path: PathBuf, name: String, fresh: bool },
+    RenameSection { key: String, name: String, default: String, fresh: bool },
     RenameConn { id: String, name: String, fresh: bool },
     DeleteConn { id: String, name: String },
 }

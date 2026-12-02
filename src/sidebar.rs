@@ -145,6 +145,7 @@ enum Click {
     RemoveFavorite(PathBuf),
     ToggleFavorite(PathBuf),
     RenameFavorite(PathBuf),
+    RenameSection(String, String),
     EmptyTrash,
     Drop(PathBuf, Vec<PathBuf>),
     NewConn,
@@ -336,6 +337,17 @@ impl App {
     }
 
     /// A favorite's name in the sidebar (the folder keeps its own); empty: the folder's name.
+    /// Names a section's title; empty or the usual name puts the usual one back.
+    pub fn rename_section(&mut self, key: &str, label: &str, default: &str) {
+        let label = label.trim();
+        if label.is_empty() || label == default {
+            self.cfg.section_labels.remove(key);
+        } else {
+            self.cfg.section_labels.insert(key.to_string(), label.to_string());
+        }
+        self.cfg.save();
+    }
+
     pub fn rename_favorite(&mut self, p: &Path, label: &str) {
         let label = label.trim();
         if self.cfg.favorites.iter().any(|f| f == p) {
@@ -772,6 +784,10 @@ impl App {
                     let name = self.fav_entries().into_iter().find(|f| f.path == p).map(|f| f.label).unwrap_or_else(|| name_of(&p));
                     self.dialog = crate::app::Dialog::RenameFavorite { path: p, name, fresh: true };
                 }
+                Click::RenameSection(key, default) => {
+                    let name = self.cfg.section_labels.get(&key).cloned().unwrap_or_else(|| default.clone());
+                    self.dialog = crate::app::Dialog::RenameSection { key, name, default, fresh: true };
+                }
                 Click::OpenConn(id, new_tab) => {
                     let name = crate::vfs::connection(&id).map(|c| c.name).unwrap_or_default();
                     if !crate::vfs::is_connected(&id) {
@@ -913,6 +929,8 @@ impl App {
     /// list (`.side-title.drop`).
     #[allow(clippy::too_many_arguments)]
     fn section_title(&self, ui: &mut egui::Ui, pal: &Palette, key: &str, title: &str, usage: Option<(u64, u64)>, (idx, n): (usize, usize), extra: Vec<Row>, drop_dirs: Option<&[PathBuf]>, clicks: &mut Vec<Click>) -> Rect {
+        let default = title;
+        let title = self.cfg.section_labels.get(key).map(String::as_str).unwrap_or(title);
         let w = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 31.0), Sense::hover());
         let resp = ui.interact(rect, egui::Id::unique(("side-title", key)), Sense::click_and_drag());
@@ -962,6 +980,7 @@ impl App {
             rows.extend(extra);
         }
         rows.push(Row::Sep);
+        rows.push(act("@rename", tr("Rename…"), Click::RenameSection(key.to_string(), default.to_string())));
         rows.push(act("@eye", tr("Hide section"), Click::HideSection(key.to_string())));
         let hidden = self.cfg.hidden_sections.len() + usize::from(!self.cfg.show_favorites);
         if hidden > 0 {

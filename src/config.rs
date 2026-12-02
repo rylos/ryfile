@@ -146,6 +146,9 @@ pub struct Config {
     pub sidebar_order: Vec<String>,
     /// the sections hidden (the same keys; favorites follow `show_favorites`)
     pub hidden_sections: Vec<String>,
+    /// the names given to the sections' titles (Rename…), by key; the drive's or the
+    /// translated name when none
+    pub section_labels: std::collections::BTreeMap<String, String>,
     /// the places hidden and their order: "home", "trash", "root", an XDG folder's path
     pub hidden_places: Vec<String>,
     pub places_order: Vec<String>,
@@ -217,6 +220,7 @@ impl Default for Config {
             favorites_order: Vec::new(),
             sidebar_order: Vec::new(),
             hidden_sections: Vec::new(),
+            section_labels: Default::default(),
             hidden_places: Vec::new(),
             places_order: Vec::new(),
             notify: true,
