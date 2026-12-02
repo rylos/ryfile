@@ -253,6 +253,12 @@ fn main() -> eframe::Result {
             }
             // org.freedesktop.FileManager1 style and desktop file arguments
             s if s.starts_with('-') => {}
+            // a file:// URI (the desktop file's %U)
+            s if s.starts_with("file://") => {
+                if let Some(p) = fm1::path_of(s).filter(|p| p.exists()) {
+                    start.push(p);
+                }
+            }
             // a server's address (smb://, sftp://, \\server\share) of a saved connection
             s if s.contains("://") || s.starts_with("\\\\") => {
                 if let Some(Ok(p)) = vfs::resolve_address(s) {

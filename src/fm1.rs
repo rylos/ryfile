@@ -15,7 +15,7 @@ fn now() -> u64 {
 }
 
 /// A file:// URI's path; other schemes are left out.
-fn path_of(uri: &str) -> Option<PathBuf> {
+pub fn path_of(uri: &str) -> Option<PathBuf> {
     if uri.starts_with('/') {
         return Some(PathBuf::from(uri));
     }
