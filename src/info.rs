@@ -462,7 +462,9 @@ impl App {
                             self.info.compute_size(vec![e.path.clone()], &ctx);
                         }
                         if crate::widgets::btn(ui, &pal, Some("@link"), tr("Copy path"), crate::widgets::Btn::Normal, true, true).clicked() {
+                            // the system clipboard on Wayland too, as the menus' Copy path
                             ctx.copy_text(crate::vfs::display(&e.path));
+                            crate::clip::offer_text(crate::vfs::display(&e.path));
                         }
                     });
                     ui.add_space(6.0);
@@ -574,6 +576,7 @@ impl App {
             }
             if r.clicked() {
                 ctx.copy_text(sum.clone());
+                crate::clip::offer_text(sum.clone());
                 self.toast(trf("{} copied", &[&algo]), false);
             }
         }

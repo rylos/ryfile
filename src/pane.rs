@@ -44,7 +44,7 @@ pub fn text_px(cfg: &Config) -> (f32, f32) {
 }
 
 /// (selection size, load generation, entries, folder sizes) → (selected items, bytes)
-type SelCache = ((usize, u64, usize, usize), (usize, u64));
+type SelCache = ((usize, u64, usize, usize, u64), (usize, u64));
 const SEARCH_LIMIT: usize = 100_000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -506,7 +506,14 @@ impl Pane {
     /// How many selected items and the bytes of the selected files, cached until the
     /// selection or the listing changes.
     pub fn selection_summary(&self) -> (usize, u64) {
-        let key = (self.selected.len(), self.generation, self.entries.len(), self.dir_sizes.len());
+        // which items, not only how many: a click moving the selection keeps its size (a
+        // fingerprint of the paths, skipped for huge selections, which change by count)
+        let print = if self.selected.len() <= 4096 {
+            self.selected.iter().fold(0u64, |h, p| h ^ xxhash_rust::xxh3::xxh3_64(p.as_os_str().as_encoded_bytes()))
+        } else {
+            0
+        };
+        let key = (self.selected.len(), self.generation, self.entries.len(), self.dir_sizes.len(), print);
         if let Some((k, v)) = self.sel_cache.get()
             && k == key
         {

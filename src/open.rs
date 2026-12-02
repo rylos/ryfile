@@ -460,45 +460,77 @@ pub fn ssh_command(c: &crate::conns::Conn, path: &str) -> Vec<String> {
 pub fn smb_local(host: &str, share: &str) -> Option<PathBuf> {
     let (h, s) = (host.to_lowercase(), share.to_lowercase());
     let unesc = |x: &str| x.replace("\\040", " ").replace("\\011", "\t");
-    if let Ok(m) = std::fs::read_to_string("/proc/mounts") {
-        for line in m.lines() {
-            let f: Vec<&str> = line.split(' ').collect();
-            if f.len() < 3 || !matches!(f[2], "cifs" | "smb3") {
-                continue;
-            }
-            let src = unesc(f[0]).replace('\\', "/").to_lowercase();
-            let mut it = src.trim_start_matches('/').splitn(2, '/');
-            let (sh, ss) = (it.next().unwrap_or(""), it.next().unwrap_or("").trim_end_matches('/'));
-            let short = |x: &str| x.split('.').next().unwrap_or("").to_string();
-            if ss == s && (sh == h || short(sh) == short(&h)) {
-                return Some(PathBuf::from(unesc(f[1])));
-            }
+    let short = |x: &str| x.split('.').next().unwrap_or("").to_string();
+    // the server's addresses: a share mounted by another name of it (//nas/x for a
+    // connection to 192.168.1.1) is the same share; cifs records the address it used
+    let ips = addresses(host);
+    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+    // the names the server's shares are mounted under (for autofs's /smb/<name>)
+    let mut names = vec![host.to_string()];
+    for line in mounts.lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        if f.len() < 4 || !matches!(f[2], "cifs" | "smb3") {
+            continue;
+        }
+        let src = unesc(f[0]).replace('\\', "/");
+        let mut it = src.trim_start_matches('/').splitn(2, '/');
+        let (sh, ss) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").trim_end_matches('/').to_lowercase());
+        let addr = f[3].split(',').find_map(|o| o.strip_prefix("addr=")).and_then(|a| a.parse::<std::net::IpAddr>().ok());
+        let same = sh.to_lowercase() == h || short(&sh.to_lowercase()) == short(&h) || addr.is_some_and(|a| ips.contains(&a));
+        if !same {
+            continue;
+        }
+        if ss == s {
+            return Some(PathBuf::from(unesc(f[1])));
+        }
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&sh)) {
+            names.push(sh);
         }
     }
     let uid = unsafe { libc::getuid() };
     if let Ok(rd) = std::fs::read_dir(format!("/run/user/{uid}/gvfs")) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_lowercase();
-            if n.starts_with("smb-share:") && n.contains(&format!("server={h}")) && (n.contains(&format!("share={s},")) || n.ends_with(&format!("share={s}"))) {
+            if n.starts_with("smb-share:")
+                && names.iter().any(|x| n.contains(&format!("server={}", x.to_lowercase())))
+                && (n.contains(&format!("share={s},")) || n.ends_with(&format!("share={s}")))
+            {
                 return Some(e.path());
             }
         }
     }
-    // autofs's auto.smb: /smb/<host>/<share>, mounted on the first access (on a thread,
-    // so a server that does not answer never blocks)
-    let autofs = std::fs::read_to_string("/proc/mounts").ok()?.lines().any(|l| l.split(' ').nth(1) == Some("/smb") && l.split(' ').nth(2) == Some("autofs"));
+    // autofs's auto.smb: /smb/<name>/<share>, mounted on the first access (on a thread,
+    // so a server that does not answer never blocks); the names of its mounts first
+    let autofs = mounts.lines().any(|l| l.split(' ').nth(1) == Some("/smb") && l.split(' ').nth(2) == Some("autofs"));
     if autofs {
-        let p = PathBuf::from("/smb").join(host).join(share);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let q = p.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(q.is_dir());
-        });
-        if rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false) {
-            return Some(p);
+        for name in names.iter().rev() {
+            let p = PathBuf::from("/smb").join(name).join(share);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let q = p.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(q.is_dir());
+            });
+            if rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false) {
+                return Some(p);
+            }
         }
     }
     None
+}
+
+/// The addresses of a host (itself when it is one), looked up on a thread for at most a
+/// second.
+fn addresses(host: &str) -> Vec<std::net::IpAddr> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return vec![ip];
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = format!("{host}:445");
+    std::thread::spawn(move || {
+        use std::net::ToSocketAddrs;
+        let _ = tx.send(h.to_socket_addrs().map(|a| a.map(|x| x.ip()).collect::<Vec<_>>()).unwrap_or_default());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or_default()
 }
 
 /// A desktop notification through notify-send, when it is there.

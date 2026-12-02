@@ -285,8 +285,9 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                        crate::widgets::glyph(ui.painter(), r.center(), 12.0, crate::dialogs::G_ARCHIVE, pal.subtle);
-                        ui.label(small(tr("Archive · read-only"), pal.subtle));
+                        // SynoFile's and rynas's `.statusbar .ro`: in the warning colour
+                        crate::widgets::glyph(ui.painter(), r.center(), 13.0, crate::dialogs::G_ARCHIVE, pal.warn);
+                        ui.label(small(tr("Archive · read-only"), pal.warn));
                     });
                 }
                 // only with a selection: a walk over 100k entries per frame otherwise

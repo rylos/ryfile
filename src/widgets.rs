@@ -739,8 +739,17 @@ pub fn pal_of(ui: &egui::Ui) -> Palette {
 /// the key on the right in monospace; filled with the selection colour under the pointer,
 /// red for what deletes.
 pub fn menu_row(ui: &mut egui::Ui, pal: &Palette, glyph_name: &str, label: &str, key: &str, danger: bool) -> egui::Response {
-    // rynas's menus: 220 to 320 px wide
-    let w = ui.available_width().clamp(220.0, 320.0).max(ui.min_rect().width());
+    // rynas's menus: 220 to 320 px wide, wider for a long row; every row as wide as the
+    // widest (remembered from the frame before, so the rows above a long one match it)
+    let natural = 36.0
+        + ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), pal.text).size().x
+        + if key.is_empty() { 16.0 } else { 28.0 + ui.painter().layout_no_wrap(key.to_string(), FontId::monospace(11.5), pal.text).size().x };
+    let mem = ui.scope_id().with("menu-row-w");
+    let before = ui.ctx().data(|d| d.get_temp::<f32>(mem)).unwrap_or(0.0);
+    let w = ui.available_width().clamp(220.0, 320.0).max(ui.min_rect().width()).max(natural).max(before);
+    if w > before {
+        ui.ctx().data_mut(|d| d.insert_temp(mem, w));
+    }
     let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
     let hot = r.hovered();
     if hot {
