@@ -31,6 +31,16 @@ use std::sync::Arc;
 const ICONS: &[u8] = include_bytes!("../assets/ryfile-icons.ttf");
 
 /// The icon font, and the system's own UI and monospace fonts when they are there.
+/// Start-up timings on stderr with RYFILE_TRACE=1.
+pub fn trace(what: &str) {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let t0 = *T0.get_or_init(std::time::Instant::now);
+    if *ON.get_or_init(|| std::env::var_os("RYFILE_TRACE").is_some()) {
+        eprintln!("[{:7.1} ms] {what}", t0.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 pub fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("icons".into(), Arc::new(egui::FontData::from_static(ICONS)));
@@ -48,9 +58,13 @@ pub fn setup_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
     ];
-    if let Some(data) = ui_fonts.iter().find_map(|p| std::fs::read(p).ok()) {
+    let mut bold = None;
+    if let Some((path, data)) = ui_fonts.iter().find_map(|p| std::fs::read(p).ok().map(|d| (*p, d))) {
         fonts.font_data.insert("system-ui".into(), Arc::new(egui::FontData::from_owned(data)));
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "system-ui".into());
+        // the bold face of the same family, for eza's bold names
+        let candidates = [path.replace("-Regular", "-Medium"), path.replace("-Regular", "-SemiBold"), path.replace("-Regular", "-Bold"), path.replace(".ttf", "-Bold.ttf")];
+        bold = candidates.iter().filter(|c| c.as_str() != path).find_map(|c| std::fs::read(c).ok());
     }
     if let Some(data) = mono_fonts.iter().find_map(|p| std::fs::read(p).ok()) {
         fonts.font_data.insert("system-mono".into(), Arc::new(egui::FontData::from_owned(data)));
@@ -67,6 +81,14 @@ pub fn setup_fonts(ctx: &egui::Context) {
         }
     }
     let prop = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut bold_fam = Vec::new();
+    if let Some(data) = bold {
+        fonts.font_data.insert("system-ui-bold".into(), Arc::new(egui::FontData::from_owned(data)));
+        bold_fam.push("system-ui-bold".to_string());
+    }
+    bold_fam.extend(prop.iter().cloned());
+    bold_fam.push("icons".into());
+    fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_fam);
     let mut icons = vec!["icons".to_string()];
     icons.extend(prop);
     fonts.families.insert(egui::FontFamily::Name("icons".into()), icons);
@@ -87,6 +109,7 @@ fn usage() {
 }
 
 fn main() -> eframe::Result {
+    trace("main");
     let mut start = Vec::new();
     for a in std::env::args().skip(1) {
         match a.as_str() {
@@ -122,6 +145,7 @@ fn main() -> eframe::Result {
     if let Some(i) = icon {
         viewport = viewport.with_icon(Arc::new(i));
     }
+    trace("icon decoded");
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let start: Vec<PathBuf> = start;
     eframe::run_native("ryfile", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start)))))

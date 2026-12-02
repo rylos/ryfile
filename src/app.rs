@@ -140,10 +140,13 @@ pub enum ClipAct {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, start: Vec<PathBuf>) -> Self {
+        crate::trace("window and GL ready");
         let ctx = cc.egui_ctx.clone();
         let cfg = Config::load();
+        crate::trace("config");
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         crate::setup_fonts(&ctx);
+        crate::trace("fonts");
         let pal = if cfg.theme == ThemeChoice::Dark { theme::DARK } else { theme::LIGHT };
         let mut app = App {
             pal,
@@ -212,6 +215,7 @@ impl App {
         } else {
             app.add_tab(Loc::Dir(fsx::home()), None);
         }
+        crate::trace("app ready");
         app
     }
 
@@ -1424,6 +1428,9 @@ impl eframe::App for App {
         }
         if let Some(s) = &mut self.space {
             s.poll();
+        }
+        if ctx.cumulative_frame_nr() < 3 {
+            crate::trace(&format!("frame {}", ctx.cumulative_frame_nr()));
         }
         self.info.poll();
         self.check_jobs();

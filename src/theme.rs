@@ -185,6 +185,22 @@ impl Palette {
         v.widgets.active.fg_stroke = Stroke::new(1.0, self.text);
         v.widgets.active.corner_radius = r;
         v.widgets.open = v.widgets.active;
+        // crisp text: glyphs on whole pixels, and no alpha boost that makes light text look bold
+        v.text_options.subpixel_binning = false;
+        v.text_options.font_hinting = true;
+        v.text_options.color_transfer_function = text_transfer(self.dark);
         v
     }
+}
+
+fn text_transfer(dark: bool) -> crate::egui::epaint::FontColorTransferFunction {
+    use crate::egui::epaint::FontColorTransferFunction as F;
+    if let Ok(v) = std::env::var("RYFILE_TEXT_GAMMA") {
+        return match v.as_str() {
+            "off" => F::Off,
+            "boost" => F::TwoCoverageMinusCoverageSq,
+            g => F::Gamma(g.parse().unwrap_or(1.0)),
+        };
+    }
+    if dark { F::Gamma(0.8) } else { F::Off }
 }

@@ -888,7 +888,8 @@ impl Pane {
             // the name and what follows it never run into the columns
             let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(right - 6.0, rect.max.y)).intersect(painter.clip_rect()));
             let mut name = e.name.clone();
-            let font = FontId::proportional(13.5);
+            // eza's bold classes in a real bold face
+            let font = if tint.bold() && cfg.colors { FontId::new(13.5, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(13.5) };
             let mut galley = painter.layout_no_wrap(name.clone(), font.clone(), color);
             if galley.size().x > name_max && name_max > 30.0 {
                 // ellipsis in the middle keeps the extension visible
@@ -904,11 +905,6 @@ impl Pane {
             }
             let gw = galley.size().x;
             painter.galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, color);
-            if tint.bold() && cfg.colors {
-                // a faux bold: the same text again, half a pixel to the right
-                let g2 = painter.layout_no_wrap(name, font, color);
-                painter.galley(Pos2::new(x + 0.6, cy - g2.size().y / 2.0), g2, color);
-            }
             let mut tail_x = x + gw + 8.0;
             if let Some(t) = &e.link_target
                 && tail_x < right - 40.0
