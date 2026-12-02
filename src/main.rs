@@ -15,6 +15,7 @@ macro_rules! t {
 }
 
 mod app;
+mod archive;
 mod assoc_ui;
 mod clip;
 mod config;
@@ -46,6 +47,7 @@ mod sidebar;
 mod space;
 mod theme;
 mod thumbs;
+mod tools;
 mod transfers;
 mod trash;
 mod ui;

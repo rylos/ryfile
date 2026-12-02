@@ -187,19 +187,51 @@ impl App {
                         }
                     });
                 }
-                Dialog::Compress { paths, dir, name, fresh } => {
-                    ui.heading(tr("Compress to zip"));
-                    ui.label(plural(paths.len(), "item", "items"));
+                Dialog::Compress { paths, dir, name, fresh, format, level } => {
+                    use crate::archive::{self, Format, Level};
+                    ui.heading(tr("Create an archive"));
+                    ui.label(trf("{} into an archive, in the same folder.", &[&plural(paths.len(), "item", "items")]));
+                    ui.label(RichText::new(tr("Format")).color(pal.subtle).size(12.5));
+                    let before = *format;
+                    ui.radio_value(format, Format::Zip, tr("zip (opens anywhere)"));
+                    ui.radio_value(format, Format::TarZst, tr("tar.zst (faster and smaller, keeps permissions and links)"));
+                    if *format != before {
+                        // the extension follows the format, the name stays
+                        *name = format!("{}{}", archive::stem(name.trim()), format.ext());
+                        if !format.levels().contains(level) {
+                            *level = Level::Normal;
+                        }
+                        *fresh = true;
+                    }
+                    ui.label(RichText::new(tr("Archive name")).color(pal.subtle).size(12.5));
                     let r = name_field(ui, name, fresh, true);
                     let ok = r.lost_focus() && enter(ui);
+                    ui.label(RichText::new(tr("Compression")).color(pal.subtle).size(12.5));
+                    let label = |l: Level| match l {
+                        Level::Normal => tr("Normal"),
+                        Level::Fast => tr("Fast"),
+                        Level::None => tr("None (store only, the fastest)"),
+                        Level::Best => tr("Best (slow)"),
+                    };
+                    let options: Vec<(Level, &str)> = format.levels().iter().map(|&l| (l, label(l))).collect();
+                    crate::widgets::seg(ui, &pal, level, &options);
+                    ui.label(
+                        RichText::new(match format {
+                            Format::Zip => tr("Photos, videos, music and archives are stored as they are: compressing them again saves no space."),
+                            Format::TarZst => tr("Photos, videos, music and archives do not get smaller, but zstd goes through them without slowing down."),
+                        })
+                        .color(pal.subtle)
+                        .size(12.5),
+                    );
+                    let n = name.trim().to_string();
+                    let valid = !n.is_empty() && !n.contains('/') && n != "." && n != "..";
+                    if !valid && !n.is_empty() {
+                        ui.label(RichText::new(tr("Invalid name")).color(pal.crit));
+                    }
                     ui.horizontal(|ui| {
-                        if ui.button(tr("Compress")).clicked() || ok {
-                            let mut n = name.trim().to_string();
-                            if !n.to_lowercase().ends_with(".zip") {
-                                n.push_str(".zip");
-                            }
-                            let spec =
-                                Spec { op: Op::Compress { name: n }, sources: paths.clone(), dest: dir.clone(), verify: false, policy: self.cfg.conflict };
+                        if ui.add_enabled(valid, egui::Button::new(tr("Compress"))).clicked() || (ok && valid) {
+                            let op = Op::Compress { name: archive::file_name(&n, *format), format: *format, level: *level };
+                            let spec = Spec { op, sources: paths.clone(), dest: dir.clone(), verify: false, policy: self.cfg.conflict };
                             self.start_job(spec);
                             done = Done::Close;
                         }

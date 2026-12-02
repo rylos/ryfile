@@ -568,6 +568,14 @@ impl App {
                     if item(ui, "Copy path", "Ctrl+Shift+C") {
                         self.copy_paths_text();
                     }
+                    if crate::tools::netpath::has(t) {
+                        if item(ui, "Copy network path", "") {
+                            self.copy_network_paths(false);
+                        }
+                        if item(ui, "Copy smb:// address", "") {
+                            self.copy_network_paths(true);
+                        }
+                    }
                     if self.other_pane_dir().is_some() {
                         if item(ui, "Copy to other pane", "F5") {
                             self.send_to_other_pane(Op::Copy, false);
@@ -583,11 +591,17 @@ impl App {
                             self.send_to_other_pane(Op::Move, false);
                         }
                     }
+                    if item(ui, "Copy with verification to…", "Shift+F5") {
+                        self.send_to_other_pane(Op::Copy, true);
+                    }
+                    if item(ui, "Move with verification to…", "Shift+F6") {
+                        self.send_to_other_pane(Op::Move, true);
+                    }
                     ui.separator();
                     if item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
                         self.start_rename();
                     }
-                    if !remote && item(ui, "Compress to zip…", "Ctrl+E") {
+                    if !remote && item(ui, "Compress…", "Ctrl+E") {
                         self.compress_selection();
                     }
                     if any_archive && !remote {
@@ -605,6 +619,9 @@ impl App {
                         }
                         if !remote && item(ui, "Analyze space", "") {
                             self.space_of(t.clone());
+                        }
+                        if item(ui, "Find duplicates…", "") {
+                            self.find_duplicates(t.clone());
                         }
                         if !remote
                             && item(ui, "Open terminal here", "")
@@ -650,6 +667,12 @@ impl App {
                     if let Some(d) = self.pane().dir().map(Path::to_path_buf) {
                         if !remote && item(ui, "Analyze space", "") {
                             self.space_of(d.clone());
+                        }
+                        if item(ui, "Find duplicates…", "") {
+                            self.find_duplicates(d.clone());
+                        }
+                        if self.tab().panes.len() == 2 && item(ui, "Synchronize folders…", "") {
+                            self.start_sync();
                         }
                         if item(ui, if self.cfg.favorites.contains(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {
                             self.toggle_favorite(d);
@@ -1005,7 +1028,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("F7, Ctrl+Shift+N", "New folder"),
             ("Delete / Shift+Delete", "Move to trash / delete permanently"),
             ("Ctrl+Z", "Undo"),
-            ("Ctrl+E", "Compress to zip"),
+            ("Ctrl+E", "Compress"),
             ("Ctrl+Shift+C", "Copy the paths as text"),
             ("Ctrl+D", "Add the folder to the favorites"),
             ("F4", "Terminal here"),
@@ -1035,7 +1058,13 @@ pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
     ("Copy path", "\u{f0339}"),
     ("Rename…", "\u{f0cb6}"),
     ("Rename all…", "\u{f0cb6}"),
-    ("Compress to zip…", "\u{f120e}"),
+    ("Compress…", "\u{f120e}"),
+    ("Copy with verification to…", "\u{f0cc8}"),
+    ("Move with verification to…", "\u{f0cc8}"),
+    ("Copy network path", "\u{f048d}"),
+    ("Copy smb:// address", "\u{f0339}"),
+    ("Find duplicates…", "\u{f018f}"),
+    ("Synchronize folders…", "\u{f0450}"),
     ("Extract here", "\u{f03d5}"),
     ("Extract to folder", "\u{f03d5}"),
     ("Add to favorites", "\u{f04d2}"),

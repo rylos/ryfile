@@ -9,6 +9,47 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
+/// The checksum algorithms, as rynas offers them (and all four in one reading).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Algo {
+    #[default]
+    Sha256,
+    Sha1,
+    Md5,
+    Xxh128,
+    All,
+}
+
+impl Algo {
+    const LIST: [Algo; 5] = [Algo::Sha256, Algo::Sha1, Algo::Md5, Algo::Xxh128, Algo::All];
+
+    fn label(self) -> &'static str {
+        match self {
+            Algo::Sha256 => "SHA-256",
+            Algo::Sha1 => "SHA-1",
+            Algo::Md5 => "MD5",
+            Algo::Xxh128 => "XXH128",
+            Algo::All => tr("All four"),
+        }
+    }
+}
+
+enum SumMsg {
+    /// the part of the file read
+    Progress(f32),
+    Sum(String, String),
+    Failed(String),
+    Done,
+}
+
+/// What a pasted checksum says against the ones computed: `None` when nothing is pasted,
+/// else whether it matches and which algorithm. "hash  name", as the *sum tools print it:
+/// the first word counts.
+pub fn verdict(pasted: &str, sums: &[(String, String)]) -> Option<Result<String, ()>> {
+    let v = pasted.split_whitespace().next()?.to_ascii_lowercase();
+    Some(sums.iter().find(|(_, h)| *h == v).map(|(a, _)| a.clone()).ok_or(()))
+}
+
 #[derive(Default)]
 pub struct InfoState {
     pub path: Option<PathBuf>,
@@ -17,8 +58,18 @@ pub struct InfoState {
     pub dir_size: Option<(u64, u64, bool)>,
     size_rx: Option<Receiver<(u64, u64, bool)>>,
     pub sums: Vec<(String, String)>,
-    sums_rx: Option<Receiver<(String, String)>>,
+    sums_rx: Option<Receiver<SumMsg>>,
     pub sums_busy: bool,
+    sum_pct: f32,
+    sum_error: Option<String>,
+    /// the algorithm last chosen, for the next file too
+    pub sum_algo: Algo,
+    /// a checksum pasted to compare
+    pub sum_cmp: String,
+    /// the checksums computed, by file (path, size, date) and algorithm, while the file
+    /// does not change
+    sum_cache: std::collections::HashMap<String, Vec<(String, String)>>,
+    sum_key: String,
     pub mime: String,
     pub sel_key: u64,
 }
@@ -41,11 +92,26 @@ impl InfoState {
             }
         }
         if let Some(rx) = &self.sums_rx {
-            while let Ok(s) = rx.try_recv() {
-                if s.0 == "done" {
-                    self.sums_busy = false;
-                } else {
-                    self.sums.push(s);
+            let mut done = false;
+            while let Ok(m) = rx.try_recv() {
+                match m {
+                    SumMsg::Progress(p) => self.sum_pct = p,
+                    SumMsg::Sum(a, h) => self.sums.push((a, h)),
+                    SumMsg::Failed(e) => {
+                        self.sums.clear();
+                        self.sum_error = Some(e);
+                    }
+                    SumMsg::Done => done = true,
+                }
+            }
+            if done {
+                self.sums_busy = false;
+                self.sums_rx = None;
+                if self.sum_error.is_none() && !self.sums.is_empty() {
+                    if self.sum_cache.len() > 200 {
+                        self.sum_cache.clear();
+                    }
+                    self.sum_cache.insert(self.sum_key.clone(), self.sums.clone());
                 }
             }
         }
@@ -55,7 +121,9 @@ impl InfoState {
         if self.path.as_ref() == Some(&e.path) {
             return;
         }
-        *self = InfoState { path: Some(e.path.clone()), ..Default::default() };
+        let (algo, cache) = (self.sum_algo, std::mem::take(&mut self.sum_cache));
+        *self = InfoState { path: Some(e.path.clone()), sum_algo: algo, sum_cache: cache, ..Default::default() };
+        self.show_known(e);
         self.mime = crate::open::mime_of(&e.path, e.is_dir_like());
         if !e.is_dir_like() && !crate::vfs::is_remote(&e.path) && (self.mime.starts_with("image/") || self.mime.starts_with("video/") || self.mime.starts_with("audio/")) {
             let (tx, rx) = channel();
@@ -126,11 +194,40 @@ impl InfoState {
         self.dir_size = Some((0, 0, false));
     }
 
-    pub fn compute_sums(&mut self, path: PathBuf, ctx: &egui::Context) {
+    fn key_of(e: &Entry, algo: Algo) -> String {
+        format!("{}\n{}\n{}\n{:?}", e.path.display(), e.size, e.mtime, algo)
+    }
+
+    /// The checksums of the file for the algorithm chosen, when they were computed already.
+    fn show_known(&mut self, e: &Entry) {
+        self.sum_key = Self::key_of(e, self.sum_algo);
+        self.sums = self.sum_cache.get(&self.sum_key).cloned().unwrap_or_default();
+    }
+
+    /// Another algorithm: a run under way stops, a checksum known is shown.
+    pub fn set_algo(&mut self, algo: Algo, e: &Entry) {
+        self.sum_algo = algo;
+        self.stop_sums();
+        self.show_known(e);
+    }
+
+    pub fn stop_sums(&mut self) {
+        // the thread stops at its next report, nobody hearing it
+        self.sums_rx = None;
+        self.sums_busy = false;
+        self.sum_error = None;
+    }
+
+    pub fn compute_sums(&mut self, e: &Entry, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let c = ctx.clone();
+        let algo = self.sum_algo;
+        self.sum_key = Self::key_of(e, algo);
         self.sums.clear();
+        self.sum_error = None;
+        self.sum_pct = 0.0;
         self.sums_busy = true;
+        let (path, size) = (e.path.clone(), e.size);
         std::thread::spawn(move || {
             use sha1::Digest as _;
             let opened: std::io::Result<Box<dyn Read + Send>> = match crate::vfs::split(&path) {
@@ -140,16 +237,20 @@ impl InfoState {
             let mut f = match opened {
                 Ok(f) => f,
                 Err(e) => {
-                    let _ = tx.send((tr("error").into(), crate::vfs::describe(&e)));
-                    let _ = tx.send(("done".into(), String::new()));
+                    let _ = tx.send(SumMsg::Failed(crate::vfs::describe(&e)));
+                    let _ = tx.send(SumMsg::Done);
+                    c.request_repaint();
                     return;
                 }
             };
-            let mut s256 = sha2::Sha256::new();
-            let mut s1 = sha1::Sha1::new();
-            let mut m5 = md5::Md5::new();
-            let mut x = xxhash_rust::xxh3::Xxh3::new();
+            let on = |a: Algo| algo == a || algo == Algo::All;
+            let mut s256 = on(Algo::Sha256).then(sha2::Sha256::new);
+            let mut s1 = on(Algo::Sha1).then(sha1::Sha1::new);
+            let mut m5 = on(Algo::Md5).then(md5::Md5::new);
+            let mut x = on(Algo::Xxh128).then(xxhash_rust::xxh3::Xxh3::new);
             let mut buf = vec![0u8; 1 << 20];
+            let mut done = 0u64;
+            let mut last = std::time::Instant::now();
             loop {
                 let n = match f.read(&mut buf) {
                     Ok(0) => break,
@@ -157,23 +258,49 @@ impl InfoState {
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => {
                         // a file read halfway has no checksum
-                        let _ = tx.send((tr("error").into(), fsx::describe(&e)));
-                        let _ = tx.send(("done".into(), String::new()));
+                        let _ = tx.send(SumMsg::Failed(fsx::describe(&e)));
+                        let _ = tx.send(SumMsg::Done);
                         c.request_repaint();
                         return;
                     }
                 };
-                s256.update(&buf[..n]);
-                s1.update(&buf[..n]);
-                m5.update(&buf[..n]);
-                x.update(&buf[..n]);
+                let b = &buf[..n];
+                if let Some(h) = &mut s256 {
+                    h.update(b);
+                }
+                if let Some(h) = &mut s1 {
+                    h.update(b);
+                }
+                if let Some(h) = &mut m5 {
+                    h.update(b);
+                }
+                if let Some(h) = &mut x {
+                    h.update(b);
+                }
+                done += n as u64;
+                if last.elapsed().as_millis() > 100 {
+                    last = std::time::Instant::now();
+                    // nobody listens any more (another file, another algorithm, stopped)
+                    if tx.send(SumMsg::Progress(if size == 0 { 0.0 } else { (done as f32 / size as f32).min(1.0) })).is_err() {
+                        return;
+                    }
+                    c.request_repaint();
+                }
             }
             let hex = |b: &[u8]| b.iter().map(|v| format!("{v:02x}")).collect::<String>();
-            let _ = tx.send(("SHA-256".into(), hex(&s256.finalize())));
-            let _ = tx.send(("SHA-1".into(), hex(&s1.finalize())));
-            let _ = tx.send(("MD5".into(), hex(&m5.finalize())));
-            let _ = tx.send(("XXH128".into(), format!("{:032x}", x.digest128())));
-            let _ = tx.send(("done".into(), String::new()));
+            if let Some(h) = s256 {
+                let _ = tx.send(SumMsg::Sum("SHA-256".into(), hex(&h.finalize())));
+            }
+            if let Some(h) = s1 {
+                let _ = tx.send(SumMsg::Sum("SHA-1".into(), hex(&h.finalize())));
+            }
+            if let Some(h) = m5 {
+                let _ = tx.send(SumMsg::Sum("MD5".into(), hex(&h.finalize())));
+            }
+            if let Some(h) = x {
+                let _ = tx.send(SumMsg::Sum("XXH128".into(), format!("{:032x}", h.digest128())));
+            }
+            let _ = tx.send(SumMsg::Done);
             c.request_repaint();
         });
         self.sums_rx = Some(rx);
@@ -304,35 +431,109 @@ impl App {
                         if ui.button(tr("Copy path")).clicked() {
                             ctx.copy_text(crate::vfs::display(&e.path));
                         }
-                        if !e.is_dir_like()
-                            && e.kind == fsx::Kind::File
-                            && !self.info.sums_busy
-                            && self.info.sums.is_empty()
-                            && ui.button(tr("Checksums")).clicked()
-                        {
-                            self.info.compute_sums(e.path.clone(), &ctx);
-                        }
                     });
                     ui.add(egui::Label::new(RichText::new(if crate::vfs::is_remote(&e.path) { crate::vfs::display(&e.path) } else { fsx::tilde(&e.path) }).size(11.5).color(pal.subtle)).wrap());
-                    if self.info.sums_busy {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(tr("Reading the file…"));
-                        });
-                    }
-                    for (algo, sum) in self.info.sums.clone() {
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&algo).color(pal.subtle).size(11.5));
-                            if ui.small_button(tr("copy")).clicked() {
-                                ctx.copy_text(sum.clone());
-                                self.toast(trf("{} copied", &[&algo]), false);
-                            }
-                        });
-                        ui.add(egui::Label::new(RichText::new(&sum).monospace().size(11.0)).wrap());
+                    if !e.is_dir_like() && e.kind == fsx::Kind::File {
+                        self.draw_checksum(ui, &e);
                     }
                     let _ = Vec2::ZERO;
                 });
             });
+    }
+}
+
+impl App {
+    /// rynas's checksum box: the algorithm and Compute, a bar while the file is read, then
+    /// the checksum (a click copies it) and a field to paste another one and compare.
+    fn draw_checksum(&mut self, ui: &mut egui::Ui, e: &Entry) {
+        let pal = self.pal;
+        let ctx = ui.ctx().clone();
+        ui.add_space(8.0);
+        let y = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0, pal.border));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("Checksum")).color(pal.subtle).size(12.5));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.info.sums_busy && self.info.sums.is_empty() && ui.small_button(tr("Compute")).clicked() {
+                    self.info.compute_sums(e, &ctx);
+                }
+                let mut algo = self.info.sum_algo;
+                egui::ComboBox::from_id_salt("sum-algo").selected_text(algo.label()).width(96.0).show_ui(ui, |ui| {
+                    for a in Algo::LIST {
+                        ui.selectable_value(&mut algo, a, a.label());
+                    }
+                });
+                if algo != self.info.sum_algo {
+                    self.info.set_algo(algo, e);
+                }
+            });
+        });
+        if self.info.sums_busy {
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 30.0;
+                ui.add(egui::ProgressBar::new(self.info.sum_pct).desired_width(w).desired_height(4.0).fill(pal.accent));
+                if crate::ui::tool_button(ui, "\u{f0156}", tr("Cancel"), true, false, &pal).clicked() {
+                    self.info.stop_sums();
+                }
+            });
+        }
+        if let Some(err) = &self.info.sum_error {
+            ui.label(RichText::new(err).color(pal.crit).size(12.0));
+        }
+        if self.info.sums.is_empty() {
+            return;
+        }
+        let many = self.info.sums.len() > 1;
+        for (algo, sum) in self.info.sums.clone() {
+            if many {
+                ui.label(RichText::new(&algo).color(pal.subtle).size(11.5));
+            }
+            let r = egui::Frame::NONE
+                .fill(pal.surface2)
+                .stroke(egui::Stroke::new(1.0, pal.border))
+                .corner_radius(7)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(&sum).monospace().size(11.0)).wrap().selectable(false));
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::Copy)
+                .on_hover_text(tr("Copy"));
+            if r.hovered() {
+                ui.painter().rect_stroke(r.rect, 7.0, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+            }
+            if r.clicked() {
+                ctx.copy_text(sum.clone());
+                self.toast(trf("{} copied", &[&algo]), false);
+            }
+        }
+        ui.add(egui::TextEdit::singleline(&mut self.info.sum_cmp).hint_text(tr("Paste a checksum to compare")).font(egui::FontId::monospace(11.5)).desired_width(f32::INFINITY));
+        match verdict(&self.info.sum_cmp, &self.info.sums) {
+            None => {}
+            Some(Ok(algo)) => {
+                let t = if many { trf("Match ({})", &[&algo]) } else { tr("Match").to_string() };
+                ui.label(RichText::new(t).strong().color(pal.ok));
+            }
+            Some(Err(())) => {
+                ui.label(RichText::new(tr("Different")).strong().color(pal.crit));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pasted_checksum_is_compared() {
+        let sums = vec![("SHA-256".to_string(), "ab12".to_string()), ("MD5".to_string(), "ff00".to_string())];
+        assert_eq!(verdict("", &sums), None);
+        assert_eq!(verdict("  AB12  file.iso", &sums), Some(Ok("SHA-256".to_string())));
+        assert_eq!(verdict("ff00", &sums), Some(Ok("MD5".to_string())));
+        assert_eq!(verdict("ff01", &sums), Some(Err(())));
     }
 }
