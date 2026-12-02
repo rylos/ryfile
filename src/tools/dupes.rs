@@ -740,7 +740,7 @@ impl Dupes {
                         let show = egui::Rect::from_center_size(rect.right_center() - Vec2::new(12.0, 0.0), Vec2::new(22.0, 20.0));
                         let sresp = ui.interact(show, ui.scope_id().with(("dup-show", gi, ii)), Sense::click()).on_hover_text(tr("Show in folder"));
                         let ic = if sresp.hovered() { pal.accent } else { pal.muted };
-                        ui.painter().text(show.center(), Align2::CENTER_CENTER, "\u{f0054}", FontId::new(14.0, egui::FontFamily::Name("icons".into())), ic);
+                        crate::widgets::glyph(ui.painter(), show.center(), 14.0, "@forward", ic);
                         let date = super::when(it.mtime);
                         let dg = line(ui, &date, FontId::proportional(11.5), pal.subtle, 200.0, None);
                         let dx = show.left() - 8.0 - dg.size().x;

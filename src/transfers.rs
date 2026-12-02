@@ -47,12 +47,13 @@ fn status_text(p: &Progress) -> String {
 }
 
 impl App {
-    pub fn transfer_indicator(&mut self, ui: &mut egui::Ui) {
+    /// rynas's transfers button in the tab bar (`.xfer-btn`): a 34 px button, the ring of
+    /// the progress of the running transfers around its icon, their number in a badge
+    /// (amber when one waits for an answer or is paused, red when one failed).
+    pub fn transfer_button(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let pal = self.pal;
         let active: Vec<Arc<Job>> = self.jobs.jobs.iter().filter(|j| !j.prog.lock().unwrap().status.finished()).cloned().collect();
-        if active.is_empty() && self.jobs.jobs.is_empty() {
-            return;
-        }
+        let failed = self.jobs.jobs.iter().filter(|j| matches!(j.prog.lock().unwrap().status, Status::Failed(_))).count();
         let (mut done, mut total) = (0u64, 0u64);
         let mut waiting = false;
         for j in &active {
@@ -62,17 +63,40 @@ impl App {
             waiting |= p.conflict.is_some() || p.paused;
         }
         let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(if active.is_empty() { 26.0 } else { 120.0 }, 20.0), Sense::click());
-        let c = Pos2::new(rect.left() + 10.0, rect.center().y);
+        let resp = ui.interact(rect, ui.scope_id().with("xfer-btn"), Sense::click());
         let painter = ui.painter();
-        painter.circle_stroke(c, 7.0, Stroke::new(2.5, pal.bg_sunken));
-        if !active.is_empty() {
-            ring(painter, c, 7.0, frac, if waiting { pal.warn } else { pal.accent });
-            let text = if active.len() > 1 { format!("{} · {:.0}%", active.len(), frac * 100.0) } else { format!("{:.0}%", frac * 100.0) };
-            painter.text(Pos2::new(rect.left() + 22.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.0), pal.muted);
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        if resp.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(8), pal.surface2);
+        }
+        let on = !active.is_empty();
+        let fg = if on {
+            pal.accent
+        } else if resp.hovered() {
+            pal.text
         } else {
-            painter.text(c, Align2::CENTER_CENTER, crate::ui::G_TRANSFER, FontId::new(11.0, egui::FontFamily::Name("icons".into())), pal.subtle);
+            pal.muted
+        };
+        let c = rect.center();
+        if on {
+            painter.circle_stroke(c, 11.7, Stroke::new(2.4, pal.surface3));
+            ring(painter, c, 11.7, frac, pal.accent);
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        crate::widgets::glyph(painter, c, 15.0, crate::ui::G_TRANSFER, fg);
+        let badge = if on {
+            Some((active.len(), if waiting { pal.warn } else { pal.accent }))
+        } else if failed > 0 {
+            Some((failed, pal.crit))
+        } else {
+            None
+        };
+        if let Some((n, bg)) = badge {
+            let text = n.to_string();
+            let g = painter.layout_no_wrap(text, crate::widgets::bold(10.0), pal.on_accent);
+            let w = (g.size().x + 8.0).max(16.0);
+            let b = Rect::from_min_size(Pos2::new(rect.right() - w, rect.top() + 1.0), Vec2::new(w, 16.0));
+            painter.rect_filled(b, CornerRadius::same(8), bg);
+            painter.galley(b.center() - g.size() / 2.0, g, pal.on_accent);
         }
         if resp.on_hover_text(tr("Transfers (Ctrl+J)")).clicked() {
             self.drawer_open = !self.drawer_open;
@@ -305,7 +329,7 @@ fn ring(painter: &egui::Painter, c: Pos2, r: f32, frac: f32, color: Color32) {
             Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
         })
         .collect();
-    painter.add(Shape::line(pts, Stroke::new(2.5, color)));
+    painter.add(Shape::line(pts, Stroke::new(2.4, color)));
 }
 
 /// The speed over time, a point per real sample, skipped stretches dashed.

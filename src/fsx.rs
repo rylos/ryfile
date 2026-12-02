@@ -175,7 +175,6 @@ pub enum SortKey {
 }
 
 /// Natural order: "file2" before "file10", case folded.
-#[cfg(test)]
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut ai, mut bi) = (a.chars().peekable(), b.chars().peekable());
     loop {

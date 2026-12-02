@@ -142,17 +142,17 @@ enum Done {
 }
 
 // the icons of the dialogs' heads (Material Design glyphs of the icon font)
-pub const G_FOLDER_PLUS: &str = "\u{f0b9d}";
-pub const G_FILE_PLUS: &str = "\u{f0eed}";
-pub const G_TRASH: &str = "\u{f0a7a}";
-pub const G_ARCHIVE: &str = "\u{f120e}";
-pub const G_FILTER: &str = "\u{f0233}";
-pub const G_SERVER: &str = "\u{f048b}";
-pub const G_COPY: &str = "\u{f018f}";
-pub const G_MOVE: &str = "\u{f0252}";
-pub const G_OPEN_WITH: &str = "\u{f03cc}";
-pub const G_RENAME: &str = "\u{f0cb6}";
-pub const G_ALERT: &str = "\u{f0026}";
+pub const G_FOLDER_PLUS: &str = "@folderPlus";
+pub const G_FILE_PLUS: &str = "@file";
+pub const G_TRASH: &str = "@trash";
+pub const G_ARCHIVE: &str = "@archive";
+pub const G_FILTER: &str = "@filter";
+pub const G_SERVER: &str = "@server";
+pub const G_COPY: &str = "@copy";
+pub const G_MOVE: &str = "@move";
+pub const G_OPEN_WITH: &str = "@external";
+pub const G_RENAME: &str = "@rename";
+pub const G_ALERT: &str = "@alert";
 
 /// The name field of a dialog, focused on opening with the name (or its stem) selected.
 fn name_field(ui: &mut egui::Ui, pal: &crate::theme::Palette, text: &mut String, fresh: &mut bool, select_stem: bool, hint: &str) -> egui::Response {
@@ -445,7 +445,7 @@ impl App {
                                     if resp.hovered() {
                                         ui.painter().rect_filled(rect, 6, pal.surface2);
                                     }
-                                    ui.painter().text(rect.left_center() + Vec2::new(18.0, 0.0), egui::Align2::CENTER_CENTER, G_OPEN_WITH, widgets::icons(15.0), pal.t_blue);
+                                    widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(18.0, 0.0), 15.0, G_OPEN_WITH, pal.t_blue);
                                     ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), egui::Align2::LEFT_CENTER, &a.name, egui::FontId::proportional(14.0), pal.text);
                                     if resp.on_hover_text(&a.exec).clicked() {
                                         chosen = Some(a.clone());

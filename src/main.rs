@@ -32,6 +32,8 @@ mod icons;
 mod info;
 mod instance;
 mod jobs;
+mod lineicons;
+mod lineicons_data;
 mod media;
 mod menus;
 mod mimeassoc;

@@ -90,12 +90,12 @@ const QL_ICON: Color32 = Color32::from_rgb(0xc9, 0xce, 0xd8);
 const QL_PRE: Color32 = Color32::from_rgb(0x1c, 0x20, 0x27);
 const QL_BORDER: Color32 = Color32::from_rgb(0x2e, 0x34, 0x40);
 
-const G_ZOOM_OUT: &str = "\u{f06ec}";
-const G_ZOOM_IN: &str = "\u{f06ed}";
-const G_FIT: &str = "\u{f0293}";
-const G_EXTERNAL: &str = "\u{f03cc}";
-const G_PREV: &str = "\u{f0141}";
-const G_NEXT: &str = "\u{f0142}";
+const G_ZOOM_OUT: &str = "@zoomOut";
+const G_ZOOM_IN: &str = "@zoomIn";
+const G_FIT: &str = "@fit";
+const G_EXTERNAL: &str = "@external";
+const G_PREV: &str = "@back";
+const G_NEXT: &str = "@forward";
 
 fn icon_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
@@ -107,7 +107,7 @@ fn head_button(ui: &mut egui::Ui, rect: Rect, glyph: &str, tip: &str, id: &str) 
     if r.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(7), Color32::from_white_alpha(20));
     }
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0), if r.hovered() { QL_TEXT } else { QL_ICON });
+    crate::widgets::glyph(ui.painter(), rect.center(), 16.0, glyph, if r.hovered() { QL_TEXT } else { QL_ICON });
     r.clicked()
 }
 
@@ -338,7 +338,7 @@ impl App {
                 let r = Rect::from_center_size(Pos2::new(x, mid), Vec2::new(44.0, 64.0));
                 let resp = ui.interact(r, ui.scope_id().with(("ql-nav", d)), Sense::click());
                 ui.painter().rect_filled(r, CornerRadius::same(10), Color32::from_white_alpha(if resp.hovered() { 36 } else { 15 }));
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(22.0), Color32::WHITE);
+                crate::widgets::glyph(ui.painter(), r.center(), 22.0, glyph, Color32::WHITE);
                 if resp.clicked() {
                     step = d;
                 }

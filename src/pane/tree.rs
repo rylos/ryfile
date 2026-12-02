@@ -6,8 +6,6 @@
 
 use super::*;
 
-const G_CLOSED: &str = "\u{f0142}";
-const G_OPEN: &str = "\u{f0140}";
 
 pub(crate) struct TreeMsg {
     generation: u64,
@@ -205,13 +203,13 @@ impl Pane {
         let state = self.tree.get(&e.path);
         let pal = dc.pal;
         if resp.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(4), pal.surface_hover);
+            ui.painter().rect_filled(r, CornerRadius::same(4), pal.surface3);
         }
         let mut color = if resp.hovered() { pal.text } else { pal.subtle };
         if matches!(state, Some(None)) {
             color = color.gamma_multiply(0.45);
         }
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, if state.is_some() { G_OPEN } else { G_CLOSED }, icon_font(13.0), color);
+        crate::lineicons::paint_turned(ui.painter(), r.center(), 12.0, "chev", color, if state.is_some() { std::f32::consts::FRAC_PI_2 } else { 0.0 });
         let path = e.path.clone();
         let clicked = resp.clicked();
         resp.on_hover_text(if state.is_some() { tr("Collapse") } else { tr("Expand") });

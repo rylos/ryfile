@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The room a folder's icon chosen by hand takes in its crumb of the path bar.
-const CRUMB_ICON: f32 = 18.0;
+const CRUMB_ICON: f32 = 19.0;
 
 /// `a` blended towards `b` by `t`.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -24,213 +24,238 @@ pub fn icon_text(glyph: &str, size: f32, color: Color32) -> RichText {
     RichText::new(glyph).font(FontId::new(size, FontFamily::Name("icons".into()))).color(color)
 }
 
-/// A flat button with a line icon (a glyph of the icon font) and a tooltip.
+/// A flat button with a line icon (a glyph of the icon font) and a tooltip: rynas's
+/// `.icon-btn`.
 pub fn tool_button(ui: &mut egui::Ui, glyph: &str, tip: &str, enabled: bool, active: bool, pal: &crate::theme::Palette) -> egui::Response {
-    let color = if !enabled {
-        pal.subtle.gamma_multiply(0.5)
-    } else if active {
-        pal.accent
-    } else {
-        pal.muted
-    };
-    let b = egui::Button::new(icon_text(glyph, 15.0, color)).frame(false).min_size(Vec2::new(26.0, 24.0));
-    let r = ui.add_enabled(enabled, b).on_hover_text(tip);
-    if r.hovered() && enabled {
-        ui.painter().rect_filled(r.rect, CornerRadius::same(5), pal.surface_hover.gamma_multiply(0.6));
-        ui.painter().text(r.rect.center(), Align2::CENTER_CENTER, glyph, FontId::new(15.0, FontFamily::Name("icons".into())), color);
-    }
-    r
+    crate::widgets::icon_btn(ui, pal, glyph, tip, enabled, active)
+}
+
+/// `tool_button` drawn in `rect` (laid out by hand: the tab bar's buttons sit on its bottom).
+fn tool_button_at(ui: &mut egui::Ui, rect: Rect, glyph: &str, tip: &str, active: bool, pal: &crate::theme::Palette) -> egui::Response {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| tool_button(ui, glyph, tip, true, active, pal)).inner
 }
 
 // Nerd Font glyphs (Material Design and Font Awesome) used by the chrome
-pub const G_BACK: &str = "\u{f004d}";
-pub const G_FWD: &str = "\u{f0054}";
-pub const G_UP: &str = "\u{f005d}";
-pub const G_SEARCH: &str = "\u{f0349}";
-pub const G_LIST: &str = "\u{f0572}";
-pub const G_GRID: &str = "\u{f0570}";
-pub const G_COLUMNS: &str = "\u{f056d}";
-pub const G_FLAT: &str = "\u{f0f59}";
-pub const G_SPLIT: &str = "\u{f0bcc}";
-pub const G_INFO: &str = "\u{f02fd}";
-pub const G_MENU: &str = "\u{f035c}";
-pub const G_PLUS: &str = "\u{f0415}";
-pub const G_CLOSE: &str = "\u{f0156}";
+pub const G_BACK: &str = "@back";
+pub const G_FWD: &str = "@forward";
+pub const G_UP: &str = "@up";
+pub const G_LIST: &str = "@list";
+pub const G_GRID: &str = "@grid";
+pub const G_COLUMNS: &str = "@columns";
+pub const G_FLAT: &str = "@layers";
+pub const G_SPLIT: &str = "@split";
+pub const G_INFO: &str = "@info";
+pub const G_MENU: &str = "@more";
+pub const G_PLUS: &str = "@plus";
+pub const G_CLOSE: &str = "@close";
 pub const G_HOME: &str = "\u{f02dc}";
 pub const G_TRASH_FULL: &str = "\u{f01b4}";
 pub const G_TRASH_EMPTY: &str = "\u{f09e7}";
 pub const G_DRIVE: &str = "\u{f02ca}";
 pub const G_USB: &str = "\u{f0553}";
-pub const G_NET: &str = "\u{f048d}";
-pub const G_PHONE: &str = "\u{f011c}";
-pub const G_EJECT: &str = "\u{f01ea}";
+pub const G_NET: &str = "@server";
+pub const G_PHONE: &str = "@phone";
+pub const G_EJECT: &str = "@eject";
 pub const G_STAR: &str = "\u{f04ce}";
 pub const G_ROOT: &str = "\u{f0a0a}";
-pub const G_TRANSFER: &str = "\u{f04e1}";
-pub const G_SIDEBAR: &str = "\u{f10aa}";
+pub const G_TRANSFER: &str = "@transfers";
+pub const G_SIDEBAR: &str = "@sidebar";
+pub const G_REFRESH: &str = "@refresh";
+pub const G_EYE: &str = "@eye";
+pub const G_CHEVRON: &str = "@chev";
 
 impl App {
+    /// rynas's tab bar: 40 px on the page's background, the tabs standing on its bottom
+    /// line (33 px, rounded on top), the one shown on the surface with an accent bar on
+    /// top; the sidebar button, the + of a new tab; the transfers and the menu on the right.
     pub fn draw_tabbar(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        egui::Panel::top("tabbar").frame(egui::Frame::NONE.fill(pal.surface_nav).inner_margin(egui::Margin::symmetric(6, 4))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if tool_button(ui, G_SIDEBAR, tr("Sidebar (Ctrl+B)"), true, self.cfg.sidebar, &pal).clicked() {
-                    self.cfg.sidebar = !self.cfg.sidebar;
+        egui::Panel::top("tabbar").exact_size(40.0).frame(egui::Frame::NONE.fill(pal.bg)).show(ui, |ui| {
+            let bar = ui.max_rect();
+            ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, pal.border));
+            let btn = |x: f32| Rect::from_min_size(Pos2::new(x, bar.bottom() - 34.0), Vec2::splat(30.0));
+            if tool_button_at(ui, btn(bar.left() + 6.0), G_SIDEBAR, tr("Sidebar (Ctrl+B)"), self.cfg.sidebar, &pal).clicked() {
+                self.cfg.sidebar = !self.cfg.sidebar;
+            }
+            // the right side: the menu, the transfers
+            let menu_r = btn(bar.right() - 8.0 - 30.0);
+            let r = tool_button_at(ui, menu_r, G_MENU, tr("Menu"), false, &pal);
+            egui::Popup::menu(&r).show(|ui| {
+                ui.set_min_width(220.0);
+                if ui.button(tr("Settings…  (Ctrl+,)")).clicked() {
+                    self.settings_open = true;
                 }
-                let mut close = None;
-                let mut select = None;
-                let n = self.tabs.len();
-                let avail = ui.available_width() - 120.0;
-                let tab_w = (avail / n as f32).clamp(60.0, 220.0);
-                for i in 0..n {
-                    let title = self.tabs[i].pane().title();
-                    let (glyph, tint) = match &self.tabs[i].pane().loc {
-                        Loc::Trash => (G_TRASH_FULL, pal.t_blue),
-                        Loc::Dir(p) => {
-                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
-                            // a folder's icon chosen by hand (iconpick.rs)
-                            (crate::icons::dir_glyph(p, auto), crate::icons::dir_color(p, &name, &pal).unwrap_or(pal.t_blue))
-                        }
-                    };
-                    let active = i == self.cur;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 26.0), Sense::click());
-                    let bg = if active {
-                        pal.surface
-                    } else if resp.hovered() {
-                        pal.surface_hover
-                    } else {
-                        pal.surface_nav
-                    };
-                    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-                    if active {
-                        ui.painter()
-                            .line_segment([rect.left_bottom() + Vec2::new(6.0, 0.0), rect.right_bottom() - Vec2::new(6.0, 0.0)], Stroke::new(2.0, pal.accent));
-                    }
-                    let painter = ui.painter_at(rect.shrink2(Vec2::new(4.0, 0.0)));
-                    painter.text(
-                        rect.left_center() + Vec2::new(14.0, 0.0),
-                        Align2::CENTER_CENTER,
-                        glyph,
-                        FontId::new(14.0, FontFamily::Name("icons".into())),
-                        tint,
-                    );
-                    painter.text(
-                        rect.left_center() + Vec2::new(26.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        title,
-                        FontId::proportional(13.0),
-                        if active { pal.text } else { pal.muted },
-                    );
-                    let xr = Rect::from_center_size(rect.right_center() - Vec2::new(13.0, 0.0), Vec2::splat(18.0));
-                    let xresp = ui.interact(xr, ui.scope_id().with(("tabx", i)), Sense::click());
-                    if resp.hovered() || active || xresp.hovered() {
-                        if xresp.hovered() {
-                            ui.painter().rect_filled(xr, CornerRadius::same(4), pal.surface_hover);
-                        }
-                        ui.painter().text(xr.center(), Align2::CENTER_CENTER, G_CLOSE, FontId::new(12.0, FontFamily::Name("icons".into())), pal.subtle);
-                    }
-                    if xresp.clicked() || resp.middle_clicked() {
-                        close = Some(i);
-                    } else if resp.clicked() {
-                        select = Some(i);
-                    }
-                    if let Some(p) = resp.dnd_release_payload::<crate::pane::DragPayload>()
-                        && let Some(d) = self.tabs[i].pane().dir().map(Path::to_path_buf)
-                    {
-                        let mods = ui.input(|i| i.modifiers);
-                        self.drop_items(d, p.paths.clone(), mods);
-                    }
-                    if resp.dnd_hover_payload::<crate::pane::DragPayload>().is_some() {
-                        select = Some(i);
-                    }
-                    resp.on_hover_text(self.tabs[i].pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| tr("Trash").into()));
+                if ui.button(tr("Keyboard shortcuts  (F1)")).clicked() {
+                    self.keys_open = true;
                 }
-                if tool_button(ui, G_PLUS, tr("New tab (Ctrl+T)"), true, false, &pal).clicked() {
-                    self.new_tab_here();
+                ui.separator();
+                if ui.button(if self.cfg.show_hidden { tr("Hide hidden files  (Ctrl+H)") } else { tr("Show hidden files  (Ctrl+H)") }).clicked() {
+                    self.toggle_hidden();
                 }
-                if let Some(i) = select {
-                    self.cur = i;
+                if ui.button(if self.tab().panes.len() == 2 { tr("Single pane  (F3)") } else { tr("Dual pane  (F3)") }).clicked() {
+                    self.toggle_split();
                 }
-                if let Some(i) = close {
-                    self.close_tab(i);
+                if ui.button(tr("Transfers  (Ctrl+J)")).clicked() {
+                    self.drawer_open = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = tool_button(ui, G_MENU, tr("Menu"), true, false, &pal);
-                    egui::Popup::menu(&r).show(|ui| {
-                        ui.set_min_width(220.0);
-                        if ui.button(tr("Settings…  (Ctrl+,)")).clicked() {
-                            self.settings_open = true;
-                        }
-                        if ui.button(tr("Keyboard shortcuts  (F1)")).clicked() {
-                            self.keys_open = true;
-                        }
-                        ui.separator();
-                        if ui.button(if self.cfg.show_hidden { tr("Hide hidden files  (Ctrl+H)") } else { tr("Show hidden files  (Ctrl+H)") }).clicked() {
-                            self.toggle_hidden();
-                        }
-                        if ui.button(if self.tab().panes.len() == 2 { tr("Single pane  (F3)") } else { tr("Dual pane  (F3)") }).clicked() {
-                            self.toggle_split();
-                        }
-                        if ui.button(tr("Transfers  (Ctrl+J)")).clicked() {
-                            self.drawer_open = true;
-                        }
-                        if ui.button(tr("Default applications and file types…")).clicked() {
-                            self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
-                        }
-                        ui.separator();
-                        if ui.button(tr("About ryfile")).clicked() {
-                            self.about_open = true;
-                        }
-                    });
-                    if tool_button(ui, G_INFO, tr("Info panel (Ctrl+I)"), true, self.cfg.info_panel, &pal).clicked() {
-                        self.cfg.info_panel = !self.cfg.info_panel;
-                    }
-                    if tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, self.tab().panes.len() == 2, &pal).clicked() {
-                        self.toggle_split();
-                    }
-                });
+                if ui.button(tr("Default applications and file types…")).clicked() {
+                    self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
+                }
+                ui.separator();
+                if ui.button(tr("About ryfile")).clicked() {
+                    self.about_open = true;
+                }
             });
+            let xfer_r = Rect::from_min_size(Pos2::new(menu_r.left() - 4.0 - 34.0, bar.center().y - 17.0), Vec2::splat(34.0));
+            self.transfer_button(ui, xfer_r);
+            // the tabs, each as wide as its title (90 to 280 px), narrower when they do not fit
+            let left = bar.left() + 6.0 + 30.0 + 4.0;
+            let right = xfer_r.left() - 8.0;
+            let n = self.tabs.len();
+            let font = FontId::proportional(14.0);
+            let mut widths: Vec<f32> = (0..n)
+                .map(|i| {
+                    let t = self.tabs[i].pane().title();
+                    let w = ui.painter().layout_no_wrap(t, font.clone(), pal.text).size().x;
+                    (12.0 + 14.0 + 7.0 + w + 7.0 + 20.0 + 6.0).clamp(90.0, 280.0)
+                })
+                .collect();
+            let room = (right - left - 30.0 - 6.0 - 2.0 * n as f32).max(60.0);
+            let total: f32 = widths.iter().sum();
+            if total > room {
+                let k = room / total;
+                for w in &mut widths {
+                    *w = (*w * k).max(60.0);
+                }
+            }
+            let mut close = None;
+            let mut select = None;
+            let mut x = left;
+            for (i, &tab_w) in widths.iter().enumerate() {
+                let title = self.tabs[i].pane().title();
+                let (glyph, tint) = match &self.tabs[i].pane().loc {
+                    Loc::Trash => (G_TRASH_FULL, pal.t_blue),
+                    Loc::Dir(p) => {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
+                        // a folder's icon chosen by hand (iconpick.rs)
+                        (crate::icons::dir_glyph(p, auto), crate::icons::dir_color(p, &name, &pal).unwrap_or(pal.t_blue))
+                    }
+                };
+                let active = i == self.cur;
+                let h = if active { 34.0 } else { 33.0 };
+                let rect = Rect::from_min_size(Pos2::new(x, bar.bottom() - h), Vec2::new(tab_w, h));
+                x += tab_w + 2.0;
+                let resp = ui.interact(rect, ui.scope_id().with(("tab", i)), Sense::click());
+                let radius = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
+                if active {
+                    ui.painter().rect_filled(rect, radius, pal.surface);
+                    // the border on three sides, open at the bottom
+                    let r = rect.shrink(0.5);
+                    let pts = vec![r.left_bottom() + Vec2::new(0.0, 1.0), r.left_top() + Vec2::new(0.0, 9.0), r.left_top() + Vec2::new(2.6, 2.6), r.left_top() + Vec2::new(9.0, 0.0), r.right_top() - Vec2::new(9.0, 0.0), r.right_top() + Vec2::new(-2.6, 2.6), r.right_top() + Vec2::new(0.0, 9.0), r.right_bottom() + Vec2::new(0.0, 1.0)];
+                    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.0, pal.border)));
+                    let accent = Rect::from_min_max(Pos2::new(rect.left() + 10.0, rect.top() - 1.0), Pos2::new(rect.right() - 10.0, rect.top() + 1.0));
+                    ui.painter().rect_filled(accent, CornerRadius::same(2), pal.accent);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, radius, pal.surface2);
+                }
+                let cy = rect.center().y + if active { 0.5 } else { 0.0 };
+                let painter = ui.painter_at(Rect::from_min_max(rect.min, Pos2::new(rect.right() - 28.0, rect.bottom())));
+                painter.text(Pos2::new(rect.left() + 12.0 + 7.0, cy), Align2::CENTER_CENTER, glyph, crate::widgets::icons(14.0), tint);
+                painter.text(Pos2::new(rect.left() + 12.0 + 14.0 + 7.0, cy), Align2::LEFT_CENTER, title, font.clone(), if active || resp.hovered() { pal.text } else { pal.muted });
+                let xr = Rect::from_center_size(Pos2::new(rect.right() - 6.0 - 10.0, cy), Vec2::splat(20.0));
+                let xresp = ui.interact(xr, ui.scope_id().with(("tabx", i)), Sense::click());
+                if xresp.hovered() {
+                    ui.painter().rect_filled(xr, CornerRadius::same(5), pal.surface3);
+                }
+                let xc = if xresp.hovered() {
+                    pal.text
+                } else if active || resp.hovered() {
+                    pal.subtle
+                } else {
+                    pal.subtle.gamma_multiply(0.6)
+                };
+                crate::widgets::glyph(ui.painter(), xr.center(), 12.0, G_CLOSE, xc);
+                if xresp.clicked() || resp.middle_clicked() {
+                    close = Some(i);
+                } else if resp.clicked() {
+                    select = Some(i);
+                }
+                if let Some(p) = resp.dnd_release_payload::<crate::pane::DragPayload>()
+                    && let Some(d) = self.tabs[i].pane().dir().map(Path::to_path_buf)
+                {
+                    let mods = ui.input(|i| i.modifiers);
+                    self.drop_items(d, p.paths.clone(), mods);
+                }
+                if resp.dnd_hover_payload::<crate::pane::DragPayload>().is_some() {
+                    select = Some(i);
+                }
+                resp.on_hover_text(self.tabs[i].pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| tr("Trash").into()));
+            }
+            if tool_button_at(ui, btn(x + 4.0), G_PLUS, tr("New tab (Ctrl+T)"), false, &pal).clicked() {
+                self.new_tab_here();
+            }
+            if let Some(i) = select {
+                self.cur = i;
+            }
+            if let Some(i) = close {
+                self.close_tab(i);
+            }
         });
     }
 
+    /// rynas's status bar: 26 px, a line above, the faint text at 12 px; the selection in
+    /// bold, the free space of the drive with its usage bar on the right.
     pub fn draw_statusbar(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        egui::Panel::bottom("status").frame(egui::Frame::NONE.fill(pal.surface_nav).inner_margin(egui::Margin::symmetric(10, 3))).show(ui, |ui| {
-            ui.horizontal(|ui| {
+        egui::Panel::bottom("status").exact_size(26.0).frame(egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(12, 0))).show(ui, |ui| {
+            let full = ui.max_rect().expand2(Vec2::new(12.0, 0.0));
+            ui.painter().hline(full.x_range(), full.top() + 0.5, Stroke::new(1.0, pal.border));
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
                 let p = self.pane();
                 let free = p.free;
                 let total = p.visible.len();
-                let mut text = plural(total, "item", "items");
+                let small = |t: &str, c: Color32| RichText::new(t).size(12.0).color(c);
+                if p.loading {
+                    ui.add(egui::Spinner::new().size(12.0).color(pal.subtle));
+                }
+                ui.label(small(&plural(total, "item", "items"), pal.subtle));
                 // only with a selection: a walk over 100k entries per frame otherwise
                 if !p.selected.is_empty() {
                     let (n, bytes) = p.selection_summary();
-                    text = trf("{} selected of {} · {}", &[&n, &text, &fsx::human(bytes)]);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(RichText::new(trf("{} selected", &[&n])).size(12.0).color(pal.muted).family(FontFamily::Name("bold".into())));
+                        ui.label(small(&format!(" · {}", fsx::human(bytes)), pal.subtle));
+                    });
                 }
-                if p.loading {
-                    ui.spinner();
-                }
-                ui.label(RichText::new(text).color(pal.muted).size(12.0));
                 if let Some(e) = &p.error
                     && !p.visible.is_empty()
                 {
-                    ui.label(RichText::new(e).color(pal.warn).size(12.0));
+                    ui.label(small(e, pal.warn));
                 }
                 if p.search.is_some() || p.flat {
-                    ui.label(RichText::new(tr("Esc to go back to the folder")).color(pal.subtle).size(12.0));
+                    ui.label(small(tr("Esc to go back to the folder"), pal.subtle));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     if let Some((free, tot)) = free {
                         let used = 1.0 - free as f32 / tot.max(1) as f32;
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(60.0, 6.0), Sense::hover());
-                        ui.painter().rect_filled(r, CornerRadius::same(3), pal.bg_sunken);
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(70.0, 3.0), Sense::hover());
+                        ui.painter().rect_filled(r, CornerRadius::same(2), pal.surface3);
                         let mut f = r;
-                        f.set_width(r.width() * used);
-                        ui.painter().rect_filled(f, CornerRadius::same(3), if used > 0.9 { pal.crit } else { pal.accent });
-                        ui.label(RichText::new(trf("{} free", &[&fsx::human(free)])).color(pal.subtle).size(12.0));
+                        f.set_width((r.width() * used).max(2.0));
+                        let c = if used > 0.95 {
+                            pal.crit
+                        } else if used > 0.85 {
+                            pal.warn
+                        } else {
+                            pal.accent
+                        };
+                        ui.painter().rect_filled(f, CornerRadius::same(2), c);
+                        ui.label(small(&trf("{} free of {}", &[&fsx::human(free), &fsx::human(tot)]), pal.subtle));
                     }
-                    self.transfer_indicator(ui);
                 });
             });
         });
@@ -240,10 +265,14 @@ impl App {
         let pal = self.pal;
         let ctx = ui.ctx().clone();
         let mut events = Vec::new();
-        // path bar
-        let bar = egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+        // the toolbar (rynas's `.toolbar`): back, forward, up, refresh, the path, the filter,
+        // the views, hidden files, dual pane, info panel
+        let split = self.tabs[tab].panes.len() == 2;
+        let (show_hidden, info_on) = (self.cfg.show_hidden, self.cfg.info_panel);
+        let (mut want_hidden, mut want_split, mut want_info) = (false, false, false);
+        let bar = egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 let p = &mut self.tabs[tab].panes[side];
                 if tool_button(ui, G_BACK, tr("Back (Alt+←)"), p.can_back(), false, &pal).clicked() {
                     p.go_back(&ctx);
@@ -258,12 +287,29 @@ impl App {
                     p.go_up(&ctx);
                     events.push(Event::Focus);
                 }
-                ui.add_space(4.0);
-                let right_w = 178.0 + if p.filter_open { 150.0 } else { 0.0 };
+                if tool_button(ui, G_REFRESH, tr("Refresh (Ctrl+R)"), true, false, &pal).clicked() {
+                    p.reload(&ctx);
+                    events.push(Event::Focus);
+                }
+                // the filter box narrows in two panes and on a narrow window; the path keeps the room
+                let wide = ui.available_width();
+                let filter_w = if split || wide < 700.0 { 110.0 } else { 190.0 };
+                let right_w = filter_w + 4.0 + 120.0 + 4.0 + 3.0 * 34.0 + 4.0;
                 let crumbs_w = (ui.available_width() - right_w).max(80.0);
                 if let Some(text) = &mut p.path_edit {
                     let id = ui.scope_id().with(("path-edit", tab, side));
-                    let r = ui.add_sized([crumbs_w, 24.0], egui::TextEdit::singleline(text).id(id).hint_text(tr("Path")));
+                    // rynas's `.path-input`: the accent border, the page's background, monospace
+                    let bg = ui.painter().add(egui::Shape::Noop);
+                    let edit = egui::TextEdit::singleline(text)
+                        .id(id)
+                        .hint_text(tr("Path"))
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 6)))
+                        .font(FontId::monospace(13.0))
+                        .text_color(pal.text)
+                        .desired_width(crumbs_w - 20.0)
+                        .min_size(Vec2::new(crumbs_w, 30.0));
+                    let r = ui.add(edit);
+                    ui.painter().set(bg, egui::epaint::RectShape::new(r.rect, CornerRadius::same(7), pal.bg, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside));
                     if !r.has_focus() && !r.lost_focus() {
                         r.request_focus();
                         // the whole path selected: typing replaces it
@@ -314,30 +360,49 @@ impl App {
                     self.crumbs(ui, tab, side, crumbs_w, &mut events);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    want_info = tool_button(ui, G_INFO, tr("Info panel (Ctrl+I)"), true, info_on, &pal).clicked();
+                    want_split = tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, split, &pal).clicked();
+                    let (g, tip) = if show_hidden { (G_EYE, tr("Hide hidden files (Ctrl+H)")) } else { (G_EYE, tr("Show hidden files (Ctrl+H)")) };
+                    want_hidden = tool_button(ui, g, tip, true, show_hidden, &pal).clicked();
                     let p = &mut self.tabs[tab].panes[side];
-                    if tool_button(ui, G_FLAT, tr("Flat view: every file of the subfolders (Ctrl+Shift+F)"), p.loc != Loc::Trash, p.flat, &pal).clicked() {
-                        let f = !p.flat;
-                        p.set_flat(f, &ctx);
-                    }
-                    for (view, glyph, tip) in [(ViewMode::Columns, G_COLUMNS, tr("Columns (Ctrl+3)")), (ViewMode::Grid, G_GRID, tr("Grid (Ctrl+2)")), (ViewMode::List, G_LIST, tr("List (Ctrl+1)"))] {
-                        if tool_button(ui, glyph, tip, true, p.view == view, &pal).clicked() {
-                            p.set_view(view, &self.cfg, &ctx);
+                    // the views and the flat view, one segmented control (rynas's `.seg.views`)
+                    let flat_ok = p.loc != Loc::Trash;
+                    let items = [
+                        (G_LIST, tr("List (Ctrl+1)"), p.view == ViewMode::List),
+                        (G_GRID, tr("Grid (Ctrl+2)"), p.view == ViewMode::Grid),
+                        (G_COLUMNS, tr("Columns (Ctrl+3)"), p.view == ViewMode::Columns),
+                        (G_FLAT, tr("Flat view: every file of the subfolders (Ctrl+Shift+F)"), p.flat),
+                    ];
+                    // laid out right to left: the control's own left-to-right child
+                    let seg = ui.allocate_ui_with_layout(Vec2::new(120.0, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| crate::widgets::icon_seg(ui, &pal, &items)).inner;
+                    match seg {
+                        Some(0) => p.set_view(ViewMode::List, &self.cfg, &ctx),
+                        Some(1) => p.set_view(ViewMode::Grid, &self.cfg, &ctx),
+                        Some(2) => p.set_view(ViewMode::Columns, &self.cfg, &ctx),
+                        Some(3) if flat_ok => {
+                            let f = !p.flat;
+                            p.set_flat(f, &ctx);
                         }
+                        _ => {}
                     }
-                    if tool_button(ui, G_SEARCH, tr("Filter (Ctrl+F) · Enter searches the subfolders"), true, p.filter_open, &pal).clicked() {
-                        p.filter_open = !p.filter_open;
-                        p.filter_focus = p.filter_open;
-                        if !p.filter_open {
-                            p.filter.clear();
-                            let cfg = self.cfg.clone();
-                            self.tabs[tab].panes[side].refresh(&cfg);
-                        }
-                    }
+                    // the filter box (rynas's `.filter-box`): always there, typed into to filter
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(filter_w, 30.0), Sense::click());
                     let p = &mut self.tabs[tab].panes[side];
+                    let id = ui.scope_id().with(("filter", tab, side));
+                    let focused_box = ui.memory(|m| m.has_focus(id));
+                    ui.painter().rect(rect, CornerRadius::same(7), pal.surface2, Stroke::new(1.0, if focused_box { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+                    crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(16.0, 0.0), 16.0, "@filter", if focused_box { pal.text } else { pal.muted });
+                    let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(if p.filter_open { 24.0 } else { 6.0 }, 0.0));
                     if p.filter_open {
-                        let id = ui.scope_id().with(("filter", tab, side));
-                        let r = ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut p.filter).id(id).hint_text(tr("Filter · ⏎ search")));
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                        let edit = egui::TextEdit::singleline(&mut p.filter)
+                            .id(id)
+                            .frame(egui::Frame::NONE)
+                            .hint_text(crate::widgets::placeholder(&pal, tr("Filter · ⏎ search")))
+                            .desired_width(text_rect.width())
+                            .font(FontId::proportional(14.0));
+                        let r = child.add(edit);
                         if p.filter_focus {
                             r.request_focus();
                             p.filter_focus = false;
@@ -356,19 +421,44 @@ impl App {
                                 p.set_search(Some(q), &ctx);
                             }
                         }
+                        // closes the filter, as Esc does
+                        let xr = Rect::from_center_size(Pos2::new(rect.right() - 13.0, rect.center().y), Vec2::splat(18.0));
+                        let xresp = ui.interact(xr, id.with("clear"), Sense::click()).on_hover_text(tr("Close the filter (Esc)"));
+                        if xresp.hovered() {
+                            ui.painter().rect_filled(xr, CornerRadius::same(4), pal.surface3);
+                        }
+                        crate::widgets::glyph(ui.painter(), xr.center(), 12.0, G_CLOSE, if xresp.hovered() { pal.text } else { pal.subtle });
+                        if xresp.clicked() {
+                            p.filter_open = false;
+                            p.filter.clear();
+                            let cfg = self.cfg.clone();
+                            self.tabs[tab].panes[side].refresh(&cfg);
+                        }
+                    } else {
+                        ui.painter().with_clip_rect(text_rect).text(text_rect.left_center(), Align2::LEFT_CENTER, tr("Filter"), FontId::proportional(14.0), pal.subtle);
+                        if resp.on_hover_text(tr("Filter (Ctrl+F) · Enter searches the subfolders")).clicked() {
+                            p.filter_open = true;
+                            p.filter_focus = true;
+                        }
                     }
                 });
             });
         });
+        if want_info {
+            self.cfg.info_panel = !self.cfg.info_panel;
+        }
+        if want_split {
+            self.toggle_split();
+        }
+        if want_hidden {
+            self.toggle_hidden();
+        }
         // any click in the path bar (filter, view buttons) makes this pane the focused one
         if ui.input(|i| i.pointer.any_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| bar.response.rect.contains(p)) {
             events.push(Event::Focus);
         }
         let line = ui.available_rect_before_wrap();
-        ui.painter().line_segment(
-            [line.left_top(), line.right_top()],
-            Stroke::new(1.0, if focused && self.tabs[tab].panes.len() > 1 { pal.accent.gamma_multiply(0.6) } else { pal.border }),
-        );
+        ui.painter().hline(line.x_range(), line.top() + 0.5, Stroke::new(1.0, pal.border));
         let mut dc = DrawCtx { cfg: &self.cfg, pal: &self.pal, thumbs: &mut self.thumbs, focused, cut: &self.cut_set };
         let pane = &mut self.tabs[tab].panes[side];
         if pane.view == ViewMode::Grid {
@@ -381,20 +471,25 @@ impl App {
         events
     }
 
+    /// The path as rynas's crumbs: a rounded field on the raised surface, each folder a
+    /// button (muted, the last one bold in the text colour), a chevron between them, the
+    /// first one with its icon; a click on the field types a path.
     fn crumbs(&mut self, ui: &mut egui::Ui, tab: usize, side: usize, width: f32, events: &mut Vec<Event>) {
         let pal = self.pal;
         let ctx = ui.ctx().clone();
+        let split_focus = self.tabs[tab].panes.len() == 2 && self.tab().focus == side && tab == self.cur;
         let p = &self.tabs[tab].panes[side];
-        let mut parts: Vec<(String, PathBuf)> = Vec::new();
+        // (label, path, icon of the first crumb)
+        let mut parts: Vec<(String, PathBuf, Option<&str>)> = Vec::new();
         match &p.loc {
-            Loc::Trash => parts.push((tr("Trash").into(), PathBuf::new())),
+            Loc::Trash => parts.push((tr("Trash").into(), PathBuf::new(), Some(G_TRASH_FULL))),
             Loc::Dir(d) if crate::vfs::is_remote(d) => {
                 if let Some((id, rest)) = crate::vfs::split(d) {
                     let mut acc = crate::conns::join(&id, &[]);
-                    parts.push((crate::vfs::conn_name(d).unwrap_or_default(), acc.clone()));
+                    parts.push((crate::vfs::conn_name(d).unwrap_or_default(), acc.clone(), Some(G_NET)));
                     for s in rest {
                         acc.push(&s);
-                        parts.push((s, acc.clone()));
+                        parts.push((s, acc.clone(), None));
                     }
                 }
             }
@@ -403,10 +498,10 @@ impl App {
                 let mut acc = PathBuf::new();
                 let (start, rest) = if d.starts_with(&home) { (Some(home.clone()), d.strip_prefix(&home).unwrap().to_path_buf()) } else { (None, d.clone()) };
                 if let Some(h) = start {
-                    parts.push(("~".into(), h.clone()));
+                    parts.push((tr("Home").into(), h.clone(), Some(G_HOME)));
                     acc = h;
                 } else {
-                    parts.push(("/".into(), PathBuf::from("/")));
+                    parts.push((tr("Root").into(), PathBuf::from("/"), Some(G_ROOT)));
                     acc.push("/");
                 }
                 for c in rest.components() {
@@ -415,66 +510,81 @@ impl App {
                         continue;
                     }
                     acc.push(&s);
-                    parts.push((s, acc.clone()));
+                    parts.push((s, acc.clone(), None));
                 }
             }
         }
         if let Some(q) = &p.search {
-            parts.push((format!("🔍 {q}"), PathBuf::new()));
+            parts.push((format!("\u{f0349} {q}"), PathBuf::new(), None));
         } else if p.flat {
-            parts.push((tr("all files").into(), PathBuf::new()));
+            parts.push((tr("all files").into(), PathBuf::new(), None));
         }
-        let (rect, bg) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
-        ui.painter().rect_filled(rect, CornerRadius::same(6), pal.bg_sunken.gamma_multiply(0.6));
+        let (rect, bg) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+        ui.painter().rect(rect, CornerRadius::same(7), pal.surface2, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        if split_focus {
+            // the pane the keys go to, in two panes (rynas's inset accent line)
+            let l = Rect::from_min_max(Pos2::new(rect.left() + 1.0, rect.bottom() - 3.0), Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0));
+            ui.painter().rect_filled(l, CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, pal.accent);
+        }
         if bg.clicked() {
             let p = &mut self.tabs[tab].panes[side];
             p.path_edit = Some(p.dir().map(crate::vfs::display).unwrap_or_default());
             events.push(Event::Focus);
             return;
         }
-        // from the right: the last crumbs that fit
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(14.0);
+        let bold = crate::widgets::bold(14.0);
+        let last = parts.len() - 1;
+        // a crumb's width: 6 px of padding each side, its icon (and a hand-picked one) and label
         let widths: Vec<f32> = parts
             .iter()
-            .map(|(s, p)| {
-                let icon = if !p.as_os_str().is_empty() && crate::iconpick::lookup(p, s).is_some() { CRUMB_ICON } else { 0.0 };
-                ui.painter().layout_no_wrap(s.clone(), font.clone(), pal.text).size().x + 14.0 + icon
+            .enumerate()
+            .map(|(i, (s, p, icon))| {
+                let f = if i == last { bold.clone() } else { font.clone() };
+                let mut w = ui.painter().layout_no_wrap(s.clone(), f, pal.text).size().x + 12.0;
+                if icon.is_some() || (!p.as_os_str().is_empty() && crate::iconpick::lookup(p, s).is_some()) {
+                    w += CRUMB_ICON;
+                }
+                w
             })
             .collect();
+        // from the right: the last crumbs that fit, a chevron (16 px) between them
         let mut first = parts.len();
         let mut used = 8.0;
-        while first > 0 && used + widths[first - 1] + 12.0 < width {
+        while first > 0 && used + widths[first - 1] + 24.0 < width {
             first -= 1;
-            used += widths[first] + 10.0;
+            used += widths[first] + 16.0;
         }
-        let mut x = rect.left() + 6.0;
+        let mut x = rect.left() + 4.0;
         if first > 0 {
-            ui.painter().text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, "…", font.clone(), pal.subtle);
-            x += 14.0;
+            ui.painter().text(Pos2::new(x + 4.0, rect.center().y), Align2::LEFT_CENTER, "…", font.clone(), pal.subtle);
+            x += 18.0;
         }
-        let last = parts.len() - 1;
         let mut go = None;
-        for (i, (label, path)) in parts.iter().enumerate().skip(first) {
+        for (i, (label, path, icon)) in parts.iter().enumerate().skip(first) {
             let w = widths[i];
-            let r = Rect::from_min_size(Pos2::new(x, rect.top() + 2.0), Vec2::new(w, 20.0));
+            let r = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(w, 24.0));
             let resp = ui.interact(r, ui.scope_id().with(("crumb", tab, side, i)), Sense::click());
             let drop_ok = !path.as_os_str().is_empty() && resp.dnd_hover_payload::<crate::pane::DragPayload>().is_some();
-            if resp.hovered() || drop_ok {
-                ui.painter().rect_filled(r, CornerRadius::same(4), if drop_ok { pal.accent.gamma_multiply(0.35) } else { pal.surface_hover });
+            if drop_ok {
+                ui.painter().rect(r, CornerRadius::same(5), pal.accent_soft(), Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same(5), pal.surface3);
             }
-            let color = if i == last { pal.text } else { pal.t_blue };
-            match crate::iconpick::lookup(path, label) {
-                Some((g, c)) if !path.as_os_str().is_empty() => {
-                    let g = g.unwrap_or_else(|| crate::icons::folder_glyph(label));
-                    let ic = c.map(|c| c.color(&pal)).unwrap_or(pal.t_blue);
-                    let icon_font = FontId::new(13.0, FontFamily::Name("icons".into()));
-                    ui.painter().text(Pos2::new(r.left() + 7.0 + CRUMB_ICON / 2.0 - 2.0, r.center().y), Align2::CENTER_CENTER, g, icon_font, ic);
-                    ui.painter().text(Pos2::new(r.left() + 7.0 + CRUMB_ICON, r.center().y), Align2::LEFT_CENTER, label, font.clone(), color);
-                }
-                _ => {
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font.clone(), color);
-                }
+            let color = if i == last || resp.hovered() { pal.text } else { pal.muted };
+            let f = if i == last { bold.clone() } else { font.clone() };
+            let picked = if path.as_os_str().is_empty() { None } else { crate::iconpick::lookup(path, label) };
+            let glyph = match (picked, icon) {
+                (Some((g, c)), _) => Some((g.or(*icon).unwrap_or_else(|| crate::icons::folder_glyph(label)), c.map(|c| c.color(&pal)).unwrap_or(pal.t_blue))),
+                (None, Some(g)) => Some((*g, pal.t_blue)),
+                _ => None,
+            };
+            let mut tx = r.left() + 6.0;
+            if let Some((g, c)) = glyph {
+                crate::widgets::glyph(ui.painter(), Pos2::new(tx + 7.0, r.center().y), 14.0, g, c);
+                tx += CRUMB_ICON;
             }
+            ui.painter().text(Pos2::new(tx, r.center().y), Align2::LEFT_CENTER, label, f, color);
             if resp.clicked() && !path.as_os_str().is_empty() {
                 go = Some(path.clone());
             }
@@ -485,8 +595,8 @@ impl App {
             }
             x += w;
             if i < last {
-                ui.painter().text(Pos2::new(x + 1.0, rect.center().y), Align2::CENTER_CENTER, "›", font.clone(), pal.subtle);
-                x += 10.0;
+                crate::widgets::glyph(ui.painter(), Pos2::new(x + 8.0, rect.center().y), 12.0, G_CHEVRON, pal.subtle);
+                x += 16.0;
             }
         }
         if let Some(path) = go {
@@ -530,7 +640,7 @@ impl App {
                     let icon = menu_icon(label);
                     if !icon.is_empty() {
                         let ic = if danger { pal.crit } else if hot { pal.text } else { pal.muted };
-                        ui.painter().text(rect.left_center() + Vec2::new(19.0, 0.0), Align2::CENTER_CENTER, icon, FontId::new(15.0, FontFamily::Name("icons".into())), ic);
+                        crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(19.0, 0.0), 16.0, icon, ic);
                     }
                     // the label stays English for the icon and the colour: translated only here
                     let text = labels.get(label).map(String::as_str).unwrap_or_else(|| tr(label));
@@ -890,56 +1000,56 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
 /// The context menu rows and their icons (the glyphs rynas's menus show). The rows are
 /// named by their English label, translated only where the row is drawn.
 pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
-    ("Open", "\u{f0142}"),
-    ("Open in new tab", "\u{f0415}"),
-    ("Open in the other pane", "\u{f0bcc}"),
-    ("Open with…", "\u{f03cc}"),
-    ("Edit", "\u{f03ed}"),
-    ("Quick preview", "\u{f06d0}"),
-    ("Cut", "\u{f0190}"),
-    ("Copy", "\u{f018f}"),
-    ("Copy to other pane", "\u{f018f}"),
-    ("Copy to…", "\u{f018f}"),
-    ("Paste", "\u{f0192}"),
-    ("Paste into folder", "\u{f0192}"),
-    ("Paste with verification", "\u{f0cc8}"),
-    ("Move to other pane", "\u{f0054}"),
-    ("Move to…", "\u{f0054}"),
-    ("Choose folder…", "\u{f0252}"),
-    ("Copy path", "\u{f0339}"),
-    ("Copy folder path", "\u{f0339}"),
-    ("Rename…", "\u{f0cb6}"),
-    ("Rename all…", "\u{f0cb6}"),
-    ("Compress…", "\u{f120e}"),
-    ("Copy with verification to…", "\u{f0cc8}"),
-    ("Move with verification to…", "\u{f0cc8}"),
-    ("Copy network path", "\u{f048d}"),
-    ("Copy smb:// address", "\u{f0339}"),
-    ("Find duplicates…", "\u{f018f}"),
-    ("Synchronize folders…", "\u{f0450}"),
-    ("Extract here", "\u{f03d5}"),
-    ("Extract to folder", "\u{f03d5}"),
-    ("Add to favorites", "\u{f04d2}"),
-    ("Remove from favorites", "\u{f04d2}"),
-    ("Analyze space", "\u{f07af}"),
-    ("Compute size", "\u{f02ca}"),
-    ("Change icon…", "\u{f03d8}"),
+    ("Open", "@forward"),
+    ("Open in new tab", "@plus"),
+    ("Open in the other pane", "@split"),
+    ("Open with…", "@external"),
+    ("Edit", "@rename"),
+    ("Quick preview", "@eye"),
+    ("Cut", "@cut"),
+    ("Copy", "@copy"),
+    ("Copy to other pane", "@copy"),
+    ("Copy to…", "@copy"),
+    ("Paste", "@paste"),
+    ("Paste into folder", "@paste"),
+    ("Paste with verification", "@shield"),
+    ("Move to other pane", "@move"),
+    ("Move to…", "@move"),
+    ("Choose folder…", "@move"),
+    ("Copy path", "@link"),
+    ("Copy folder path", "@link"),
+    ("Rename…", "@rename"),
+    ("Rename all…", "@rename"),
+    ("Compress…", "@archive"),
+    ("Copy with verification to…", "@shield"),
+    ("Move with verification to…", "@shield"),
+    ("Copy network path", "@link"),
+    ("Copy smb:// address", "@link"),
+    ("Find duplicates…", "@copy"),
+    ("Synchronize folders…", "@refresh"),
+    ("Extract here", "@archive"),
+    ("Extract to folder", "@archive"),
+    ("Add to favorites", "@star"),
+    ("Remove from favorites", "@star"),
+    ("Analyze space", "@pie"),
+    ("Compute size", "@drive"),
+    ("Change icon…", "@palette"),
     ("Open terminal here", "\u{f018d}"),
-    ("Properties", "\u{f02fd}"),
-    ("Move to trash", "\u{f0a7a}"),
-    ("Delete permanently", "\u{f0a7a}"),
-    ("Empty the trash", "\u{f0a7a}"),
-    ("Restore", "\u{f099b}"),
-    ("New folder…", "\u{f0b9d}"),
-    ("New file…", "\u{f0eed}"),
+    ("Properties", "@info"),
+    ("Move to trash", "@trash"),
+    ("Delete permanently", "@trash"),
+    ("Empty the trash", "@trash"),
+    ("Restore", "@undo"),
+    ("New folder…", "@folderPlus"),
+    ("New file…", "@file"),
     ("Select all", "\u{f0486}"),
     ("Invert selection", "\u{f0487}"),
-    ("Sort by", "\u{f04ba}"),
-    ("Compute folder sizes", "\u{f02ca}"),
-    ("Select by pattern…", "\u{f0233}"),
-    ("Show hidden files", "\u{f06d0}"),
-    ("Hide hidden files", "\u{f06d1}"),
-    ("Reload", "\u{f0450}"),
+    ("Sort by", "@sort"),
+    ("Compute folder sizes", "@drive"),
+    ("Select by pattern…", "@filter"),
+    ("Show hidden files", "@eye"),
+    ("Hide hidden files", "@eyeOff"),
+    ("Reload", "@refresh"),
 ];
 
 /// The icon of a context menu row, by its English label.

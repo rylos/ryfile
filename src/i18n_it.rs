@@ -850,4 +850,18 @@ pub static IT: &[(&str, &str)] = &[
     ("digits", "cifre"),
     ("Before", "Prima"),
     ("After", "Dopo"),
+    // the sidebar, the toolbar and the status bar in rynas's look
+    ("Close the filter (Esc)", "Chiudi il filtro (Esc)"),
+    ("Connections", "Connessioni"),
+    ("Ctrl+D adds the open folder", "Ctrl+D aggiunge la cartella aperta"),
+    ("Filter", "Filtra"),
+    ("{} free of {}", "{} liberi di {}"),
+    ("Hide hidden files (Ctrl+H)", "Nascondi i file nascosti (Ctrl+H)"),
+    ("Show hidden files (Ctrl+H)", "Mostra i file nascosti (Ctrl+H)"),
+    ("not available", "non disponibile"),
+    ("not mounted", "non montato"),
+    ("Refresh (Ctrl+R)", "Aggiorna (Ctrl+R)"),
+    ("{} selected", "{} selezionati"),
+    ("SMB or SFTP servers: \\\\server in the path bar, or the +", "Server SMB o SFTP: \\\\server nel percorso, o il +"),
+    ("Subfolders", "Sottocartelle"),
 ];

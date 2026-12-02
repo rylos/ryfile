@@ -218,7 +218,7 @@ impl App {
                         ui.painter().rect_filled(rect, egui::CornerRadius::same(6), pal.sel);
                     }
                     if on {
-                        ui.painter().text(rect.left_center() + egui::vec2(16.0, 0.0), egui::Align2::CENTER_CENTER, "\u{f012c}", egui::FontId::new(14.0, egui::FontFamily::Name("icons".into())), pal.accent);
+                        crate::widgets::glyph(ui.painter(), rect.left_center() + egui::vec2(16.0, 0.0), 14.0, "@check", pal.accent);
                     }
                     ui.painter().text(rect.left_center() + egui::vec2(34.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), pal.text);
                     if !mark.is_empty() {
@@ -268,10 +268,9 @@ impl App {
         if hot || open {
             painter.rect_filled(row, egui::CornerRadius::same(6), pal.sel);
         }
-        let icons = egui::FontId::new(15.0, egui::FontFamily::Name("icons".into()));
-        painter.text(row.left_center() + egui::vec2(19.0, 0.0), egui::Align2::CENTER_CENTER, "\u{f04ba}", icons.clone(), if hot { pal.text } else { pal.muted });
+        crate::widgets::glyph(&painter, row.left_center() + egui::vec2(19.0, 0.0), 16.0, "@sort", if hot { pal.text } else { pal.muted });
         painter.text(row.left_center() + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, tr("Sort by"), egui::FontId::proportional(14.0), pal.text);
-        painter.text(row.right_center() - egui::vec2(12.0, 0.0), egui::Align2::CENTER_CENTER, "\u{f0142}", egui::FontId::new(13.0, egui::FontFamily::Name("icons".into())), pal.subtle);
+        crate::widgets::glyph(&painter, row.right_center() - egui::vec2(12.0, 0.0), 13.0, "@chev", pal.subtle);
         self.sort_submenu(ctx, row, hot)
     }
 

@@ -116,7 +116,7 @@ pub fn seg_sized<T: PartialEq + Clone>(ui: &mut egui::Ui, pal: &Palette, value: 
 }
 
 /// An item of a dialog's side navigation: an icon and a label, filled when chosen.
-pub fn nav(ui: &mut egui::Ui, pal: &Palette, glyph: &str, label: &str, on: bool) -> bool {
+pub fn nav(ui: &mut egui::Ui, pal: &Palette, glyph_name: &str, label: &str, on: bool) -> bool {
     let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
     if on {
         ui.painter().rect_filled(rect, CornerRadius::same(7), pal.accent_soft());
@@ -124,7 +124,7 @@ pub fn nav(ui: &mut egui::Ui, pal: &Palette, glyph: &str, label: &str, on: bool)
         ui.painter().rect_filled(rect, CornerRadius::same(7), pal.surface2);
     }
     let fg = if on || r.hovered() { pal.text } else { pal.muted };
-    ui.painter().text(rect.left_center() + Vec2::new(18.0, 0.0), Align2::CENTER_CENTER, glyph, FontId::new(15.0, FontFamily::Name("icons".into())), fg);
+    glyph(ui.painter(), rect.left_center() + Vec2::new(18.0, 0.0), 15.0, glyph_name, fg);
     ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), fg);
     r.clicked()
 }
@@ -142,6 +142,19 @@ pub fn title(ui: &mut egui::Ui, pal: &Palette, text: &str) {
 /// The icon font at `size`.
 pub fn icons(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+/// Paints a glyph `size` px around `center`: one of rynas's line icons when written
+/// `@name` (lineicons.rs), else a glyph of the icon font.
+pub fn glyph(painter: &egui::Painter, center: Pos2, size: f32, glyph: &str, color: Color32) {
+    match glyph.strip_prefix('@') {
+        Some(name) => {
+            crate::lineicons::paint(painter, center, size, name, color);
+        }
+        None => {
+            painter.text(center, Align2::CENTER_CENTER, glyph, icons(size), color);
+        }
+    }
 }
 
 /// Inter at 600, rynas's bold (titles, buttons, the last crumb).
@@ -210,7 +223,7 @@ pub fn modal<R>(ctx: &egui::Context, id: egui::Id, pal: &Palette, width: f32, ad
 }
 
 /// The icon tile of a dialog's head (`.dlg-icon`): 36 px, 10 px corners, the soft accent.
-pub fn icon_tile(ui: &mut egui::Ui, pal: &Palette, glyph: &str, tone: Tone, size: f32) {
+pub fn icon_tile(ui: &mut egui::Ui, pal: &Palette, glyph_name: &str, tone: Tone, size: f32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let (bg, fg) = match tone {
         Tone::Accent => (pal.accent_soft(), pal.accent),
@@ -218,7 +231,7 @@ pub fn icon_tile(ui: &mut egui::Ui, pal: &Palette, glyph: &str, tone: Tone, size
     };
     let radius = if size >= 34.0 { 10 } else { 8 };
     ui.painter().rect_filled(r, CornerRadius::same(radius), bg);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icons(size * 0.53), fg);
+    glyph(ui.painter(), r.center(), size * 0.53, glyph_name, fg);
 }
 
 /// A dialog's head (`.dlg-head`): the icon tile and the title.
@@ -390,7 +403,7 @@ pub fn btn(ui: &mut egui::Ui, pal: &Palette, glyph: Option<&str>, label: &str, k
     ui.painter().rect(rect, CornerRadius::same(7), fill, Stroke::new(1.0, border), StrokeKind::Inside);
     let mut x = rect.left() + 1.0 + pad;
     if let Some(gl) = glyph {
-        ui.painter().text(Pos2::new(x + (size + 2.0) / 2.0, rect.center().y), Align2::CENTER_CENTER, gl, icons(size + 2.0), fg);
+        self::glyph(ui.painter(), Pos2::new(x + (size + 2.0) / 2.0, rect.center().y), size + 2.0, gl, fg);
         x += icon_w;
     }
     ui.painter().galley(Pos2::new(x, rect.center().y - g.size().y / 2.0), g, fg);
@@ -404,7 +417,7 @@ pub fn icon_btn(ui: &mut egui::Ui, pal: &Palette, glyph: &str, tip: &str, enable
 }
 
 /// `icon_btn` `side` px square.
-pub fn icon_btn_sized(ui: &mut egui::Ui, pal: &Palette, glyph: &str, tip: &str, enabled: bool, on: bool, side: f32) -> egui::Response {
+pub fn icon_btn_sized(ui: &mut egui::Ui, pal: &Palette, glyph_name: &str, tip: &str, enabled: bool, on: bool, side: f32) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(side), if enabled { Sense::click() } else { Sense::hover() });
     let hot = enabled && r.hovered();
     let mut fg = if on {
@@ -422,7 +435,7 @@ pub fn icon_btn_sized(ui: &mut egui::Ui, pal: &Palette, glyph: &str, tip: &str, 
     if !enabled {
         fg = fg.gamma_multiply(0.35);
     }
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icons(16.0), fg);
+    glyph(ui.painter(), rect.center(), 16.0, glyph_name, fg);
     if tip.is_empty() { r } else { r.on_hover_text(tip) }
 }
 
@@ -434,7 +447,7 @@ pub fn icon_seg(ui: &mut egui::Ui, pal: &Palette, items: &[(&str, &str, bool)]) 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(bw * items.len() as f32, h), Sense::hover());
     ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, pal.border), StrokeKind::Inside);
     let mut clicked = None;
-    for (i, (glyph, tip, on)) in items.iter().enumerate() {
+    for (i, (g, tip, on)) in items.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(rect.left() + bw * i as f32, rect.top()), Vec2::new(bw, h));
         let resp = ui.interact(r, ui.scope_id().with(("icon-seg", i)), Sense::click()).on_hover_text(*tip);
         let radius = if i == 0 {
@@ -459,7 +472,7 @@ pub fn icon_seg(ui: &mut egui::Ui, pal: &Palette, items: &[(&str, &str, bool)]) 
         } else {
             pal.muted
         };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, *glyph, icons(16.0), fg);
+        glyph(ui.painter(), r.center(), 16.0, g, fg);
         if resp.clicked() {
             clicked = Some(i);
         }

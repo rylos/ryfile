@@ -122,6 +122,7 @@ pub struct App {
     pub bg_tx: std::sync::mpsc::Sender<BgDone>,
     pub fav_ok: std::collections::HashMap<PathBuf, bool>,
     pub usage: std::collections::HashMap<PathBuf, (u64, u64)>,
+    pub side_tree: crate::sidebar::SideTree,
 }
 
 /// What the sidebar shows, read off the interface thread.
@@ -208,6 +209,7 @@ impl App {
             bg_tx,
             fav_ok: Default::default(),
             usage: Default::default(),
+            side_tree: Default::default(),
             cfg,
         };
         app.limit = app.cfg.speed_limit;
@@ -885,6 +887,11 @@ impl App {
                 {
                     usage.insert(m.clone(), u);
                 }
+            }
+            // the home folder's drive: the free space in the title of the places
+            let home = fsx::home();
+            if let Some(u) = fsx::space(&home) {
+                usage.insert(home, u);
             }
             let bookmarks = crate::config::gtk_bookmarks();
             let fav_ok = favorites.iter().chain(bookmarks.iter().map(|(p, _)| p)).map(|p| (p.clone(), p.is_dir())).collect();

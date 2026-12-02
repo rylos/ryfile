@@ -20,11 +20,11 @@ pub enum Page {
 }
 
 const PAGES: &[(Page, &str, &str)] = &[
-    (Page::Look, "\u{f03d8}", mark("Appearance")),
-    (Page::List, "\u{f0279}", mark("List")),
-    (Page::Behavior, "\u{f0493}", mark("Behavior")),
-    (Page::Transfers, "\u{f04e1}", mark("Transfers")),
-    (Page::Keys, "\u{f030c}", mark("Shortcuts")),
+    (Page::Look, "@palette", mark("Appearance")),
+    (Page::List, "@list", mark("List")),
+    (Page::Behavior, "@settings", mark("Behavior")),
+    (Page::Transfers, "@transfers", mark("Transfers")),
+    (Page::Keys, "@keyboard", mark("Shortcuts")),
 ];
 
 /// The speed limits offered for new transfers.
@@ -84,7 +84,7 @@ impl App {
                     ui.add_space(18.0);
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::same(10), pal.accent.gamma_multiply(0.18));
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "\u{f0493}", FontId::new(19.0, FontFamily::Name("icons".into())), pal.accent);
+                    crate::widgets::glyph(ui.painter(), r.center(), 19.0, "@settings", pal.accent);
                     ui.add_space(4.0);
                     ui.label(RichText::new(tr("Settings")).font(FontId::new(16.0, FontFamily::Name("bold".into()))).color(pal.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
