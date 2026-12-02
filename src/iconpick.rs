@@ -331,7 +331,7 @@ impl IconPick {
         let area = egui::Area::new(egui::Id::unique("icon-pick")).order(egui::Order::Foreground).fixed_pos(Pos2::new(x, y)).constrain(true).show(ctx, |ui| {
             egui::Frame::NONE
                 .fill(pal.surface)
-                .stroke(Stroke::new(1.0, pal.border))
+                .stroke(Stroke::new(1.0, pal.border_strong))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(egui::Margin::same(10))
                 .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(90) })
@@ -339,7 +339,7 @@ impl IconPick {
                     let w = WIDTH - 20.0;
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing = Vec2::new(0.0, 8.0);
-                    ui.add(egui::Label::new(RichText::new(&self.name).strong().size(14.0).color(pal.text)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&self.name).font(crate::widgets::bold(14.0)).color(pal.text)).truncate());
                     // this folder / every folder of the name
                     let (seg, _) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
                     ui.painter().rect_stroke(seg, CornerRadius::same(7), Stroke::new(1.0, pal.border), StrokeKind::Inside);

@@ -195,18 +195,21 @@ impl App {
 
 /// A button filled with `fill` (the accent for the main action, red for one that deletes).
 pub fn filled(ui: &mut egui::Ui, pal: &crate::theme::Palette, label: &str, fill: egui::Color32, enabled: bool) -> egui::Response {
-    let fg = if pal.dark { pal.bg } else { egui::Color32::WHITE };
-    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(label).color(fg).strong()).fill(fill).corner_radius(7).min_size(egui::vec2(0.0, 28.0)))
+    // rynas's main buttons are outlines: the accent one, or the red one for what deletes
+    let kind = if fill == pal.crit { crate::widgets::Btn::Danger } else { crate::widgets::Btn::Primary };
+    crate::widgets::btn(ui, pal, None, label, kind, enabled, false)
 }
 
 /// A plain button of the dialogs' foot.
 pub fn plain(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(enabled, egui::Button::new(label).corner_radius(7).min_size(egui::vec2(0.0, 28.0)))
+    let pal = crate::widgets::pal_of(ui);
+    crate::widgets::btn(ui, &pal, None, label, crate::widgets::Btn::Normal, enabled, false)
 }
 
 /// A small button (rynas's .btn.small).
 pub fn small(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(label).size(12.5)).corner_radius(6))
+    let pal = crate::widgets::pal_of(ui);
+    crate::widgets::btn(ui, &pal, None, label, crate::widgets::Btn::Normal, enabled, true)
 }
 
 /// One line of text that keeps its end: when it is too wide, its start gives way to "…"

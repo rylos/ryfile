@@ -1,7 +1,7 @@
 //! The window "Default applications and file types": KDE's two settings pages
 //! (kcm_componentchooser and kcm_filetypes) in ryfile, on the files of [`crate::mimeassoc`].
 
-use crate::egui::{self, RichText, Vec2};
+use crate::egui::{self, RichText};
 use crate::i18n::{tr, trf};
 use crate::mimeassoc::{self as ma, DesktopApp, MimeType};
 use crate::theme::Palette;
@@ -89,20 +89,23 @@ impl Assoc {
         }
         let mut open = self.open;
         egui::Window::new(tr("Default applications and file types"))
-            .open(&mut open)
+            .title_bar(false)
             .collapsible(false)
             .resizable(true)
             .default_size([860.0, 560.0])
             .min_size([640.0, 420.0])
-            .frame(egui::Frame::window(&ctx.global_style()).fill(pal.surface).corner_radius(10))
+            .frame(widgets::win_frame(pal))
             .show(ctx, |ui| {
+                if widgets::window_head(ui, pal, "@external", tr("Default applications and file types"), widgets::Tone::Accent, true) {
+                    open = false;
+                }
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(200.0);
-                        if widgets::nav(ui, pal, "\u{f04ce}", tr("Default applications"), self.page == Page::Defaults) {
+                        if widgets::nav(ui, pal, "@star", tr("Default applications"), self.page == Page::Defaults) {
                             self.page = Page::Defaults;
                         }
-                        if widgets::nav(ui, pal, "\u{f0219}", tr("File types"), self.page == Page::Types) {
+                        if widgets::nav(ui, pal, "@file", tr("File types"), self.page == Page::Types) {
                             self.page = Page::Types;
                         }
                     });
@@ -397,19 +400,34 @@ impl Assoc {
         let Some(name) = &mut self.new_type else { return };
         let mut close = false;
         let mut create = None;
-        egui::Window::new(tr("New file type")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            ui.label(RichText::new(tr("media/subtype, e.g. text/x-mylog")).color(pal.subtle));
-            let r = ui.add(egui::TextEdit::singleline(name).desired_width(300.0));
-            r.request_focus();
-            ui.horizontal(|ui| {
-                if ui.button(tr("Create")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    create = Some(name.trim().to_string());
-                }
-                if ui.button(tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    close = true;
-                }
+        let modal = widgets::modal(ctx, egui::Id::unique("new-file-type"), pal, 440.0, |ui| {
+            widgets::head(ui, pal, "@file", tr("New file type"), widgets::Tone::Accent);
+            widgets::body(ui, |ui| {
+                widgets::field(ui, pal, tr("media/subtype, e.g. text/x-mylog"), |ui| {
+                    let r = widgets::input(ui, pal, egui::TextEdit::singleline(name), 0.0);
+                    r.request_focus();
+                });
             });
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let (mut ok, mut cancel) = (false, false);
+            widgets::foot(
+                ui,
+                |_| {},
+                |ui| {
+                    ok = widgets::button(ui, pal, tr("Create"), widgets::Btn::Primary).clicked();
+                    cancel = widgets::button(ui, pal, tr("Cancel"), widgets::Btn::Normal).clicked();
+                },
+            );
+            if ok || enter {
+                create = Some(name.trim().to_string());
+            }
+            if cancel {
+                close = true;
+            }
         });
+        if modal.should_close() {
+            close = true;
+        }
         if let Some(n) = create {
             match ma::write_type(&n, "", &[], "") {
                 Ok(()) => {

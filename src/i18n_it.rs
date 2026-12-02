@@ -876,4 +876,5 @@ pub static IT: &[(&str, &str)] = &[
     ("canceled", "annullato"),
     ("paused", "in pausa"),
     ("running", "in corso"),
+    ("Single pane", "Pannello singolo"),
 ];

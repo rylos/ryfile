@@ -565,14 +565,24 @@ impl Editor {
             ("Tab, Shift+Tab", tr("indent, unindent")),
             ("Ctrl+A", tr("select all")),
         ];
-        egui::Window::new(tr("Editor keys")).id(egui::Id::unique("editor-keys")).collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_TOP, [-16.0, 16.0]).show(ctx, |ui| {
-            egui::Grid::new("ed-keys").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+        // rynas's `.ed-help`: under the bar on the right, 10 px corners, the keys in monospace
+        let frame = egui::Frame::NONE
+            .fill(pal.surface2)
+            .stroke(egui::Stroke::new(1.0, pal.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 12 })
+            .shadow(egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(90) });
+        egui::Window::new(tr("Editor keys")).id(egui::Id::unique("editor-keys")).title_bar(false).frame(frame).collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_TOP, [-10.0, 44.0]).show(ctx, |ui| {
+            ui.label(RichText::new(tr("Editor keys")).font(crate::widgets::bold(12.5)).color(pal.text));
+            ui.add_space(6.0);
+            egui::Grid::new("ed-keys").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
                 for (k, v) in rows {
-                    ui.label(RichText::new(k).font(FontId::monospace(12.5)).color(pal.accent));
-                    ui.label(v);
+                    ui.label(RichText::new(k).font(FontId::monospace(12.5)).color(pal.subtle));
+                    ui.label(RichText::new(v).size(12.5).color(pal.text));
                     ui.end_row();
                 }
             });
+            ui.add_space(4.0);
             ui.label(RichText::new(tr("Esc or Ctrl+G closes this")).small().color(pal.subtle));
         });
     }

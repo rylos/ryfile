@@ -500,15 +500,20 @@ impl App {
         }
         let name = d.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| super::shown(&d.root));
         let mut open = true;
-        egui::Window::new(RichText::new(trf("Duplicates in “{}”", &[&name])).strong())
+        let title = trf("Duplicates in “{}”", &[&name]);
+        egui::Window::new(&title)
             .id(egui::Id::unique("ryfile-dupes"))
-            .open(&mut open)
+            .title_bar(false)
+            .frame(crate::widgets::win_frame(&pal))
             .collapsible(false)
             .default_size([760.0, 560.0])
             .pivot(Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .min_width(520.0)
             .show(ctx, |ui| {
+                if crate::widgets::window_head(ui, &pal, "@copy", &title, crate::widgets::Tone::Accent, true) {
+                    open = false;
+                }
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let busy = d.run.is_some();
                 // the options
@@ -610,10 +615,9 @@ impl App {
                 v
             };
             let mut go = None;
-            let modal = egui::Modal::new(egui::Id::unique("ryfile-dupes-confirm")).show(ctx, |ui| {
-                ui.set_max_width(480.0);
+            let modal = crate::widgets::modal_block(ctx, egui::Id::unique("ryfile-dupes-confirm"), &pal, 480.0, |ui| {
+                crate::widgets::window_head(ui, &pal, "@trash", if remote { tr("Delete permanently?") } else { tr("Move to the trash?") }, crate::widgets::Tone::Danger, false);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.heading(if remote { tr("Delete permanently?") } else { tr("Move to the trash?") });
                 let n = list.len();
                 if remote {
                     let t = if n == 1 {

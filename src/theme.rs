@@ -10,6 +10,7 @@ pub struct Palette {
     pub bg: Color32,
     pub bg_sunken: Color32,
     pub surface: Color32,
+    #[allow(dead_code)]
     pub surface_nav: Color32,
     pub surface_hover: Color32,
     pub surface2: Color32,
@@ -219,6 +220,20 @@ impl Palette {
         v.widgets.active.fg_stroke = Stroke::new(1.0, self.text);
         v.widgets.active.corner_radius = r;
         v.widgets.open = v.widgets.active;
+        // the buttons egui draws itself look like rynas's `.btn`: an outline in the muted
+        // colour on nothing, the raised surface and the text colour under the pointer
+        let r7 = CornerRadius::same(7);
+        v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, self.muted);
+        v.widgets.inactive.corner_radius = r7;
+        v.widgets.hovered.weak_bg_fill = self.surface3;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, self.text);
+        v.widgets.hovered.corner_radius = r7;
+        v.widgets.active.weak_bg_fill = self.surface3;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, self.text);
+        v.widgets.active.corner_radius = r7;
+        v.widgets.open.weak_bg_fill = self.surface3;
+        v.widgets.open.corner_radius = r7;
         // crisp text: glyphs on whole pixels, and no alpha boost that makes light text look bold
         v.text_options.subpixel_binning = false;
         v.text_options.font_hinting = true;

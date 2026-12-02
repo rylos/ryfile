@@ -20,10 +20,6 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-pub fn icon_text(glyph: &str, size: f32, color: Color32) -> RichText {
-    RichText::new(glyph).font(FontId::new(size, FontFamily::Name("icons".into()))).color(color)
-}
-
 /// A flat button with a line icon (a glyph of the icon font) and a tooltip: rynas's
 /// `.icon-btn`.
 pub fn tool_button(ui: &mut egui::Ui, glyph: &str, tip: &str, enabled: bool, active: bool, pal: &crate::theme::Palette) -> egui::Response {
@@ -80,29 +76,32 @@ impl App {
             // the right side: the menu, the transfers
             let menu_r = btn(bar.right() - 8.0 - 30.0);
             let r = tool_button_at(ui, menu_r, G_MENU, tr("Menu"), false, &pal);
-            egui::Popup::menu(&r).show(|ui| {
-                ui.set_min_width(220.0);
-                if ui.button(tr("Settings…  (Ctrl+,)")).clicked() {
+            egui::Popup::menu(&r).frame(egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, pal.border_strong)).inner_margin(egui::Margin::same(5))).show(|ui| {
+                use crate::widgets::{menu_row, menu_sep};
+                ui.set_min_width(260.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if menu_row(ui, &pal, "@settings", tr("Settings"), "Ctrl+,", false).clicked() {
                     self.settings_open = true;
                 }
-                if ui.button(tr("Keyboard shortcuts  (F1)")).clicked() {
+                if menu_row(ui, &pal, "@keyboard", tr("Keyboard shortcuts"), "F1", false).clicked() {
                     self.keys_open = true;
                 }
-                ui.separator();
-                if ui.button(if self.cfg.show_hidden { tr("Hide hidden files  (Ctrl+H)") } else { tr("Show hidden files  (Ctrl+H)") }).clicked() {
+                menu_sep(ui, &pal);
+                let (g, l) = if self.cfg.show_hidden { ("@eyeOff", tr("Hide hidden files")) } else { ("@eye", tr("Show hidden files")) };
+                if menu_row(ui, &pal, g, l, "Ctrl+H", false).clicked() {
                     self.toggle_hidden();
                 }
-                if ui.button(if self.tab().panes.len() == 2 { tr("Single pane  (F3)") } else { tr("Dual pane  (F3)") }).clicked() {
+                if menu_row(ui, &pal, "@split", if self.tab().panes.len() == 2 { tr("Single pane") } else { tr("Dual pane") }, "F3", false).clicked() {
                     self.toggle_split();
                 }
-                if ui.button(tr("Transfers  (Ctrl+J)")).clicked() {
+                if menu_row(ui, &pal, "@transfers", tr("Transfers"), "Ctrl+J", false).clicked() {
                     self.drawer_open = true;
                 }
-                if ui.button(tr("Default applications and file types…")).clicked() {
+                if menu_row(ui, &pal, "@external", tr("Default applications and file types…"), "", false).clicked() {
                     self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
                 }
-                ui.separator();
-                if ui.button(tr("About ryfile")).clicked() {
+                menu_sep(ui, &pal);
+                if menu_row(ui, &pal, "@info", tr("About ryfile"), "", false).clicked() {
                     self.about_open = true;
                 }
             });
@@ -623,7 +622,7 @@ impl App {
         // the "Sort by" row of the empty space's menu: drawn with its submenu after the menu
         let mut sort_row = None;
         let area = egui::Area::new(egui::Id::unique("ctx-menu")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(egui::Stroke::new(1.0, pal.border)).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
+            egui::Frame::menu(ui.style()).fill(pal.surface2).corner_radius(CornerRadius::same(10)).stroke(egui::Stroke::new(1.0, pal.border_strong)).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
                 ui.set_min_width(270.0);
                 ui.set_max_width(300.0);
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -915,9 +914,18 @@ impl App {
         let pal = self.pal;
         let mut open = sp.open;
         let mut action = crate::space::SpaceAction::None;
-        egui::Window::new(tr("Space analysis")).id(egui::Id::unique("space-analysis")).open(&mut open).default_size([640.0, 640.0]).collapsible(false).show(ctx, |ui| {
-            action = sp.draw(ui, &pal);
-        });
+        egui::Window::new(tr("Space analysis"))
+            .id(egui::Id::unique("space-analysis"))
+            .title_bar(false)
+            .frame(crate::widgets::win_frame(&pal))
+            .default_size([640.0, 640.0])
+            .collapsible(false)
+            .show(ctx, |ui| {
+                if crate::widgets::window_head(ui, &pal, "@pie", tr("Space analysis"), crate::widgets::Tone::Accent, true) {
+                    open = false;
+                }
+                action = sp.draw(ui, &pal);
+            });
         sp.open = open;
         if !open {
             sp.cancel.store(true, std::sync::atomic::Ordering::SeqCst);

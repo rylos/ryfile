@@ -328,14 +328,17 @@ impl App {
         let entry = if !multi { p.cursor_entry().cloned() } else { None };
         egui::Panel::right("info")
             .resizable(true)
-            .default_size(280.0)
+            .default_size(290.0)
             .size_range(200.0..=500.0)
-            .frame(egui::Frame::NONE.fill(pal.surface_nav).inner_margin(egui::Margin::same(10)))
+            .frame(egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::same(16)))
             .show(ui, |ui| {
+                // rynas's `.info`: the surface, a line on its left
+                let edge = ui.max_rect().expand(16.0);
+                ui.painter().vline(edge.left() + 0.5, edge.y_range(), egui::Stroke::new(1.0, pal.border));
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     if multi {
-                        ui.label(RichText::new(trf("{} items selected", &[&sel_n])).strong().size(15.0));
+                        ui.label(RichText::new(trf("{} items selected", &[&sel_n])).font(crate::widgets::bold(14.7)).color(pal.text));
                         ui.label(trf("Files: {}", &[&fsx::human(sel_bytes)]));
                         ui.add_space(6.0);
                         match self.info.dir_size {
@@ -344,7 +347,7 @@ impl App {
                                 ui.label(trf("In total: {} in {} files{}", &[&fsx::human(b), &fsx::human_count(f), &if done { "" } else { "…" }]));
                             }
                             _ => {
-                                if ui.button(tr("Calculate the total size")).clicked() {
+                                if crate::widgets::btn(ui, &pal, Some("@drive"), tr("Calculate the total size"), crate::widgets::Btn::Normal, true, true).clicked() {
                                     self.info.path = None;
                                     self.info.sel_key = sel_key;
                                     let paths: Vec<PathBuf> = self.pane().targets();
@@ -363,46 +366,44 @@ impl App {
                     let tint = crate::icons::tint(&e);
                     let color = if self.cfg.colors { pal.tint(tint) } else { pal.text };
                     let mut pick = None;
-                    ui.vertical_centered(|ui| {
-                        let mut shown = false;
-                        if self.cfg.thumbnails
-                            && crate::thumbs::can_thumb(&e.name)
-                            && let Some(tex) = self.thumbs.get(&e.path, e.mtime)
-                        {
-                            let s = tex.resolution_vec2();
-                            let k = (ui.available_width().min(240.0) / s.x).min(180.0 / s.y);
-                            ui.image((tex.id(), s * k));
-                            shown = true;
+                    // the preview box (`.preview-box`): 170 px on the page's background, a border,
+                    // 10 px corners; a folder's opens the icon picker (`.preview-box.pick`)
+                    let pickable = e.is_dir_like() && e.trash.is_none();
+                    let (boxed, br) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), if pickable { egui::Sense::click() } else { egui::Sense::hover() });
+                    let stroke = if pickable && br.hovered() { pal.accent } else { pal.border };
+                    ui.painter().rect(boxed, egui::CornerRadius::same(10), pal.bg, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+                    let mut shown = false;
+                    if self.cfg.thumbnails
+                        && crate::thumbs::can_thumb(&e.name)
+                        && let Some(tex) = self.thumbs.get(&e.path, e.mtime)
+                    {
+                        let s = tex.resolution_vec2();
+                        let inner = boxed.shrink(8.0);
+                        let k = (inner.width() / s.x).min(inner.height() / s.y);
+                        let r = egui::Rect::from_center_size(inner.center(), s * k);
+                        ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                        shown = true;
+                    }
+                    if !shown {
+                        let ic = crate::icons::icon_color(&e, color, &pal);
+                        ui.painter().text(boxed.center(), egui::Align2::CENTER_CENTER, crate::icons::glyph(&e), crate::widgets::icons(64.0), ic);
+                    }
+                    if pickable {
+                        if br.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        if !shown {
-                            let ic = crate::icons::icon_color(&e, color, &pal);
-                            // a folder's icon opens the icon picker (rynas's .preview-box.pick)
-                            let pickable = e.is_dir_like() && e.trash.is_none();
-                            let label = egui::Label::new(crate::ui::icon_text(crate::icons::glyph(&e), 64.0, ic)).sense(if pickable { egui::Sense::click() } else { egui::Sense::hover() });
-                            if pickable {
-                                ui.add_space(7.0);
-                            }
-                            let r = ui.add(label);
-                            if pickable {
-                                let boxed = r.rect.expand2(Vec2::new(14.0, 6.0));
-                                let stroke = if r.hovered() { pal.accent } else { pal.border };
-                                ui.painter().rect_stroke(boxed, egui::CornerRadius::same(10), egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-                                if r.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if r.on_hover_text(tr("Change icon")).clicked() {
-                                    pick = Some((e.path.clone(), boxed));
-                                }
-                            }
+                        if br.on_hover_text(tr("Change icon")).clicked() {
+                            pick = Some((e.path.clone(), boxed));
                         }
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(&e.name).strong().size(14.5).color(color));
-                        ui.label(RichText::new(crate::icons::kind_label(&e)).color(pal.subtle));
-                    });
+                    }
+                    ui.add_space(14.0);
+                    ui.add(egui::Label::new(RichText::new(&e.name).font(crate::widgets::bold(14.7)).color(pal.text)).wrap());
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(crate::icons::kind_label(&e)).size(12.0).color(pal.muted));
                     if let Some((path, anchor)) = pick {
                         self.pick_icon(path, anchor);
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(14.0);
                     let mut rows: Vec<(String, String)> = Vec::new();
                     if e.is_dir_like() {
                         if let Some((b, f, done)) = self.info.dir_size {
@@ -439,22 +440,18 @@ impl App {
                         // the media facts are named in English (their keys): translated here
                         rows.extend(facts.iter().map(|(k, v)| (tr(k).to_string(), v.clone())));
                     }
-                    egui::Grid::new("info-grid").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
-                        for (k, v) in rows {
-                            ui.label(RichText::new(k).color(pal.subtle).size(12.0));
-                            ui.add(egui::Label::new(RichText::new(v).size(12.5)).wrap());
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(8.0);
+                    facts(ui, &pal, &rows);
+                    ui.add_space(14.0);
                     ui.horizontal_wrapped(|ui| {
-                        if e.is_dir_like() && self.info.dir_size.is_none() && ui.button(tr("Calculate size")).clicked() {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        if e.is_dir_like() && self.info.dir_size.is_none() && crate::widgets::btn(ui, &pal, Some("@drive"), tr("Calculate size"), crate::widgets::Btn::Normal, true, true).clicked() {
                             self.info.compute_size(vec![e.path.clone()], &ctx);
                         }
-                        if ui.button(tr("Copy path")).clicked() {
+                        if crate::widgets::btn(ui, &pal, Some("@link"), tr("Copy path"), crate::widgets::Btn::Normal, true, true).clicked() {
                             ctx.copy_text(crate::vfs::display(&e.path));
                         }
                     });
+                    ui.add_space(6.0);
                     ui.add(egui::Label::new(RichText::new(if crate::vfs::is_remote(&e.path) { crate::vfs::display(&e.path) } else { fsx::tilde(&e.path) }).size(11.5).color(pal.subtle)).wrap());
                     if !e.is_dir_like() && e.kind == fsx::Kind::File {
                         self.draw_checksum(ui, &e);
@@ -462,6 +459,25 @@ impl App {
                     let _ = Vec2::ZERO;
                 });
             });
+    }
+}
+
+/// The facts of the info panel (`.facts`: 12.5 px, the name faint on the left, the value
+/// on the right, 6 px between rows).
+fn facts(ui: &mut egui::Ui, pal: &crate::theme::Palette, rows: &[(String, String)]) {
+    let w = ui.available_width();
+    let key_w = rows.iter().map(|(k, _)| ui.painter().layout_no_wrap(k.clone(), egui::FontId::proportional(12.5), pal.subtle).size().x).fold(0.0, f32::max).min(w * 0.45);
+    for (k, v) in rows {
+        let vw = (w - key_w - 12.0).max(40.0);
+        let mut job = egui::text::LayoutJob::simple(v.clone(), egui::FontId::proportional(12.5), pal.text, vw);
+        job.halign = egui::Align::RIGHT;
+        let vg = ui.painter().layout_job(job);
+        let kg = ui.painter().layout_no_wrap(k.clone(), egui::FontId::proportional(12.5), pal.subtle);
+        let h = vg.size().y.max(kg.size().y);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::hover());
+        ui.painter().galley(r.left_top(), kg, pal.subtle);
+        ui.painter().galley(egui::pos2(r.right(), r.top()), vg, pal.text);
+        ui.add_space(6.0);
     }
 }
 
@@ -478,7 +494,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Checksum")).color(pal.subtle).size(12.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.info.sums_busy && self.info.sums.is_empty() && ui.small_button(tr("Compute")).clicked() {
+                if !self.info.sums_busy && self.info.sums.is_empty() && crate::widgets::btn(ui, &pal, None, tr("Compute"), crate::widgets::Btn::Normal, true, true).clicked() {
                     self.info.compute_sums(e, &ctx);
                 }
                 let mut algo = self.info.sum_algo;
@@ -496,7 +512,7 @@ impl App {
             ui.horizontal(|ui| {
                 let w = ui.available_width() - 30.0;
                 ui.add(egui::ProgressBar::new(self.info.sum_pct).desired_width(w).desired_height(4.0).fill(pal.accent));
-                if crate::ui::tool_button(ui, "\u{f0156}", tr("Cancel"), true, false, &pal).clicked() {
+                if crate::ui::tool_button(ui, "@stop", tr("Cancel"), true, false, &pal).clicked() {
                     self.info.stop_sums();
                 }
             });

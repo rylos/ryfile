@@ -674,3 +674,78 @@ pub fn number<N: egui::emath::Numeric>(ui: &mut egui::Ui, pal: &Palette, value: 
 pub fn inline_label(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(pal.muted));
 }
+
+/// The frame of a dialog laid out in one block (the tools' windows): `dlg_frame` with the
+/// dialog's margins.
+pub fn win_frame(pal: &Palette) -> egui::Frame {
+    dlg_frame(pal).inner_margin(egui::Margin { left: 18, right: 18, top: 16, bottom: 16 })
+}
+
+/// The head of a window drawn in `win_frame`: the icon tile, the title, a close button when
+/// `close` (true when clicked); 8 px under it.
+pub fn window_head(ui: &mut egui::Ui, pal: &Palette, glyph: &str, title: &str, tone: Tone, close: bool) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        icon_tile(ui, pal, glyph, tone, 36.0);
+        if close {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                clicked = icon_btn(ui, pal, crate::ui::G_CLOSE, crate::i18n::tr("Close"), true, false).clicked();
+                ui.add(egui::Label::new(RichText::new(title).font(bold(16.0)).color(pal.text)).truncate());
+            });
+        } else {
+            ui.add(egui::Label::new(RichText::new(title).font(bold(16.0)).color(pal.text)).truncate());
+        }
+    });
+    ui.add_space(8.0);
+    clicked
+}
+
+/// A modal dialog in one block (`modal` with the dialog's margins): its content draws
+/// `window_head` first.
+pub fn modal_block<R>(ctx: &egui::Context, id: egui::Id, pal: &Palette, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
+    let w = width.min(ctx.content_rect().width() * 0.94) - 36.0;
+    egui::Modal::new(id).frame(win_frame(pal)).backdrop_color(Color32::from_rgba_unmultiplied(5, 7, 10, 140)).show(ctx, |ui| {
+        ui.set_width(w);
+        add(ui)
+    })
+}
+
+/// The palette of the theme `ui` is drawn in (for helpers that are not handed one).
+pub fn pal_of(ui: &egui::Ui) -> Palette {
+    if ui.visuals().dark_mode { crate::theme::DARK } else { crate::theme::LIGHT }
+}
+
+/// A row of a menu (rynas's `.menu button`): 30 px, the icon at 19 px, the label at 14 px,
+/// the key on the right in monospace; filled with the selection colour under the pointer,
+/// red for what deletes.
+pub fn menu_row(ui: &mut egui::Ui, pal: &Palette, glyph_name: &str, label: &str, key: &str, danger: bool) -> egui::Response {
+    let w = ui.available_width().max(220.0);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    let hot = r.hovered();
+    if hot {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), if danger { pal.crit_soft() } else { pal.sel });
+    }
+    let fg = if danger { pal.crit } else { pal.text };
+    if !glyph_name.is_empty() {
+        let ic = if danger {
+            pal.crit
+        } else if hot {
+            pal.text
+        } else {
+            pal.muted
+        };
+        glyph(ui.painter(), rect.left_center() + Vec2::new(19.0, 0.0), 16.0, glyph_name, ic);
+    }
+    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), fg);
+    if !key.is_empty() {
+        ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, FontId::monospace(11.5), if hot { pal.muted } else { pal.subtle });
+    }
+    r
+}
+
+/// The line between groups of a menu (`.menu hr`).
+pub fn menu_sep(ui: &mut egui::Ui, pal: &Palette) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::hover());
+    ui.painter().hline(r.x_range().shrink(6.0), r.center().y, Stroke::new(1.0, pal.border));
+}

@@ -466,15 +466,19 @@ impl App {
             want = Want::Run(w);
         }
         let mut open = true;
-        egui::Window::new(RichText::new(tr("Synchronize folders")).strong())
+        egui::Window::new(tr("Synchronize folders"))
             .id(egui::Id::unique("ryfile-sync"))
-            .open(&mut open)
+            .title_bar(false)
+            .frame(crate::widgets::win_frame(&pal))
             .collapsible(false)
             .default_size([820.0, 580.0])
             .pivot(Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .min_width(560.0)
             .show(ctx, |ui| {
+                if crate::widgets::window_head(ui, &pal, "@refresh", tr("Synchronize folders"), crate::widgets::Tone::Accent, true) {
+                    open = false;
+                }
                 ui.spacing_mut().item_spacing.y = 8.0;
                 // the two ends and the swap between them
                 let w = ui.available_width();
@@ -494,7 +498,7 @@ impl App {
                             });
                     };
                     end(ui, &s.a);
-                    if crate::ui::tool_button(ui, "\u{f04e1}", tr("Swap sides"), true, false, &pal).clicked() {
+                    if crate::ui::tool_button(ui, "@transfers", tr("Swap sides"), true, false, &pal).clicked() {
                         std::mem::swap(&mut s.a, &mut s.b);
                         s.reset();
                     }
@@ -577,10 +581,9 @@ impl App {
             let del: Vec<String> = s.plan.iter().filter(|p| p.on && p.act == Act::Del).map(|p| p.d.path.clone()).collect();
             let (remote_a, remote_b) = (crate::vfs::is_remote(&s.a), crate::vfs::is_remote(&s.b));
             let mut go = None;
-            let modal = egui::Modal::new(egui::Id::unique("ryfile-sync-confirm")).show(ctx, |ui| {
-                ui.set_max_width(520.0);
+            let modal = crate::widgets::modal_block(ctx, egui::Id::unique("ryfile-sync-confirm"), &pal, crate::widgets::DLG_W, |ui| {
+                crate::widgets::window_head(ui, &pal, "@refresh", tr("Synchronize the folders?"), crate::widgets::Tone::Accent, false);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.heading(tr("Synchronize the folders?"));
                 // files replaced on each side: their old version goes to that side's trash, or is lost on a server
                 let lost = if remote_b { over_b.len() } else { 0 } + if remote_a { over_a.len() } else { 0 };
                 let binned = over_b.len() + over_a.len() - lost;

@@ -304,11 +304,12 @@ impl App {
                         }
                         let r = r.on_hover_text(c.uri());
                         r.context_menu(|ui| {
-                            if ui.button(tr("Edit connection…")).clicked() {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            if widgets::menu_row(ui, &pal, "@rename", tr("Edit connection…"), "", false).clicked() {
                                 clicks.push(Click::EditConn(c.id.clone()));
                                 ui.close();
                             }
-                            if connected && ui.button(tr("Disconnect")).clicked() {
+                            if connected && widgets::menu_row(ui, &pal, "@eject", tr("Disconnect"), "", false).clicked() {
                                 clicks.push(Click::Disconnect(c.id.clone()));
                                 ui.close();
                             }
@@ -592,7 +593,7 @@ fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &m
         // the folder's menu: its icon (rynas's sidebar menu, "Icon…")
         if let Loc::Dir(p) = l {
             resp.context_menu(|ui| {
-                if ui.button(tr("Icon…")).clicked() {
+                if widgets::menu_row(ui, pal, "@palette", tr("Icon…"), "", false).clicked() {
                     clicks.push(Click::Icon(p.clone(), rect));
                     ui.close();
                 }
