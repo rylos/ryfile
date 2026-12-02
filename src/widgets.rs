@@ -640,6 +640,12 @@ pub fn chip(ui: &mut egui::Ui, pal: &Palette, text: &str, tone: ChipTone) -> egu
 pub fn side_title(ui: &mut egui::Ui, pal: &Palette, text: &str, right: Option<&str>) -> Rect {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 31.0), Sense::hover());
+    side_title_at(ui, pal, rect, text, right);
+    rect
+}
+
+/// [`side_title`] painted in a rect laid out already (31 px high).
+pub fn side_title_at(ui: &egui::Ui, pal: &Palette, rect: Rect, text: &str, right: Option<&str>) {
     let y = rect.top() + 10.0 + 7.5;
     let g = caps(ui, text, 10.5, 0.08, pal.subtle, true);
     ui.painter().galley(Pos2::new(rect.left() + 10.0, y - g.size().y / 2.0), g, pal.subtle);
@@ -647,7 +653,6 @@ pub fn side_title(ui: &mut egui::Ui, pal: &Palette, text: &str, right: Option<&s
         let g = caps(ui, r, 10.5, 0.08, pal.subtle, true);
         ui.painter().galley(Pos2::new(rect.right() - 10.0 - g.size().x, y - g.size().y / 2.0), g, pal.subtle);
     }
-    rect
 }
 
 /// A small number input (`.field.inline input[type=number]`): the input's look, dragged or

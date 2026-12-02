@@ -356,6 +356,79 @@ impl App {
                         },
                     );
                 }
+                Dialog::RenameFavorite { path, name, fresh } => {
+                    widgets::head(ui, &pal, G_RENAME, tr("Rename favorite"), Tone::Accent);
+                    let folder = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+                    let ok = widgets::body(ui, |ui| {
+                        let ok = widgets::field(ui, &pal, tr("Name in the sidebar"), |ui| {
+                            let r = name_field(ui, &pal, name, fresh, false, &folder);
+                            r.lost_focus() && enter(ui)
+                        });
+                        ui.add_space(6.0);
+                        widgets::hint(ui, &pal, tr("Only the name shown in the sidebar: the folder keeps its own. Empty: the folder's name."));
+                        ok
+                    });
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::button(ui, &pal, tr("Rename"), Btn::Primary).clicked() || ok {
+                                let (p, n) = (path.clone(), name.clone());
+                                self.rename_favorite(&p, &n);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
+                Dialog::RenameConn { id, name, fresh } => {
+                    widgets::head(ui, &pal, G_RENAME, tr("Rename connection"), Tone::Accent);
+                    let valid = !name.trim().is_empty();
+                    let ok = widgets::body(ui, |ui| {
+                        let ok = widgets::field(ui, &pal, tr("Name in the sidebar"), |ui| {
+                            let r = name_field(ui, &pal, name, fresh, false, "");
+                            r.lost_focus() && enter(ui)
+                        });
+                        if !valid {
+                            result_line(ui, tr("The name cannot be empty"), pal.crit);
+                        }
+                        ok
+                    });
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::btn(ui, &pal, None, tr("Rename"), Btn::Primary, valid, false).clicked() || (ok && valid) {
+                                let (i, n) = (id.clone(), name.clone());
+                                self.rename_conn(&i, &n);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
+                Dialog::DeleteConn { id, name } => {
+                    widgets::head(ui, &pal, G_TRASH, tr("Delete the connection?"), Tone::Danger);
+                    widgets::body(ui, |ui| widgets::para(ui, &pal, &trf("“{}” leaves the sidebar, with its saved password. The files on the server stay where they are.", &[name])));
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::button(ui, &pal, tr("Delete"), Btn::Danger).clicked() || enter(ui) {
+                                let i = id.clone();
+                                self.delete_conn(&i);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
                 Dialog::Connect(f) => {
                     if self.conn_form(ui, f) {
                         done = Done::Close;
@@ -589,7 +662,7 @@ impl App {
         // a click on the shade closes only the dialogs without anything typed in them
         let typed = matches!(
             dialog,
-            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. } | Dialog::Connect(_)
+            Dialog::NewFolder { .. } | Dialog::Compress { .. } | Dialog::CopyTo { .. } | Dialog::BatchRename(_) | Dialog::SelectPattern { .. } | Dialog::Connect(_) | Dialog::RenameFavorite { .. } | Dialog::RenameConn { .. }
         );
         if modal.should_close() && !typed {
             done = Done::Close;

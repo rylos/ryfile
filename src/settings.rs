@@ -5,7 +5,7 @@
 use crate::app::App;
 use crate::config::{Config, Conflict, Density, NewTabIn, StartIn, TextSize, ThemeChoice};
 use crate::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, RichText, Sense, Stroke, StrokeKind, Vec2};
-use crate::i18n::{mark, tr};
+use crate::i18n::{mark, tr, trf};
 use crate::theme::Palette;
 use crate::widgets;
 
@@ -153,6 +153,8 @@ impl App {
             self.cfg = Config {
                 language: keep.language,
                 favorites: keep.favorites,
+                favorite_labels: keep.favorite_labels,
+                favorites_order: keep.favorites_order,
                 session: keep.session,
                 session_current: keep.session_current,
                 sidebar_width: keep.sidebar_width,
@@ -295,6 +297,31 @@ impl App {
         widgets::row(ui, pal, tr("Terminal"), tr("The command of \"Open terminal here\" (F4)"), false, |ui| {
             ui.add(egui::TextEdit::singleline(&mut c.terminal).desired_width(220.0).hint_text(tr("$TERMINAL or the first one found")));
         });
+        // the sections of the sidebar shown (their menus hide them too)
+        for (key, label, hint) in [
+            ("places", tr("Places in the sidebar"), tr("Home, the user folders, the trash and the root")),
+            ("devices", tr("Devices in the sidebar"), tr("Drives not mounted, network mounts, phones and cameras")),
+            ("connections", tr("Connections in the sidebar"), tr("The SMB and SFTP servers")),
+        ] {
+            widgets::row(ui, pal, label, hint, false, |ui| {
+                let mut on = !c.hidden_sections.iter().any(|k| k == key);
+                if widgets::switch(ui, &mut on, pal).changed() {
+                    c.hidden_sections.retain(|k| k != key);
+                    if !on {
+                        c.hidden_sections.push(key.to_string());
+                    }
+                }
+            });
+        }
+        let drives = c.hidden_sections.iter().filter(|k| k.starts_with("drive:")).count();
+        if drives > 0 || !c.hidden_places.is_empty() {
+            widgets::row(ui, pal, tr("Hidden in the sidebar"), &trf("{} drives, {} places", &[&drives, &c.hidden_places.len()]), false, |ui| {
+                if ui.button(tr("Show them")).clicked() {
+                    c.hidden_sections.retain(|k| !k.starts_with("drive:"));
+                    c.hidden_places.clear();
+                }
+            });
+        }
         widgets::row(ui, pal, tr("Stay in memory"), tr("After the window closes: the next window opens at once"), false, |ui| {
             widgets::switch(ui, &mut c.stay_in_memory, pal);
         });

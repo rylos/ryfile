@@ -137,6 +137,18 @@ pub struct Config {
     /// one ryfile stays in memory after its window closes: the next one opens at once
     pub stay_in_memory: bool,
     pub favorites: Vec<PathBuf>,
+    /// the names given to ryfile's favorites (Rename…), by folder
+    pub favorite_labels: std::collections::BTreeMap<PathBuf, String>,
+    /// the order of the favorites and the GTK bookmarks shown with them, once dragged
+    pub favorites_order: Vec<PathBuf>,
+    /// the order of the sections of the sidebar, once dragged: "favorites", "places",
+    /// "drive:<mount>", "devices", "connections"
+    pub sidebar_order: Vec<String>,
+    /// the sections hidden (the same keys; favorites follow `show_favorites`)
+    pub hidden_sections: Vec<String>,
+    /// the places hidden and their order: "home", "trash", "root", an XDG folder's path
+    pub hidden_places: Vec<String>,
+    pub places_order: Vec<String>,
     pub notify: bool,
     /// the transfer chart against time instead of progress
     pub xfer_axis_time: bool,
@@ -201,6 +213,12 @@ impl Default for Config {
             show_favorites: true,
             stay_in_memory: true,
             favorites: Vec::new(),
+            favorite_labels: Default::default(),
+            favorites_order: Vec::new(),
+            sidebar_order: Vec::new(),
+            hidden_sections: Vec::new(),
+            hidden_places: Vec::new(),
+            places_order: Vec::new(),
             notify: true,
             xfer_axis_time: false,
             open_transfer_window: true,
@@ -265,20 +283,7 @@ impl Config {
 
 /// GTK bookmarks, shared with the other file managers: `file:///path Label`.
 pub fn gtk_bookmarks() -> Vec<(PathBuf, String)> {
-    let path = crate::fsx::home().join(".config/gtk-3.0/bookmarks");
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    text.lines()
-        .filter_map(|l| {
-            let (uri, label) = match l.split_once(' ') {
-                Some((u, lbl)) => (u, Some(lbl.to_string())),
-                None => (l, None),
-            };
-            let rest = uri.strip_prefix("file://")?;
-            let p = crate::fsx::percent_decode_path(rest);
-            let label = label.unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()));
-            Some((p, label))
-        })
-        .collect()
+    std::fs::read_to_string(crate::sideorder::bookmarks_file()).map(|t| crate::sideorder::parse_bookmarks(&t)).unwrap_or_default()
 }
 
 /// The XDG user folders (user-dirs.dirs): Desktop, Documents, Downloads…
@@ -313,4 +318,26 @@ pub fn user_dirs() -> Vec<(String, PathBuf)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_fields_round_trip_and_old_files_load() {
+        // a config written before the labels and the orders: the defaults
+        let old: Config = toml::from_str("favorites = [\"/home/u/Work\"]\nshow_favorites = true\n").unwrap();
+        assert_eq!(old.favorites, [PathBuf::from("/home/u/Work")]);
+        assert!(old.favorite_labels.is_empty() && old.sidebar_order.is_empty() && old.hidden_places.is_empty());
+        let mut c = Config::default();
+        c.favorites.push(PathBuf::from("/home/u/My Docs"));
+        c.favorite_labels.insert(PathBuf::from("/home/u/My Docs"), "Carte".into());
+        c.sidebar_order = vec!["connections".into(), "drive:/run/media/u/USB".into()];
+        c.hidden_places = vec!["trash".into()];
+        let back: Config = toml::from_str(&toml::to_string_pretty(&c).unwrap()).unwrap();
+        assert_eq!(back.favorite_labels.get(std::path::Path::new("/home/u/My Docs")).map(String::as_str), Some("Carte"));
+        assert_eq!(back.sidebar_order, c.sidebar_order);
+        assert_eq!(back.hidden_places, c.hidden_places);
+    }
 }

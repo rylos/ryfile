@@ -715,6 +715,8 @@ impl App {
                     if item(ui, "Quick preview", "Space") {
                         self.preview = Some(crate::preview::Preview::open(t.clone(), pal.dark, ctx));
                     }
+                    // the order shared with rynas and SynoFile: open, clipboard, transfer,
+                    // organise, tools, deletion, properties last
                     ui.separator();
                     if item(ui, "Cut", "Ctrl+X") {
                         self.set_clip(true);
@@ -725,17 +727,7 @@ impl App {
                     if is_dir && single && item(ui, "Paste into folder", "") {
                         self.paste(Some(t.clone()), false);
                     }
-                    if item(ui, "Copy path", "Ctrl+Shift+C") {
-                        self.copy_paths_text();
-                    }
-                    if crate::tools::netpath::has(t) {
-                        if item(ui, "Copy network path", "") {
-                            self.copy_network_paths(false);
-                        }
-                        if item(ui, "Copy smb:// address", "") {
-                            self.copy_network_paths(true);
-                        }
-                    }
+                    ui.separator();
                     if self.other_pane_dir().is_some() {
                         if item(ui, "Copy to other pane", "F5") {
                             self.send_to_other_pane(Op::Copy, false);
@@ -751,15 +743,15 @@ impl App {
                             self.send_to_other_pane(Op::Move, false);
                         }
                     }
-                    // with two panes, a folder of one's own choosing still
-                    if other_pane && item(ui, "Choose folder…", "") {
-                        self.choose_folder(Op::Copy);
-                    }
                     if item(ui, "Copy with verification to…", "Shift+F5") {
                         self.send_to_other_pane(Op::Copy, true);
                     }
                     if item(ui, "Move with verification to…", "Shift+F6") {
                         self.send_to_other_pane(Op::Move, true);
+                    }
+                    // with two panes, a folder of one's own choosing still
+                    if other_pane && item(ui, "Choose folder…", "") {
+                        self.choose_folder(Op::Copy);
                     }
                     ui.separator();
                     if item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
@@ -776,34 +768,46 @@ impl App {
                             self.extract_selection(false);
                         }
                     }
+                    if is_dir && single {
+                        if item(ui, if self.is_favorite(t) { "Remove from favorites" } else { "Add to favorites" }, "") {
+                            self.toggle_favorite(t.clone());
+                        }
+                        if item(ui, "Change icon…", "") {
+                            self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
+                        }
+                    }
                     ui.separator();
                     let dirs: Vec<PathBuf> = entries.iter().filter(|e| e.is_dir_like()).map(|e| e.path.clone()).collect();
                     if !dirs.is_empty() && item(ui, "Compute size", "") {
                         let paths = self.pane().targets();
                         self.compute_sizes(Some(paths));
                     }
-                    if is_dir && single && item(ui, "Change icon…", "") {
-                        self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
-                    }
                     if is_dir && single {
-                        if item(ui, if self.cfg.favorites.contains(t) { "Remove from favorites" } else { "Add to favorites" }, "") {
-                            self.toggle_favorite(t.clone());
-                        }
                         if !remote && item(ui, "Analyze space", "") {
                             self.space_of(t.clone());
                         }
                         if item(ui, "Find duplicates…", "") {
                             self.find_duplicates(t.clone());
                         }
-                        if !remote
-                            && item(ui, "Open terminal here", "")
-                            && let Err(e) = crate::open::open_terminal(t, &self.cfg.terminal)
-                        {
-                            self.toast(e, true);
+                    }
+                    if item(ui, "Copy path", "Ctrl+Shift+C") {
+                        self.copy_paths_text();
+                    }
+                    if crate::tools::netpath::has(t) {
+                        if item(ui, "Copy network path", "") {
+                            self.copy_network_paths(false);
+                        }
+                        if item(ui, "Copy smb:// address", "") {
+                            self.copy_network_paths(true);
                         }
                     }
-                    if item(ui, "Properties", "Ctrl+I") {
-                        self.cfg.info_panel = true;
+                    if is_dir
+                        && single
+                        && !remote
+                        && item(ui, "Open terminal here", "")
+                        && let Err(e) = crate::open::open_terminal(t, &self.cfg.terminal)
+                    {
+                        self.toast(e, true);
                     }
                     ui.separator();
                     if !remote && item(ui, "Move to trash", "Del") {
@@ -811,6 +815,10 @@ impl App {
                     }
                     if item(ui, "Delete permanently", "Shift+Del") {
                         self.trash_selection(true);
+                    }
+                    ui.separator();
+                    if item(ui, "Properties", "Ctrl+I") {
+                        self.cfg.info_panel = true;
                     }
                 } else {
                     if item(ui, "New folder…", "F7") {
@@ -857,7 +865,7 @@ impl App {
                         if self.tab().panes.len() == 2 && item(ui, "Synchronize folders…", "") {
                             self.start_sync();
                         }
-                        if item(ui, if self.cfg.favorites.contains(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {
+                        if item(ui, if self.is_favorite(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {
                             self.toggle_favorite(d);
                         }
                     }

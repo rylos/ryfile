@@ -113,22 +113,75 @@ fn subfolders(dir: &Path) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// The lists of the sidebar whose items reorder by dragging.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Group {
+    Fav,
+    Place,
+    Conn,
+}
+
+/// What is dragged inside the sidebar (rynas's application/x-rynas-files-fav, -conn, -vol),
+/// apart from the list's [`DragPayload`]: an item of a list by its index, or a section by
+/// its key.
+#[derive(Clone, Debug)]
+enum SideDrag {
+    Item(Group, usize),
+    Section(String),
+}
+
+const SEC_FAV: &str = "favorites";
+const SEC_PLACES: &str = "places";
+const SEC_DEVICES: &str = "devices";
+const SEC_CONNS: &str = "connections";
+
+#[derive(Clone)]
 enum Click {
     Go(Loc),
     NewTab(Loc),
+    OtherPane(PathBuf),
     Mount(String),
     Unmount(String, bool),
     RemoveFavorite(PathBuf),
+    ToggleFavorite(PathBuf),
+    RenameFavorite(PathBuf),
     EmptyTrash,
     Drop(PathBuf, Vec<PathBuf>),
     NewConn,
     OpenConn(String, bool),
     EditConn(String),
+    RenameConn(String),
+    DeleteConn(String),
     Disconnect(String),
+    /// a path (false) or an address (true) on the clipboard
+    Copy(String, bool),
+    Properties(PathBuf),
     /// the icon picker for a folder, beside its row
     Icon(PathBuf, Rect),
     /// a folder's subfolders shown or hidden
     Tree(PathBuf),
+    /// an item of a list dragged from an index before (false) or after (true) another
+    Reorder(Group, usize, usize, bool),
+    /// folders of the list made favorites, at a place or at the end
+    AddFavorites(Vec<PathBuf>, Option<usize>),
+    /// a section dragged before (false) or after (true) the one at an index
+    MoveSection(String, usize, bool),
+    DefaultOrder,
+    HideSection(String),
+    ShowSections,
+    HidePlace(String),
+    ShowPlaces,
+    DefaultPlaces,
+}
+
+/// A row of a sidebar menu: an icon, the text, what it does, red.
+enum Row {
+    Sep,
+    Act(&'static str, String, Click, bool),
+}
+
+fn act(icon: &'static str, label: &str, c: Click) -> Row {
+    Row::Act(icon, label.to_string(), c, false)
 }
 
 /// How an item of the sidebar is drawn.
@@ -145,21 +198,321 @@ struct Item<'a> {
     extra: Option<Click>,
     /// the folder is not there (a favorite on a drive unplugged)
     gone: bool,
+    /// its list, its place in it: it reorders by dragging
+    slot: Option<(Group, usize)>,
+    /// the rows of its menu
+    menu: Vec<Row>,
+    /// the folders dragged from the list, all folders: dropped at the top or bottom edge
+    /// of a favorite they become favorites there
+    drop_dirs: Option<&'a [PathBuf]>,
 }
 
 impl<'a> Item<'a> {
     fn new(glyph: &'a str, label: &'a str, loc: Option<Loc>) -> Self {
-        Item { glyph, label, sub: None, loc, arrow: None, depth: 0, extra: None, gone: false }
+        Item { glyph, label, sub: None, loc, arrow: None, depth: 0, extra: None, gone: false, slot: None, menu: Vec::new(), drop_dirs: None }
     }
 }
 
+/// A favorite: one of ryfile's, a GTK bookmark, or both.
+pub struct Fav {
+    pub path: PathBuf,
+    pub label: String,
+    pub ours: bool,
+    pub bookmark: bool,
+}
+
+/// A section of the sidebar.
+enum Sec {
+    Favorites,
+    Places,
+    Drive(crate::devices::Device, &'static str, (u64, u64)),
+    Devices,
+    Connections,
+}
+
+/// A place: its key, icon, name, where it leads.
+struct Place {
+    key: String,
+    glyph: &'static str,
+    label: String,
+    loc: Loc,
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
 impl App {
+    /// The favorites in the order shown: ryfile's and the GTK bookmarks every file manager
+    /// shares, a folder in both shown once; the order dragged, the new ones at the end.
+    pub fn fav_entries(&self) -> Vec<Fav> {
+        let mut natural: Vec<Fav> = Vec::new();
+        for p in &self.cfg.favorites {
+            if natural.iter().any(|f| &f.path == p) {
+                continue;
+            }
+            let label = self.cfg.favorite_labels.get(p).cloned().unwrap_or_else(|| name_of(p));
+            natural.push(Fav { path: p.clone(), label, ours: true, bookmark: false });
+        }
+        for (p, l) in &self.bookmarks {
+            match natural.iter_mut().find(|f| &f.path == p) {
+                Some(f) => {
+                    if f.ours && !f.bookmark && !self.cfg.favorite_labels.contains_key(p) {
+                        f.label = l.clone();
+                    }
+                    f.bookmark = true;
+                }
+                None => natural.push(Fav { path: p.clone(), label: l.clone(), ours: false, bookmark: true }),
+            }
+        }
+        let keys: Vec<PathBuf> = natural.iter().map(|f| f.path.clone()).collect();
+        let order = crate::sideorder::saved_first(&self.cfg.favorites_order, &keys);
+        let mut out = Vec::with_capacity(natural.len());
+        for k in order {
+            if let Some(i) = natural.iter().position(|f| f.path == k) {
+                out.push(natural.swap_remove(i));
+            }
+        }
+        out
+    }
+
+    /// A folder among ryfile's favorites or the GTK bookmarks.
+    pub fn is_favorite(&self, p: &Path) -> bool {
+        self.cfg.favorites.iter().any(|f| f == p) || self.bookmarks.iter().any(|(b, _)| b == p)
+    }
+
+    /// The bookmarks file rewritten by `f`, and read again.
+    fn edit_gtk(&mut self, f: impl FnOnce(&str) -> String) {
+        match crate::sideorder::edit_bookmarks(f) {
+            Ok(true) => self.bookmarks = crate::config::gtk_bookmarks(),
+            Ok(false) => {}
+            Err(e) => self.toast(trf("Cannot write {}: {}", &[&crate::sideorder::bookmarks_file().display(), &e]), true),
+        }
+    }
+
+    /// The favorites in a new order: ryfile's in the config, the GTK bookmarks in their file.
+    fn set_favorite_order(&mut self, order: Vec<PathBuf>) {
+        self.cfg.favorites.sort_by_key(|p| order.iter().position(|o| o == p).unwrap_or(usize::MAX));
+        self.edit_gtk(|t| crate::sideorder::reorder_bookmarks(t, &order));
+        self.cfg.favorites_order = order;
+        self.cfg.save();
+    }
+
+    /// Folders made favorites at `at` (the end when None); those already there move there.
+    fn add_favorites_at(&mut self, dirs: Vec<PathBuf>, at: Option<usize>) {
+        let mut order: Vec<PathBuf> = self.fav_entries().into_iter().map(|f| f.path).collect();
+        let mut at = at.unwrap_or(order.len()).min(order.len());
+        let mut added = 0;
+        for d in &dirs {
+            if let Some(i) = order.iter().position(|p| p == d) {
+                order.remove(i);
+                if i < at {
+                    at -= 1;
+                }
+            } else if !self.is_favorite(d) {
+                self.cfg.favorites.push(d.clone());
+                added += 1;
+            }
+        }
+        for (k, d) in dirs.into_iter().enumerate() {
+            order.insert(at + k, d);
+        }
+        self.set_favorite_order(order);
+        if added > 0 {
+            self.toast(tr("Added to favorites"), false);
+        }
+    }
+
+    /// A favorite taken out: from ryfile's and from the GTK bookmarks.
+    pub fn remove_favorite(&mut self, p: &Path) {
+        self.cfg.favorites.retain(|f| f != p);
+        self.cfg.favorite_labels.remove(p);
+        self.cfg.favorites_order.retain(|f| f != p);
+        if self.bookmarks.iter().any(|(b, _)| b == p) {
+            self.edit_gtk(|t| crate::sideorder::remove_bookmark(t, p));
+        }
+        self.cfg.save();
+        self.toast(tr("Removed from favorites"), false);
+    }
+
+    /// A favorite's name in the sidebar (the folder keeps its own); empty: the folder's name.
+    pub fn rename_favorite(&mut self, p: &Path, label: &str) {
+        let label = label.trim();
+        if self.cfg.favorites.iter().any(|f| f == p) {
+            if label.is_empty() || label == name_of(p) {
+                self.cfg.favorite_labels.remove(p);
+            } else {
+                self.cfg.favorite_labels.insert(p.to_path_buf(), label.to_string());
+            }
+            self.cfg.save();
+        }
+        if self.bookmarks.iter().any(|(b, _)| b == p) {
+            self.edit_gtk(|t| crate::sideorder::relabel_bookmark(t, p, label));
+        }
+    }
+
+    /// The panes inside a connection go home.
+    fn leave_conn(&mut self, id: &str) {
+        let ctx = self.ctx.clone();
+        let root = crate::conns::join(id, &[]);
+        for t in &mut self.tabs {
+            for p in &mut t.panes {
+                if p.dir().is_some_and(|d| d.starts_with(&root)) {
+                    p.go(Loc::Dir(fsx::home()), &ctx);
+                }
+            }
+        }
+    }
+
+    pub fn rename_conn(&mut self, id: &str, name: &str) {
+        let mut all = crate::vfs::connections();
+        if let Some(c) = all.iter_mut().find(|c| c.id == id) {
+            c.name = name.trim().to_string();
+        }
+        if let Err(e) = crate::vfs::set_connections(all) {
+            self.toast(e.to_string(), true);
+        }
+    }
+
+    pub fn delete_conn(&mut self, id: &str) {
+        self.leave_conn(id);
+        crate::vfs::disconnect(id);
+        let all: Vec<_> = crate::vfs::connections().into_iter().filter(|c| c.id != id).collect();
+        if let Err(e) = crate::vfs::set_connections(all) {
+            self.toast(e.to_string(), true);
+        }
+    }
+
+    /// The folders among those dragged from the list (read once for each drag).
+    fn dragged_dirs(&self, ctx: &egui::Context) -> Option<(Vec<PathBuf>, bool)> {
+        let payload = egui::DragAndDrop::payload::<DragPayload>(ctx)?;
+        let key = std::sync::Arc::as_ptr(&payload) as usize;
+        let id = egui::Id::unique("side-drag-dirs");
+        if let Some((k, dirs, all)) = ctx.data(|d| d.get_temp::<(usize, Vec<PathBuf>, bool)>(id))
+            && k == key
+        {
+            return Some((dirs, all));
+        }
+        let is_dir = |x: &PathBuf| {
+            self.tab().panes.iter().flat_map(|p| p.entries.iter()).find(|e| &e.path == x).map(|e| e.is_dir_like()).unwrap_or_else(|| !crate::vfs::is_remote(x) && x.is_dir())
+        };
+        let dirs: Vec<PathBuf> = payload.paths.iter().filter(|x| is_dir(x)).cloned().collect();
+        let all = !dirs.is_empty() && dirs.len() == payload.paths.len();
+        ctx.data_mut(|d| d.insert_temp(id, (key, dirs.clone(), all)));
+        Some((dirs, all))
+    }
+
+    /// The places in their order, without the hidden ones.
+    fn places(&self) -> Vec<Place> {
+        let home = fsx::home();
+        let mut all = vec![Place { key: "home".into(), glyph: G_HOME, label: tr("Home").into(), loc: Loc::Dir(home) }];
+        for (name, p) in &self.user_dirs {
+            all.push(Place { key: p.to_string_lossy().into_owned(), glyph: crate::icons::folder_glyph(name), label: name.clone(), loc: Loc::Dir(p.clone()) });
+        }
+        all.push(Place { key: "trash".into(), glyph: if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL }, label: tr("Trash").into(), loc: Loc::Trash });
+        all.push(Place { key: "root".into(), glyph: G_ROOT, label: tr("Root").into(), loc: Loc::Dir(PathBuf::from("/")) });
+        let keys: Vec<String> = all.iter().map(|p| p.key.clone()).collect();
+        let order = crate::sideorder::saved_order(&self.cfg.places_order, &keys);
+        let mut out = Vec::new();
+        for k in order {
+            if self.cfg.hidden_places.contains(&k) {
+                continue;
+            }
+            if let Some(i) = all.iter().position(|p| p.key == k) {
+                out.push(all.swap_remove(i));
+            }
+        }
+        out
+    }
+
+    /// The menu rows of a folder: open it in a new tab or the other pane, its path, its
+    /// icon, its properties.
+    fn folder_rows(&self, p: &Path, split: bool, favorite: bool) -> Vec<Row> {
+        let mut rows = vec![act("@plus", tr("Open in new tab"), Click::NewTab(Loc::Dir(p.to_path_buf())))];
+        if split {
+            rows.push(act("@split", tr("Open in the other pane"), Click::OtherPane(p.to_path_buf())));
+        }
+        rows.push(Row::Sep);
+        if favorite {
+            rows.push(act("@star", tr(if self.is_favorite(p) { "Remove from favorites" } else { "Add to favorites" }), Click::ToggleFavorite(p.to_path_buf())));
+        }
+        rows.push(act("@palette", tr("Icon…"), Click::Icon(p.to_path_buf(), Rect::NOTHING)));
+        rows.push(act("@link", tr("Copy path"), Click::Copy(crate::vfs::display(p), false)));
+        rows.push(act("@info", tr("Properties"), Click::Properties(p.to_path_buf())));
+        rows
+    }
+
+    /// The sections in their order: their keys, without the hidden ones.
+    fn sections(&self, others: bool) -> Vec<(String, Sec)> {
+        let mut all: Vec<(String, Sec)> = Vec::new();
+        if self.cfg.show_favorites {
+            all.push((SEC_FAV.into(), Sec::Favorites));
+        }
+        all.push((SEC_PLACES.into(), Sec::Places));
+        for d in &self.devices {
+            let g = if d.network {
+                G_NET
+            } else if d.removable {
+                G_USB
+            } else {
+                G_DRIVE
+            };
+            if let Some(m) = &d.mount
+                && let Some(u) = self.usage.get(m).copied()
+            {
+                all.push((format!("drive:{}", m.display()), Sec::Drive(d.clone(), g, u)));
+            }
+        }
+        if others {
+            all.push((SEC_DEVICES.into(), Sec::Devices));
+        }
+        all.push((SEC_CONNS.into(), Sec::Connections));
+        let keys: Vec<String> = all.iter().map(|(k, _)| k.clone()).collect();
+        let order = crate::sideorder::saved_order(&self.cfg.sidebar_order, &keys);
+        let mut out = Vec::new();
+        for k in order {
+            if self.cfg.hidden_sections.contains(&k) {
+                continue;
+            }
+            if let Some(i) = all.iter().position(|(x, _)| *x == k) {
+                out.push(all.swap_remove(i));
+            }
+        }
+        out
+    }
+
     pub fn draw_sidebar(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let mut clicks: Vec<Click> = Vec::new();
         let current = self.pane().loc.clone();
         let ctx = self.ctx.clone();
         self.side_tree.receive();
+        let split = self.tab().panes.len() == 2;
+        let dragged = self.dragged_dirs(&ctx);
+        let title_dirs: Option<Vec<PathBuf>> = dragged.as_ref().map(|(d, _)| d.clone()).filter(|d| !d.is_empty());
+        let item_dirs: Option<Vec<PathBuf>> = dragged.as_ref().filter(|(_, all)| *all).map(|(d, _)| d.clone());
+        // the drives not mounted and the network mounts, phones and cameras on USB (MTP)
+        let devices = self.devices.clone();
+        let others: Vec<(crate::devices::Device, &'static str)> = devices
+            .into_iter()
+            .filter(|d| d.mount.as_ref().is_none_or(|m| !self.usage.contains_key(m)))
+            .map(|d| {
+                let g = if d.network {
+                    G_NET
+                } else if d.removable {
+                    G_USB
+                } else {
+                    G_DRIVE
+                };
+                (d, g)
+            })
+            .collect();
+        let phones = crate::vfs::mtp_devices();
+        let sections = self.sections(!others.is_empty() || !phones.is_empty());
+        let sec_keys: Vec<String> = sections.iter().map(|(k, _)| k.clone()).collect();
+        let places = self.places();
+        let place_keys: Vec<String> = places.iter().map(|p| p.key.clone()).collect();
+        let favs = if self.cfg.show_favorites { self.fav_entries() } else { Vec::new() };
         let resp = egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(self.cfg.sidebar_width)
@@ -170,150 +523,212 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(10.0);
                     let hidden = self.cfg.show_hidden;
-                    // favorites: ryfile's and the GTK bookmarks every file manager shares
-                    if self.cfg.show_favorites {
-                        widgets::side_title(ui, &pal, tr("Favorites"), None);
-                        let favs: Vec<(PathBuf, String, bool)> = self
-                            .cfg
-                            .favorites
-                            .iter()
-                            .map(|p| (p.clone(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()), true))
-                            .chain(self.bookmarks.iter().filter(|(p, _)| !self.cfg.favorites.contains(p)).map(|(p, l)| (p.clone(), l.clone(), false)))
-                            .collect();
-                        if favs.is_empty() {
-                            hint(ui, &pal, tr("Ctrl+D adds the open folder"));
-                        }
-                        for (p, label, ours) in favs {
-                            let g = crate::icons::folder_glyph(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                            let exists = self.fav_ok.get(&p).copied().unwrap_or(true);
-                            let mut it = Item::new(if exists { g } else { G_STAR }, &label, exists.then(|| Loc::Dir(p.clone())));
-                            it.extra = if ours { Some(Click::RemoveFavorite(p.clone())) } else { None };
-                            it.gone = !exists;
-                            if !exists {
-                                it.sub = Some(tr("not available").into());
-                            }
-                            self.tree_item(ui, it, &p, &current, &pal, &mut clicks, hidden, &ctx);
-                        }
-                    }
-                    // places, with the space left on the home folder's drive
-                    let home = fsx::home();
-                    self.volume_title(ui, &pal, tr("Places"), self.usage.get(&home).copied());
-                    self.tree_item(ui, Item::new(G_HOME, tr("Home"), Some(Loc::Dir(home.clone()))), &home, &current, &pal, &mut clicks, hidden, &ctx);
-                    for (name, p) in self.user_dirs.clone() {
-                        let g = crate::icons::folder_glyph(&name);
-                        self.tree_item(ui, Item::new(g, &name, Some(Loc::Dir(p.clone()))), &p, &current, &pal, &mut clicks, hidden, &ctx);
-                    }
-                    let tg = if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL };
-                    let mut trash = Item::new(tg, tr("Trash"), Some(Loc::Trash));
-                    trash.extra = Some(Click::EmptyTrash);
-                    item(ui, trash, &current, &pal, &mut clicks);
-                    let root = PathBuf::from("/");
-                    self.tree_item(ui, Item::new(G_ROOT, tr("Root"), Some(Loc::Dir(root.clone()))), &root, &current, &pal, &mut clicks, hidden, &ctx);
-                    // each drive under a title of its own, with its free space and a usage bar
-                    let devices = self.devices.clone();
-                    let mut others = Vec::new();
-                    for d in devices {
-                        let g = if d.network {
-                            G_NET
-                        } else if d.removable {
-                            G_USB
-                        } else {
-                            G_DRIVE
-                        };
-                        let usage = d.mount.as_ref().and_then(|m| self.usage.get(m).copied());
-                        match (&d.mount, usage) {
-                            (Some(m), Some(u)) => {
-                                self.volume_title(ui, &pal, &d.label, Some(u));
-                                let mut it = Item::new(g, &d.label, Some(Loc::Dir(m.clone())));
-                                it.extra = if d.removable { d.dev.clone().map(|x| Click::Unmount(x, true)) } else { None };
-                                let m = m.clone();
-                                self.tree_item(ui, it, &m, &current, &pal, &mut clicks, hidden, &ctx);
-                            }
-                            _ => others.push((d, g)),
-                        }
-                    }
-                    // the network mounts, the drives not mounted, phones and cameras on USB (MTP)
-                    let phones = crate::vfs::mtp_devices();
-                    if !others.is_empty() || !phones.is_empty() {
-                        widgets::side_title(ui, &pal, tr("Devices"), None);
-                        for (d, g) in others {
-                            match (&d.mount, &d.dev) {
-                                (Some(m), _) => {
-                                    let m = m.clone();
-                                    self.tree_item(ui, Item::new(g, &d.label, Some(Loc::Dir(m.clone()))), &m, &current, &pal, &mut clicks, hidden, &ctx);
+                    let n = sections.len();
+                    for (idx, (key, sec)) in sections.iter().enumerate() {
+                        match sec {
+                            // favorites: ryfile's and the GTK bookmarks every file manager shares
+                            Sec::Favorites => {
+                                self.section_title(ui, &pal, key, tr("Favorites"), None, (idx, n), Vec::new(), title_dirs.as_deref(), &mut clicks);
+                                if favs.is_empty() {
+                                    hint(ui, &pal, tr("Ctrl+D adds the open folder"));
                                 }
-                                (None, Some(dev)) => {
-                                    let mut it = Item::new(g, &d.label, None);
-                                    it.sub = Some(tr("not mounted").into());
-                                    it.gone = true;
+                                let count = favs.len();
+                                for (i, f) in favs.iter().enumerate() {
+                                    let p = &f.path;
+                                    let g = crate::icons::folder_glyph(&name_of(p));
+                                    let exists = self.fav_ok.get(p).copied().unwrap_or(true);
+                                    let mut it = Item::new(if exists { g } else { G_STAR }, &f.label, exists.then(|| Loc::Dir(p.clone())));
+                                    it.extra = Some(Click::RemoveFavorite(p.clone()));
+                                    it.gone = !exists;
+                                    it.slot = Some((Group::Fav, i));
+                                    it.drop_dirs = item_dirs.as_deref();
+                                    if !exists {
+                                        it.sub = Some(tr("not available").into());
+                                    }
+                                    let mut rows = Vec::new();
+                                    if exists {
+                                        rows.push(act("@plus", tr("Open in new tab"), Click::NewTab(Loc::Dir(p.clone()))));
+                                        if split {
+                                            rows.push(act("@split", tr("Open in the other pane"), Click::OtherPane(p.clone())));
+                                        }
+                                        rows.push(Row::Sep);
+                                    }
+                                    rows.push(act("@rename", tr("Rename…"), Click::RenameFavorite(p.clone())));
+                                    if exists {
+                                        rows.push(act("@palette", tr("Icon…"), Click::Icon(p.clone(), Rect::NOTHING)));
+                                    }
+                                    move_rows(&mut rows, Group::Fav, i, count);
+                                    rows.push(Row::Sep);
+                                    rows.push(act("@link", tr("Copy path"), Click::Copy(crate::vfs::display(p), false)));
+                                    if exists {
+                                        rows.push(act("@info", tr("Properties"), Click::Properties(p.clone())));
+                                    }
+                                    rows.push(Row::Sep);
+                                    rows.push(Row::Act("@star", tr("Remove from favorites").into(), Click::RemoveFavorite(p.clone()), true));
+                                    it.menu = rows;
+                                    self.tree_item(ui, it, p, &current, &pal, &mut clicks, hidden, &ctx, split);
+                                }
+                            }
+                            // places, with the space left on the home folder's drive
+                            Sec::Places => {
+                                let mut extra = Vec::new();
+                                if !self.cfg.hidden_places.is_empty() {
+                                    extra.push(act("@eye", &trf("Show hidden places ({})", &[&self.cfg.hidden_places.len()]), Click::ShowPlaces));
+                                }
+                                if !self.cfg.places_order.is_empty() {
+                                    extra.push(act("@refresh", tr("Places in the default order"), Click::DefaultPlaces));
+                                }
+                                let usage = self.usage.get(&fsx::home()).copied();
+                                self.section_title(ui, &pal, key, tr("Places"), usage, (idx, n), extra, None, &mut clicks);
+                                let count = places.len();
+                                for (i, pl) in places.iter().enumerate() {
+                                    let mut it = Item::new(pl.glyph, &pl.label, Some(pl.loc.clone()));
+                                    it.slot = Some((Group::Place, i));
+                                    let mut rows = match &pl.loc {
+                                        Loc::Dir(p) => self.folder_rows(p, split, true),
+                                        Loc::Trash => vec![
+                                            act("@plus", tr("Open in new tab"), Click::NewTab(Loc::Trash)),
+                                            Row::Sep,
+                                            Row::Act("@trash", tr("Empty the trash").into(), Click::EmptyTrash, true),
+                                            Row::Sep,
+                                        ],
+                                    };
+                                    move_rows(&mut rows, Group::Place, i, count);
+                                    rows.push(Row::Sep);
+                                    rows.push(act("@eye", tr("Hide"), Click::HidePlace(pl.key.clone())));
+                                    it.menu = rows;
+                                    match &pl.loc {
+                                        Loc::Dir(p) => {
+                                            let p = p.clone();
+                                            self.tree_item(ui, it, &p, &current, &pal, &mut clicks, hidden, &ctx, split);
+                                        }
+                                        Loc::Trash => {
+                                            it.extra = Some(Click::EmptyTrash);
+                                            item(ui, it, &current, &pal, &mut clicks);
+                                        }
+                                    }
+                                }
+                            }
+                            // a drive under a title of its own, with its free space and a usage bar
+                            Sec::Drive(d, g, u) => {
+                                let m = d.mount.clone().unwrap_or_default();
+                                let mut extra = vec![act("@plus", tr("Open in new tab"), Click::NewTab(Loc::Dir(m.clone()))), act("@link", tr("Copy path"), Click::Copy(m.display().to_string(), false))];
+                                let eject = if d.removable { d.dev.clone() } else { None };
+                                if let Some(dev) = &eject {
+                                    extra.push(act("@eject", tr("Eject"), Click::Unmount(dev.clone(), true)));
+                                }
+                                self.section_title(ui, &pal, key, &d.label, Some(*u), (idx, n), extra, None, &mut clicks);
+                                let mut it = Item::new(g, &d.label, Some(Loc::Dir(m.clone())));
+                                it.extra = eject.clone().map(|x| Click::Unmount(x, true));
+                                let mut rows = self.folder_rows(&m, split, true);
+                                if let Some(dev) = &eject {
+                                    rows.push(Row::Sep);
+                                    rows.push(act("@eject", tr("Unmount"), Click::Unmount(dev.clone(), false)));
+                                    rows.push(act("@eject", tr("Eject"), Click::Unmount(dev.clone(), true)));
+                                }
+                                it.menu = rows;
+                                self.tree_item(ui, it, &m, &current, &pal, &mut clicks, hidden, &ctx, split);
+                            }
+                            Sec::Devices => {
+                                self.section_title(ui, &pal, key, tr("Devices"), None, (idx, n), Vec::new(), None, &mut clicks);
+                                for (d, g) in &others {
+                                    match (&d.mount, &d.dev) {
+                                        (Some(m), _) => {
+                                            let m = m.clone();
+                                            let mut it = Item::new(g, &d.label, Some(Loc::Dir(m.clone())));
+                                            it.menu = self.folder_rows(&m, split, true);
+                                            self.tree_item(ui, it, &m, &current, &pal, &mut clicks, hidden, &ctx, split);
+                                        }
+                                        (None, Some(dev)) => {
+                                            let mut it = Item::new(g, &d.label, None);
+                                            it.sub = Some(tr("not mounted").into());
+                                            it.gone = true;
+                                            it.menu = vec![act("@drive", tr("Mount"), Click::Mount(dev.clone()))];
+                                            let r = item(ui, it, &current, &pal, &mut clicks);
+                                            if r.clicked() {
+                                                clicks.push(Click::Mount(dev.clone()));
+                                            }
+                                            r.on_hover_text(trf("{} · {} · not mounted: click to mount", &[dev, &d.fstype]));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                for c in &phones {
+                                    let connected = crate::vfs::is_connected(&c.id);
+                                    let mut it = Item::new(G_PHONE, &c.name, None);
+                                    it.sub = Some("USB".into());
+                                    it.extra = connected.then(|| Click::Disconnect(c.id.clone()));
+                                    it.menu = vec![act("@forward", tr("Open"), Click::OpenConn(c.id.clone(), false)), act("@plus", tr("Open in new tab"), Click::OpenConn(c.id.clone(), true))];
+                                    if connected {
+                                        it.menu.push(Row::Sep);
+                                        it.menu.push(act("@eject", tr("Disconnect"), Click::Disconnect(c.id.clone())));
+                                    }
                                     let r = item(ui, it, &current, &pal, &mut clicks);
                                     if r.clicked() {
-                                        clicks.push(Click::Mount(dev.clone()));
+                                        clicks.push(Click::OpenConn(c.id.clone(), false));
                                     }
-                                    r.on_hover_text(trf("{} · {} · not mounted: click to mount", &[dev, &d.fstype]));
+                                    if r.middle_clicked() {
+                                        clicks.push(Click::OpenConn(c.id.clone(), true));
+                                    }
+                                    r.on_hover_text(if connected { tr("Phone or camera on USB (MTP)") } else { tr("Phone or camera on USB (MTP): click to open; unlock it and allow file transfer") });
                                 }
-                                _ => {}
+                            }
+                            // the remote servers (SMB, SFTP), the + of the title adds one
+                            Sec::Connections => {
+                                let extra = vec![act("@plus", tr("New connection"), Click::NewConn)];
+                                let t = self.section_title(ui, &pal, key, tr("Connections"), None, (idx, n), extra, None, &mut clicks);
+                                let add = Rect::from_center_size(Pos2::new(t.right() - 14.0, t.top() + 17.5), Vec2::splat(18.0));
+                                let ar = ui.interact(add, ui.scope_id().with("side-add"), Sense::click()).on_hover_text(tr("New connection"));
+                                if ar.hovered() {
+                                    ui.painter().rect_filled(add, CornerRadius::same(4), pal.surface2);
+                                }
+                                widgets::glyph(ui.painter(), add.center(), 14.0, G_PLUS, if ar.hovered() { pal.accent } else { pal.subtle });
+                                if ar.clicked() {
+                                    clicks.push(Click::NewConn);
+                                }
+                                let conns = crate::vfs::connections();
+                                if conns.is_empty() {
+                                    hint(ui, &pal, tr("SMB or SFTP servers: \\\\server in the path bar, or the +"));
+                                }
+                                let in_conn = match &current {
+                                    Loc::Dir(d) => crate::vfs::split(d).map(|(id, _)| id),
+                                    Loc::Trash => None,
+                                };
+                                let count = conns.len();
+                                for (i, c) in conns.iter().enumerate() {
+                                    let connected = crate::vfs::is_connected(&c.id);
+                                    let mut it = Item::new(G_NET, &c.name, None);
+                                    it.sub = Some(if c.kind == crate::conns::Kind::Sftp { format!("SFTP · {}", c.host) } else { c.host.clone() });
+                                    it.extra = connected.then(|| Click::Disconnect(c.id.clone()));
+                                    it.slot = Some((Group::Conn, i));
+                                    let mut rows = vec![
+                                        act("@forward", tr("Open"), Click::OpenConn(c.id.clone(), false)),
+                                        act("@plus", tr("Open in new tab"), Click::OpenConn(c.id.clone(), true)),
+                                        Row::Sep,
+                                        act("@rename", tr("Rename…"), Click::RenameConn(c.id.clone())),
+                                        act("@settings", tr("Edit…"), Click::EditConn(c.id.clone())),
+                                    ];
+                                    move_rows(&mut rows, Group::Conn, i, count);
+                                    rows.push(Row::Sep);
+                                    rows.push(act("@link", tr("Copy address"), Click::Copy(c.uri(), true)));
+                                    if connected {
+                                        rows.push(act("@eject", tr("Disconnect"), Click::Disconnect(c.id.clone())));
+                                    }
+                                    rows.push(Row::Sep);
+                                    rows.push(Row::Act("@trash", tr("Delete connection").into(), Click::DeleteConn(c.id.clone()), true));
+                                    it.menu = rows;
+                                    // a click opens it where it starts (connecting on a thread): no loc here
+                                    let r = item_lit(ui, it, &current, &pal, &mut clicks, in_conn.as_deref() == Some(c.id.as_str()));
+                                    if r.clicked() {
+                                        clicks.push(Click::OpenConn(c.id.clone(), false));
+                                    }
+                                    if r.middle_clicked() {
+                                        clicks.push(Click::OpenConn(c.id.clone(), true));
+                                    }
+                                    r.on_hover_text(c.uri());
+                                }
                             }
                         }
-                        for c in phones {
-                            let connected = crate::vfs::is_connected(&c.id);
-                            let mut it = Item::new(G_PHONE, &c.name, None);
-                            it.sub = Some("USB".into());
-                            it.extra = connected.then(|| Click::Disconnect(c.id.clone()));
-                            let r = item(ui, it, &current, &pal, &mut clicks);
-                            if r.clicked() {
-                                clicks.push(Click::OpenConn(c.id.clone(), false));
-                            }
-                            if r.middle_clicked() {
-                                clicks.push(Click::OpenConn(c.id.clone(), true));
-                            }
-                            r.on_hover_text(if connected { tr("Phone or camera on USB (MTP)") } else { tr("Phone or camera on USB (MTP): click to open; unlock it and allow file transfer") });
-                        }
-                    }
-                    // the remote servers (SMB, SFTP), the + of the title adds one
-                    let t = widgets::side_title(ui, &pal, tr("Connections"), None);
-                    let add = Rect::from_center_size(Pos2::new(t.right() - 14.0, t.top() + 17.5), Vec2::splat(18.0));
-                    let ar = ui.interact(add, ui.scope_id().with("side-add"), Sense::click()).on_hover_text(tr("New connection"));
-                    if ar.hovered() {
-                        ui.painter().rect_filled(add, CornerRadius::same(4), pal.surface2);
-                    }
-                    widgets::glyph(ui.painter(), add.center(), 14.0, G_PLUS, if ar.hovered() { pal.accent } else { pal.subtle });
-                    if ar.clicked() {
-                        clicks.push(Click::NewConn);
-                    }
-                    let conns = crate::vfs::connections();
-                    if conns.is_empty() {
-                        hint(ui, &pal, tr("SMB or SFTP servers: \\\\server in the path bar, or the +"));
-                    }
-                    let in_conn = match &current {
-                        Loc::Dir(d) => crate::vfs::split(d).map(|(id, _)| id),
-                        Loc::Trash => None,
-                    };
-                    for c in conns {
-                        let connected = crate::vfs::is_connected(&c.id);
-                        let mut it = Item::new(G_NET, &c.name, None);
-                        it.sub = Some(if c.kind == crate::conns::Kind::Sftp { format!("SFTP · {}", c.host) } else { c.host.clone() });
-                        it.extra = connected.then(|| Click::Disconnect(c.id.clone()));
-                        // a click opens it where it starts (connecting on a thread): no loc here
-                        let r = item_lit(ui, it, &current, &pal, &mut clicks, in_conn.as_deref() == Some(c.id.as_str()));
-                        if r.clicked() {
-                            clicks.push(Click::OpenConn(c.id.clone(), false));
-                        }
-                        if r.middle_clicked() {
-                            clicks.push(Click::OpenConn(c.id.clone(), true));
-                        }
-                        let r = r.on_hover_text(c.uri());
-                        r.context_menu(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            if widgets::menu_row(ui, &pal, "@rename", tr("Edit connection…"), "", false).clicked() {
-                                clicks.push(Click::EditConn(c.id.clone()));
-                                ui.close();
-                            }
-                            if connected && widgets::menu_row(ui, &pal, "@eject", tr("Disconnect"), "", false).clicked() {
-                                clicks.push(Click::Disconnect(c.id.clone()));
-                                ui.close();
-                            }
-                        });
                     }
                     ui.add_space(16.0);
                 });
@@ -326,6 +741,7 @@ impl App {
             match c {
                 Click::Go(l) => self.navigate(l),
                 Click::NewTab(l) => self.add_tab(l, None),
+                Click::OtherPane(p) => self.open_in_other_pane(p),
                 Click::Tree(p) => self.side_tree.toggle(&p),
                 Click::Mount(dev) => {
                     self.toast(trf("Mounting {}…", &[&dev]), false);
@@ -350,7 +766,12 @@ impl App {
                         Err(e) => vec![crate::app::BgDone::Toast(e, true)],
                     });
                 }
-                Click::RemoveFavorite(p) => self.toggle_favorite(p),
+                Click::RemoveFavorite(p) => self.remove_favorite(&p),
+                Click::ToggleFavorite(p) => self.toggle_favorite(p),
+                Click::RenameFavorite(p) => {
+                    let name = self.fav_entries().into_iter().find(|f| f.path == p).map(|f| f.label).unwrap_or_else(|| name_of(&p));
+                    self.dialog = crate::app::Dialog::RenameFavorite { path: p, name, fresh: true };
+                }
                 Click::OpenConn(id, new_tab) => {
                     let name = crate::vfs::connection(&id).map(|c| c.name).unwrap_or_default();
                     if !crate::vfs::is_connected(&id) {
@@ -368,16 +789,35 @@ impl App {
                         self.dialog = crate::app::Dialog::Connect(Box::new(crate::dialogs::ConnForm::new(Some(c))));
                     }
                 }
-                Click::Disconnect(id) => {
-                    let root = crate::conns::join(&id, &[]);
-                    for t in &mut self.tabs {
-                        for p in &mut t.panes {
-                            if p.dir().is_some_and(|d| d.starts_with(&root)) {
-                                p.go(Loc::Dir(fsx::home()), &ctx);
-                            }
-                        }
+                Click::RenameConn(id) => {
+                    if let Some(c) = crate::vfs::connection(&id) {
+                        self.dialog = crate::app::Dialog::RenameConn { id, name: c.name, fresh: true };
                     }
+                }
+                Click::DeleteConn(id) => {
+                    if let Some(c) = crate::vfs::connection(&id) {
+                        self.dialog = crate::app::Dialog::DeleteConn { id, name: c.name };
+                    }
+                }
+                Click::Disconnect(id) => {
+                    self.leave_conn(&id);
                     crate::vfs::disconnect(&id);
+                }
+                Click::Copy(text, address) => {
+                    self.ctx.copy_text(text.clone());
+                    crate::clip::offer_text(text);
+                    let what = if address { crate::app::plural(1, "address", "addresses") } else { crate::app::plural(1, "path", "paths") };
+                    self.toast(trf("Copied {} as text", &[&what]), false);
+                }
+                Click::Properties(p) => {
+                    match p.parent() {
+                        Some(parent) => {
+                            self.navigate(Loc::Dir(parent.to_path_buf()));
+                            self.pane_mut().select_after = Some(vec![p]);
+                        }
+                        None => self.navigate(Loc::Dir(p)),
+                    }
+                    self.cfg.info_panel = true;
                 }
                 Click::EmptyTrash => self.dialog = crate::app::Dialog::ConfirmEmptyTrash,
                 Click::Icon(p, anchor) => self.pick_icon(p, anchor),
@@ -395,17 +835,144 @@ impl App {
                         self.drop_items(target, paths, mods);
                     }
                 }
+                Click::Reorder(g, from, at, after) => {
+                    let to = crate::sideorder::drop_index(from, at, after);
+                    match g {
+                        Group::Fav => {
+                            let mut order: Vec<PathBuf> = self.fav_entries().into_iter().map(|f| f.path).collect();
+                            if crate::sideorder::move_in(&mut order, from, to) {
+                                self.set_favorite_order(order);
+                            }
+                        }
+                        Group::Place => {
+                            let mut order = place_keys.clone();
+                            if crate::sideorder::move_in(&mut order, from, to) {
+                                self.cfg.places_order = order;
+                                self.cfg.save();
+                            }
+                        }
+                        Group::Conn => {
+                            let mut all = crate::vfs::connections();
+                            if crate::sideorder::move_in(&mut all, from, to)
+                                && let Err(e) = crate::vfs::set_connections(all)
+                            {
+                                self.toast(e.to_string(), true);
+                            }
+                        }
+                    }
+                }
+                Click::AddFavorites(dirs, at) => self.add_favorites_at(dirs, at),
+                Click::MoveSection(key, at, after) => {
+                    let mut order = sec_keys.clone();
+                    if let Some(from) = order.iter().position(|k| *k == key)
+                        && crate::sideorder::move_in(&mut order, from, crate::sideorder::drop_index(from, at, after))
+                    {
+                        self.cfg.sidebar_order = order;
+                        self.cfg.save();
+                    }
+                }
+                Click::DefaultOrder => {
+                    self.cfg.sidebar_order.clear();
+                    self.cfg.save();
+                }
+                Click::HideSection(key) => {
+                    if key == SEC_FAV {
+                        self.cfg.show_favorites = false;
+                    } else if !self.cfg.hidden_sections.contains(&key) {
+                        self.cfg.hidden_sections.push(key);
+                    }
+                    self.cfg.save();
+                }
+                Click::ShowSections => {
+                    self.cfg.hidden_sections.clear();
+                    self.cfg.show_favorites = true;
+                    self.cfg.save();
+                }
+                Click::HidePlace(key) => {
+                    if !self.cfg.hidden_places.contains(&key) {
+                        self.cfg.hidden_places.push(key);
+                    }
+                    self.cfg.save();
+                }
+                Click::ShowPlaces => {
+                    self.cfg.hidden_places.clear();
+                    self.cfg.save();
+                }
+                Click::DefaultPlaces => {
+                    self.cfg.places_order.clear();
+                    self.cfg.save();
+                }
             }
         }
     }
 
-    /// A section title for a drive (`.vol-title`): its free space on the right, a usage
-    /// bar under it (amber past 85 %, red past 95 %).
-    fn volume_title(&self, ui: &mut egui::Ui, pal: &Palette, title: &str, usage: Option<(u64, u64)>) {
-        let free = usage.filter(|(_, t)| *t > 0).map(|(f, _)| fsx::human(f));
-        let r = widgets::side_title(ui, pal, title, free.as_deref());
-        if let Some((free, total)) = usage.filter(|(_, t)| *t > 0) {
-            ui.interact(r, ui.scope_id().with(("vol", title)), Sense::hover()).on_hover_text(trf("{} free of {}", &[&fsx::human(free), &fsx::human(total)]));
+    /// A section title (`.side-title`), `usage` for a drive: its free space on the right, a
+    /// usage bar under it (amber past 85 %, red past 95 %). It reorders by dragging (rynas's
+    /// `.vol-title`), a line showing where it lands; its menu moves it, hides it, puts the
+    /// sections back in their order. The Favorites title takes folders dragged from the
+    /// list (`.side-title.drop`).
+    #[allow(clippy::too_many_arguments)]
+    fn section_title(&self, ui: &mut egui::Ui, pal: &Palette, key: &str, title: &str, usage: Option<(u64, u64)>, (idx, n): (usize, usize), extra: Vec<Row>, drop_dirs: Option<&[PathBuf]>, clicks: &mut Vec<Click>) -> Rect {
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 31.0), Sense::hover());
+        let resp = ui.interact(rect, egui::Id::unique(("side-title", key)), Sense::click_and_drag());
+        resp.dnd_set_drag_payload(SideDrag::Section(key.to_string()));
+        if resp.dragged() {
+            ghost(ui.ctx(), pal, title);
+        }
+        let fav_drop = drop_dirs.filter(|_| key == SEC_FAV && resp.dnd_hover_payload::<DragPayload>().is_some());
+        let mut tp = *pal;
+        if fav_drop.is_some() {
+            tp.subtle = pal.accent;
+        }
+        let usage = usage.filter(|(_, t)| *t > 0);
+        let free = usage.map(|(f, _)| fsx::human(f));
+        widgets::side_title_at(ui, &tp, rect, title, free.as_deref());
+        if let Some(dirs) = fav_drop {
+            let r = rect.shrink2(Vec2::new(1.0, 3.0));
+            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            ui.painter().extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0, pal.accent), 5.0, 3.0));
+            if resp.dnd_release_payload::<DragPayload>().is_some() {
+                clicks.push(Click::AddFavorites(dirs.to_vec(), None));
+            }
+        }
+        if let Some(d) = resp.dnd_hover_payload::<SideDrag>()
+            && let SideDrag::Section(from) = &*d
+        {
+            let after = ui.ctx().pointer_latest_pos().is_some_and(|p| p.y > rect.center().y);
+            insertion_line(ui, pal, rect, after);
+            let from = from.clone();
+            if resp.dnd_release_payload::<SideDrag>().is_some() {
+                clicks.push(Click::MoveSection(from, idx, after));
+            }
+        }
+        let resp = match usage {
+            Some((free, total)) if !resp.dragged() => resp.on_hover_text(trf("{} free of {}", &[&fsx::human(free), &fsx::human(total)])),
+            _ => resp,
+        };
+        let mut rows = Vec::new();
+        if idx > 0 {
+            rows.push(act("@up", tr("Move up"), Click::MoveSection(key.to_string(), idx - 1, false)));
+        }
+        if idx + 1 < n {
+            rows.push(act("@down", tr("Move down"), Click::MoveSection(key.to_string(), idx + 1, true)));
+        }
+        if !extra.is_empty() {
+            rows.push(Row::Sep);
+            rows.extend(extra);
+        }
+        rows.push(Row::Sep);
+        rows.push(act("@eye", tr("Hide section"), Click::HideSection(key.to_string())));
+        let hidden = self.cfg.hidden_sections.len() + usize::from(!self.cfg.show_favorites);
+        if hidden > 0 {
+            rows.push(act("@eye", &trf("Show hidden sections ({})", &[&hidden]), Click::ShowSections));
+        }
+        if !self.cfg.sidebar_order.is_empty() {
+            rows.push(act("@refresh", tr("Default order"), Click::DefaultOrder));
+        }
+        menu(&resp, pal, &rows, rect, clicks);
+        if let Some(u) = usage {
+            let (free, total) = u;
             let used = 1.0 - free as f32 / total as f32;
             let w = ui.available_width();
             let (bar, _) = ui.allocate_exact_size(Vec2::new(w, 9.0), Sense::hover());
@@ -422,11 +989,12 @@ impl App {
             };
             ui.painter().rect_filled(f, CornerRadius::same(2), c);
         }
+        rect
     }
 
     /// A folder's item with its arrow, and its subfolders under it when open.
     #[allow(clippy::too_many_arguments)]
-    fn tree_item(&mut self, ui: &mut egui::Ui, mut it: Item, path: &Path, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, hidden: bool, ctx: &egui::Context) {
+    fn tree_item(&mut self, ui: &mut egui::Ui, mut it: Item, path: &Path, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, hidden: bool, ctx: &egui::Context, split: bool) {
         let open = self.side_tree.is_open(path);
         if !it.gone {
             it.arrow = Some(open);
@@ -453,12 +1021,70 @@ impl App {
             let g = if g.is_empty() { G_FOLDER } else { g };
             let mut child = Item::new(g, name, Some(Loc::Dir(p.clone())));
             child.depth = depth + 1;
-            self.tree_item(ui, child, &p, current, pal, clicks, hidden, ctx);
+            child.menu = self.folder_rows(&p, split, true);
+            self.tree_item(ui, child, &p, current, pal, clicks, hidden, ctx, split);
         }
         if shown.len() > TREE_MAX {
             tree_wait(ui, pal, pad, &trf("… and {} more", &[&(shown.len() - TREE_MAX)]));
         }
     }
+}
+
+/// "Move up" and "Move down" for the item at `i` of `n` (rynas's menus).
+fn move_rows(rows: &mut Vec<Row>, g: Group, i: usize, n: usize) {
+    if i > 0 {
+        rows.push(act("@up", tr("Move up"), Click::Reorder(g, i, i - 1, false)));
+    }
+    if i + 1 < n {
+        rows.push(act("@down", tr("Move down"), Click::Reorder(g, i, i + 1, true)));
+    }
+}
+
+/// A sidebar menu on `resp`; "Icon…" opens its picker beside `rect`.
+fn menu(resp: &egui::Response, pal: &Palette, rows: &[Row], rect: Rect, clicks: &mut Vec<Click>) {
+    if rows.is_empty() {
+        return;
+    }
+    resp.context_menu(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut sep = false;
+        for (i, row) in rows.iter().enumerate() {
+            match row {
+                Row::Sep => sep = i > 0,
+                Row::Act(icon, label, c, danger) => {
+                    if sep {
+                        ui.separator();
+                        sep = false;
+                    }
+                    if widgets::menu_row(ui, pal, icon, label, "", *danger).clicked() {
+                        clicks.push(match c {
+                            Click::Icon(p, _) => Click::Icon(p.clone(), rect),
+                            c => c.clone(),
+                        });
+                        ui.close();
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Where a dragged item lands (`.fav-before`, `.fav-after`): a 2 px accent line at the top
+/// or the bottom of `rect`.
+fn insertion_line(ui: &egui::Ui, pal: &Palette, rect: Rect, after: bool) {
+    let y = if after { rect.bottom() - 2.0 } else { rect.top() };
+    ui.painter().rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), 2.0)), CornerRadius::same(1), pal.accent);
+}
+
+/// What is dragged, by the pointer.
+fn ghost(ctx: &egui::Context, pal: &Palette, text: &str) {
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    let Some(p) = ctx.pointer_latest_pos() else { return };
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("side-ghost")));
+    let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(13.0), pal.text);
+    let r = Rect::from_min_size(p + Vec2::new(14.0, 6.0), g.size() + Vec2::new(16.0, 8.0));
+    painter.rect(r, CornerRadius::same(6), pal.surface2, Stroke::new(1.0, pal.border_strong), StrokeKind::Outside);
+    painter.galley(r.min + Vec2::new(8.0, 4.0), g, pal.text);
 }
 
 /// A hint in a section (`.hint` with 2 px × 10 px of padding).
@@ -485,21 +1111,68 @@ fn item_lit(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &
 
 /// One item (`.side-item`): 6 px × 10 px of padding, the icon in 18 px, 9 px, the name at
 /// 14 px in the text colour and a faint line under it; a tree item (`.tree-item`) is
-/// shorter, at 12.5 px, further in by 12 px for each level.
+/// shorter, at 12.5 px, further in by 12 px for each level. An item of a list reorders by
+/// dragging (after a few pixels, so a click stays a click), a line showing where it lands.
 fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, lit: bool, leaf: bool) -> egui::Response {
     let tree = it.depth > 0;
     let (font, icon, pad_y) = if tree { (12.5, 13.0, 3.0) } else { (14.0, 15.0, 6.0) };
     let line = if tree { 18.0 } else { 20.0 };
     let sub_h = if it.sub.is_some() { 15.0 } else { 0.0 };
     let h = pad_y * 2.0 + line + sub_h;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
+    let sense = if it.slot.is_some() { Sense::click_and_drag() } else { Sense::click() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), sense);
+    // the arrow and the button on the right sense what the item senses: a click-only
+    // button over a draggable item would leave the drag to the item (egui's hit test); the
+    // button shows while the pointer is in the item, also while it presses the button
+    if let Some((g, i)) = it.slot {
+        resp.dnd_set_drag_payload(SideDrag::Item(g, i));
+        if resp.dragged() {
+            ghost(ui.ctx(), pal, it.label);
+        }
+    }
+    let pointer_y = ui.ctx().pointer_latest_pos().map(|p| p.y);
+    // an item of the same list dragged over it: before or after it
+    let mut line_at: Option<bool> = None;
+    if let Some((g, i)) = it.slot
+        && let Some(d) = resp.dnd_hover_payload::<SideDrag>()
+        && let SideDrag::Item(dg, from) = &*d
+        && *dg == g
+    {
+        let after = pointer_y.is_some_and(|y| y > rect.center().y);
+        line_at = Some(after);
+        let from = *from;
+        if resp.dnd_release_payload::<SideDrag>().is_some() {
+            clicks.push(Click::Reorder(g, from, i, after));
+        }
+    }
+    // folders of the list at the top or bottom edge of a favorite: favorites there
+    let mut fav_insert = false;
+    if let (Some((Group::Fav, i)), Some(dirs), Some(y)) = (it.slot, it.drop_dirs, pointer_y)
+        && resp.dnd_hover_payload::<DragPayload>().is_some()
+    {
+        let edge = rect.height() * 0.25;
+        let after = if y < rect.top() + edge {
+            Some(false)
+        } else if y > rect.bottom() - edge || it.gone {
+            Some(y > rect.center().y)
+        } else {
+            None
+        };
+        if let Some(after) = after {
+            fav_insert = true;
+            line_at = Some(after);
+            if resp.dnd_release_payload::<DragPayload>().is_some() {
+                clicks.push(Click::AddFavorites(dirs.to_vec(), Some(i + usize::from(after))));
+            }
+        }
+    }
     let active = lit || it.loc.as_ref() == Some(current);
     let drop_target = match &it.loc {
         Some(Loc::Dir(p)) => Some(p.clone()),
         Some(Loc::Trash) => Some(PathBuf::from("trash:")),
         None => None,
     };
-    let hovering_drop = drop_target.is_some() && resp.dnd_hover_payload::<DragPayload>().is_some();
+    let hovering_drop = !fav_insert && drop_target.is_some() && resp.dnd_hover_payload::<DragPayload>().is_some();
     let radius = CornerRadius::same(7);
     if hovering_drop {
         ui.painter().rect(rect, radius, pal.accent_soft(), Stroke::new(2.0, pal.accent), StrokeKind::Inside);
@@ -510,6 +1183,9 @@ fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &m
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, radius, pal.surface2);
     }
+    if let Some(after) = line_at {
+        insertion_line(ui, pal, rect, after);
+    }
     let left = rect.left() + 10.0 + it.depth.min(8) as f32 * 12.0;
     let cy = rect.top() + pad_y + line / 2.0;
     // the arrow that lists the subfolders (`.si-tree`), 14 px, 6 px into the padding
@@ -518,7 +1194,7 @@ fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &m
     if let Some(open) = it.arrow {
         let ar = Rect::from_min_size(Pos2::new(left - 6.0, cy - 7.0), Vec2::splat(14.0));
         if !leaf {
-            let aresp = ui.interact(ar, resp.id.with("si-tree"), Sense::click()).on_hover_text(tr("Subfolders"));
+            let aresp = ui.interact(ar, resp.id.with("si-tree"), sense).on_hover_text(tr("Subfolders"));
             if aresp.hovered() {
                 ui.painter().rect_filled(ar, CornerRadius::same(4), pal.surface3);
             }
@@ -549,7 +1225,7 @@ fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &m
     // eject, disconnect, remove: a 20 px button on the right (`.si-eject`)
     let mut extra_clicked = false;
     if let Some(x) = &it.extra
-        && (resp.hovered() || matches!(x, Click::Unmount(..) | Click::Disconnect(_)))
+        && (resp.hovered() || ui.rect_contains_pointer(rect) || matches!(x, Click::Unmount(..) | Click::Disconnect(_)))
     {
         let (glyph, tip) = match x {
             Click::Unmount(..) => (G_EJECT, tr("Unmount and power off")),
@@ -559,7 +1235,7 @@ fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &m
         };
         if !glyph.is_empty() {
             let xr = Rect::from_center_size(Pos2::new(rect.right() - 16.0, cy), Vec2::splat(20.0));
-            let xresp = ui.interact(xr, resp.id.with("side-x"), Sense::click()).on_hover_text(tip);
+            let xresp = ui.interact(xr, resp.id.with("side-x"), sense).on_hover_text(tip);
             if xresp.hovered() {
                 ui.painter().rect_filled(xr, CornerRadius::same(5), pal.surface3);
             }
@@ -582,25 +1258,17 @@ fn item_ex(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &m
         if resp.middle_clicked() {
             clicks.push(Click::NewTab(l.clone()));
         }
-        if let Some(t) = &drop_target
+        if hovering_drop
+            && let Some(t) = &drop_target
             && let Some(p) = resp.dnd_release_payload::<DragPayload>()
         {
             clicks.push(Click::Drop(t.clone(), p.paths.clone()));
         }
-        if matches!(l, Loc::Trash) && resp.secondary_clicked() {
-            clicks.push(Click::EmptyTrash);
-        }
-        // the folder's menu: its icon (rynas's sidebar menu, "Icon…")
-        if let Loc::Dir(p) = l {
-            resp.context_menu(|ui| {
-                if widgets::menu_row(ui, pal, "@palette", tr("Icon…"), "", false).clicked() {
-                    clicks.push(Click::Icon(p.clone(), rect));
-                    ui.close();
-                }
-            });
-        }
     }
-    if let Some(Loc::Dir(p)) = &it.loc {
+    menu(&resp, pal, &it.menu, rect, clicks);
+    if let Some(Loc::Dir(p)) = &it.loc
+        && !resp.dragged()
+    {
         return resp.on_hover_text(crate::vfs::display(p));
     }
     resp

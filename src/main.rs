@@ -50,6 +50,7 @@ mod remote;
 mod rename;
 mod settings;
 mod sidebar;
+mod sideorder;
 mod space;
 mod theme;
 mod thumbs;

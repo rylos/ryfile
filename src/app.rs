@@ -56,6 +56,10 @@ pub enum Dialog {
     DropMenu { target: PathBuf, paths: Vec<PathBuf> },
     CopyTo { op: Op, paths: Vec<PathBuf>, dest: String, verify: bool, fresh: bool },
     Connect(Box<crate::dialogs::ConnForm>),
+    /// a favorite's name in the sidebar
+    RenameFavorite { path: PathBuf, name: String, fresh: bool },
+    RenameConn { id: String, name: String, fresh: bool },
+    DeleteConn { id: String, name: String },
 }
 
 pub struct CtxMenu {
@@ -792,14 +796,13 @@ impl App {
     }
 
     pub fn toggle_favorite(&mut self, path: PathBuf) {
-        if let Some(i) = self.cfg.favorites.iter().position(|p| p == &path) {
-            self.cfg.favorites.remove(i);
-            self.toast(tr("Removed from favorites"), false);
+        if self.is_favorite(&path) {
+            self.remove_favorite(&path);
         } else {
             self.cfg.favorites.push(path);
             self.toast(tr("Added to favorites"), false);
+            self.cfg.save();
         }
-        self.cfg.save();
     }
 
     pub fn do_undo(&mut self) {
