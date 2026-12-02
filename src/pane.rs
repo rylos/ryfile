@@ -21,9 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-/// What a description adds to a list row (under the folder's name).
-const DESC_H: f32 = 14.0;
-
 /// The height of a list row for the text size and density settings (26 at the defaults).
 pub fn row_h(cfg: &Config) -> f32 {
     use crate::config::{Density, TextSize};
@@ -1005,10 +1002,7 @@ impl Pane {
             self.refresh(dc.cfg);
         }
         let n = self.visible.len();
-        // a folder with described items (SMB shares with comments, folders given one in
-        // ryfile) has taller rows: the description goes under the name
-        let tall = self.dir().is_some_and(crate::sidebar::any_description_in);
-        let row_h = row_h(dc.cfg) + if tall { DESC_H } else { 0.0 };
+        let row_h = row_h(dc.cfg);
         let tree_on = self.tree_on(dc.cfg);
         let mut toggle = None;
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("list");
@@ -1081,8 +1075,7 @@ impl Pane {
             // indented by level, never more than 6: deep trees ellipsize their names instead
             x += self.depth_of(vis).min(6) as f32 * 16.0 + 16.0;
         }
-        let desc = if rect.height() > row_h(cfg) + DESC_H / 2.0 && e.is_dir_like() { crate::sidebar::folder_description(&e.path) } else { None };
-        let cy = rect.center().y - if desc.is_some() { DESC_H / 2.0 } else { 0.0 };
+        let cy = rect.center().y;
         if cfg.icons {
             let ic = icons::icon_color(e, color, pal);
             let ic = if cut && ic != color { ic.gamma_multiply(0.45) } else { ic };
@@ -1119,9 +1112,6 @@ impl Pane {
             }
             let gw = galley.size().x;
             painter.galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, color);
-            if let Some(d) = &desc {
-                painter.text(Pos2::new(x, cy + name_px / 2.0 + 7.0), Align2::LEFT_CENTER, d, FontId::proportional(11.5), pal.subtle);
-            }
             let mut tail_x = x + gw + 8.0;
             if let Some(t) = &e.link_target
                 && tail_x < right - 40.0

@@ -107,6 +107,29 @@ impl App {
                             page = *p;
                         }
                     }
+                    // SynoFile's credits at the foot of the navigation: the version, the
+                    // author with the GitHub mark
+                    {
+                        let c = pal.muted.gamma_multiply(0.75);
+                        let x = nav_rect.center().x;
+                        let font = egui::FontId::proportional(11.0);
+                        ui.painter().text(egui::pos2(x, nav_rect.bottom() - 30.0), egui::Align2::CENTER_CENTER, format!("v{}", env!("CARGO_PKG_VERSION")), font.clone(), c);
+                        let name = ui.painter().layout_no_wrap("Marco Ziliani".into(), font, c);
+                        let w = name.size().x + 6.0 + 13.0;
+                        let y = nav_rect.bottom() - 13.0;
+                        let left = x - w / 2.0;
+                        ui.painter().galley(egui::pos2(left, y - name.size().y / 2.0), name.clone(), c);
+                        let gh = egui::Rect::from_center_size(egui::pos2(left + name.size().x + 6.0 + 6.5, y), Vec2::splat(15.0));
+                        let r = ui.interact(gh, ui.scope_id().with("credits-github"), Sense::click()).on_hover_text("GitHub");
+                        let gc = if r.hovered() { pal.text } else { c };
+                        if r.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        ui.painter().text(gh.center(), egui::Align2::CENTER_CENTER, "\u{f09b}", crate::widgets::icons(13.0), gc);
+                        if r.clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/rylos"));
+                        }
+                    }
                     ui.painter().vline(nav_rect.right(), nav_rect.y_range(), Stroke::new(1.0, pal.border));
                     // the page
                     let (sec_rect, _) = ui.allocate_exact_size(Vec2::new(W - 170.0, body_h), Sense::hover());

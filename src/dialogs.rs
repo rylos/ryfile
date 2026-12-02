@@ -433,7 +433,7 @@ impl App {
                             r.lost_focus() && enter(ui)
                         });
                         ui.add_space(6.0);
-                        widgets::hint(ui, &pal, tr("Shown under the folder's name, in the list and in the sidebar. Empty: none."));
+                        widgets::hint(ui, &pal, tr("Shown under the name in the sidebar. Empty: none."));
                         ok
                     });
                     widgets::foot(

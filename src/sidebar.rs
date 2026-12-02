@@ -758,7 +758,8 @@ impl App {
                                     rows.push(Row::Act("@trash", tr("Delete connection").into(), Click::DeleteConn(c.id.clone()), true));
                                     it.menu = rows;
                                     // a click opens it where it starts (connecting on a thread): no loc here
-                                    let r = item_lit(ui, it, &current, &pal, &mut clicks, in_conn.as_deref() == Some(c.id.as_str()));
+                                    let root = crate::conns::join(&c.id, &[]);
+                                    let r = self.tree_item_lit(ui, it, &root, &current, &pal, &mut clicks, hidden, &ctx, split, in_conn.as_deref() == Some(c.id.as_str()));
                                     if r.clicked() {
                                         clicks.push(Click::OpenConn(c.id.clone(), false));
                                     }
@@ -1046,7 +1047,14 @@ impl App {
 
     /// A folder's item with its arrow, and its subfolders under it when open.
     #[allow(clippy::too_many_arguments)]
-    fn tree_item(&mut self, ui: &mut egui::Ui, mut it: Item, path: &Path, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, hidden: bool, ctx: &egui::Context, split: bool) {
+    fn tree_item(&mut self, ui: &mut egui::Ui, it: Item, path: &Path, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, hidden: bool, ctx: &egui::Context, split: bool) {
+        self.tree_item_lit(ui, it, path, current, pal, clicks, hidden, ctx, split, false);
+    }
+
+    /// `tree_item` lit as the one shown when `lit` (a connection whose folder the pane
+    /// shows); its response.
+    #[allow(clippy::too_many_arguments)]
+    fn tree_item_lit(&mut self, ui: &mut egui::Ui, mut it: Item, path: &Path, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, hidden: bool, ctx: &egui::Context, split: bool, lit: bool) -> egui::Response {
         let open = self.side_tree.is_open(path);
         if !it.gone {
             it.arrow = Some(open);
@@ -1057,14 +1065,14 @@ impl App {
         }
         let depth = it.depth;
         let leaf = self.side_tree.leaf(path, hidden);
-        item_ex(ui, it, current, pal, clicks, false, leaf);
+        let resp = item_ex(ui, it, current, pal, clicks, lit, leaf);
         if !open {
-            return;
+            return resp;
         }
         let pad = 10.0 + (depth.min(8) + 1) as f32 * 12.0;
         let Some(kids) = self.side_tree.kids(path, ctx).cloned() else {
             tree_wait(ui, pal, pad, "…");
-            return;
+            return resp;
         };
         let shown: Vec<&String> = kids.iter().filter(|n| hidden || !n.starts_with('.')).collect();
         for name in shown.iter().take(TREE_MAX) {
@@ -1079,6 +1087,7 @@ impl App {
         if shown.len() > TREE_MAX {
             tree_wait(ui, pal, pad, &trf("… and {} more", &[&(shown.len() - TREE_MAX)]));
         }
+        resp
     }
 }
 
@@ -1157,11 +1166,6 @@ fn item(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &mut 
     item_ex(ui, it, current, pal, clicks, false, false)
 }
 
-/// `item` lit as the one shown when `lit` (a connection whose folder the pane shows).
-fn item_lit(ui: &mut egui::Ui, it: Item, current: &Loc, pal: &Palette, clicks: &mut Vec<Click>, lit: bool) -> egui::Response {
-    item_ex(ui, it, current, pal, clicks, lit, false)
-}
-
 /// One item (`.side-item`): 6 px × 10 px of padding, the icon in 18 px, 9 px, the name at
 /// 14 px in the text colour and a faint line under it; a tree item (`.tree-item`) is
 /// shorter, at 12.5 px, further in by 12 px for each level. An item of a list reorders by
@@ -1173,7 +1177,7 @@ fn item_ex(ui: &mut egui::Ui, mut it: Item, current: &Loc, pal: &Palette, clicks
         _ => it.icon_key.as_deref(),
     };
     if !it.gone
-        && let Some(d) = key.and_then(description)
+        && let Some(d) = key.and_then(folder_description)
     {
         it.sub = Some(d);
     }
@@ -1312,6 +1316,9 @@ fn item_ex(ui: &mut egui::Ui, mut it: Item, current: &Loc, pal: &Palette, clicks
     if arrow_clicked {
         if let Some(Loc::Dir(p)) = &it.loc {
             clicks.push(Click::Tree(p.clone()));
+        } else if let Some(k) = &it.icon_key {
+            // a connection: its shares or top folders under it
+            clicks.push(Click::Tree(k.clone()));
         }
     } else if extra_clicked {
         if let Some(x) = it.extra {
@@ -1371,16 +1378,3 @@ pub fn folder_description(p: &Path) -> Option<String> {
     (c.kind == crate::conns::Kind::Smb).then(|| crate::remote::smb::remark(&c.host, &parts[0])).flatten()
 }
 
-/// Whether some item of the folder `dir` has a description (its rows are made taller).
-pub fn any_description_in(dir: &Path) -> bool {
-    {
-        let d = descriptions().read().unwrap();
-        if d.keys().any(|k| Path::new(k).parent() == Some(dir)) {
-            return true;
-        }
-    }
-    match crate::vfs::split(dir) {
-        Some((id, parts)) if parts.is_empty() => crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Smb && crate::remote::smb::has_remarks(&c.host)),
-        _ => false,
-    }
-}
