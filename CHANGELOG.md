@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.2 (2026-12-03)
+
+- **Toolbar on narrow windows**: what does not fit goes into a **»** menu, as Dolphin's (hidden
+  files, dual pane and info panel first, then the views) instead of disappearing
+- **Files being written show as `<name>.part`**, visible next to the target, as Dolphin's: copies,
+  transfers with servers and saves through the connection folder; removed when the operation
+  fails, and a leftover from a crash is written over by the next copy of the same file
+
 ## 0.8.1 (2026-12-03)
 
 ### Servers
