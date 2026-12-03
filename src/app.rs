@@ -1985,6 +1985,10 @@ impl eframe::App for App {
             let rect = ui.available_rect_before_wrap();
             let mut all_events = Vec::new();
             for side in 0..n {
+                // a pane's own dual-pane button may have closed the right pane in this frame
+                if side >= self.tabs[cur].panes.len() {
+                    break;
+                }
                 let r = if n == 1 {
                     rect
                 } else {
@@ -2021,6 +2025,9 @@ impl eframe::App for App {
                 }
             }
             for (side, events) in all_events {
+                if side >= self.tabs[cur].panes.len() {
+                    continue;
+                }
                 self.handle_events(cur, side, events, mods);
             }
         });

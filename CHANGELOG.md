@@ -6,6 +6,8 @@
   (on by default); the window closes by itself only when the copy ends without errors
 - Transfer cards in the drawer: the tile, title and state chip centred on one line, the title
   using all the room left, as rynas's
+- Fixed a crash when dual pane was turned off from a pane's own button or » menu (the right
+  pane was still drawn after it had been closed)
 
 ## 0.8.2 (2026-12-03)
 

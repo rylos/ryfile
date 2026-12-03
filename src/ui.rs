@@ -668,6 +668,10 @@ impl App {
         }
         if want_split {
             self.toggle_split();
+            // the button of the right pane closes that very pane: nothing of it is left to draw
+            if side >= self.tabs[tab].panes.len() {
+                return events;
+            }
         }
         if want_hidden {
             self.toggle_hidden();
