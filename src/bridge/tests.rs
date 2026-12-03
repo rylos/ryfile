@@ -659,3 +659,10 @@ fn mounted_through_the_kernel() {
     drop(session);
     assert!(!alive.load(Ordering::SeqCst), "the session ended with the unmount");
 }
+
+/// A test's bridge takes its temp folder with it.
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.spool);
+    }
+}

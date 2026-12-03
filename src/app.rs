@@ -1408,6 +1408,12 @@ impl App {
             }
             return;
         }
+        if self.about_open {
+            if k(none, Key::Escape) {
+                self.about_open = false;
+            }
+            return;
+        }
         if !matches!(self.dialog, Dialog::None) || self.space.is_some() || self.tools.open() || self.settings_open || self.confirm_quit {
             if k(none, Key::Escape) {
                 self.dialog = Dialog::None;
