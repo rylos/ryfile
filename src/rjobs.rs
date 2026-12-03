@@ -594,8 +594,8 @@ fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) 
         p.cur_done = 0;
     }
     let part = part_of(dst);
-    let mut tries = 0;
-    loop {
+    let mut tries = if copy_on_server(cx, sides, src, &part)? { TRIES } else { 0 };
+    while tries < TRIES {
         tries += 1;
         let before = cx.p().done_bytes;
         match copy_once(cx, sides, src, &part, sm)? {
@@ -660,6 +660,44 @@ fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) 
     sides.set_times(dst, &sm);
     cx.p().done_files += 1;
     Ok(true)
+}
+
+/// A copy within one server done by the server itself, the data never crossing the network
+/// (SMB copychunk; on btrfs a clone, a few seconds for any size). True: `part` holds the
+/// copy. False: the server cannot (another share, an old server), nothing was left, the
+/// usual copy follows.
+fn copy_on_server(cx: &mut Ctx, sides: &Sides, src: &Path, part: &Path) -> R<bool> {
+    let (Some((a, pa)), Some((b, pb))) = (crate::vfs::split(src), crate::vfs::split(part)) else { return Ok(false) };
+    let Some(fs) = sides.fss.get(&a).filter(|_| a == b) else { return Ok(false) };
+    let _ = fs.remove(&pb, false);
+    let (mut last, mut stop) = (0u64, None);
+    let r = fs.server_copy(&pa, &pb, &mut |done| {
+        {
+            let mut p = cx.p();
+            p.done_bytes += done - last;
+            p.cur_done = done;
+        }
+        last = done;
+        match cx.checkpoint(0) {
+            Ok(()) => true,
+            Err(s) => {
+                stop = Some(s);
+                false
+            }
+        }
+    });
+    if r.is_ok() {
+        return Ok(true);
+    }
+    {
+        let mut p = cx.p();
+        p.done_bytes -= last;
+        p.cur_done = 0;
+    }
+    match stop {
+        Some(s) => Err(s),
+        None => Ok(false),
+    }
 }
 
 /// One attempt at the data of a file, into `part`.

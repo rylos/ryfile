@@ -116,6 +116,14 @@ pub trait Fs: Send {
         Ok(false)
     }
     fn remove(&self, path: &[String], dir: bool) -> io::Result<()>;
+    /// Copies the file `from` to the new file `to` on the server itself, the data never
+    /// crossing the network (SMB copychunk: a clone on btrfs, ZFS or ReFS shares). `progress`
+    /// gets the bytes done so far and answers whether to go on. `Unsupported`: the server
+    /// cannot (nothing is left at `to`), the caller copies the usual way.
+    fn server_copy(&self, from: &[String], to: &[String], progress: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+        let _ = (from, to, progress);
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// free and total bytes where `path` is
     fn space(&self, path: &[String]) -> Option<(u64, u64)>;
     fn set_mtime(&self, path: &[String], mtime: i64);

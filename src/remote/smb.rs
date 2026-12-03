@@ -510,6 +510,70 @@ impl Fs for Smb {
         Ok(Box::new(SmbWriter::new(Arc::new(file), at.unwrap_or(0), self.max_io().1)))
     }
 
+    /// FSCTL_SRV_COPYCHUNK in batches of 16 chunks of 1 MiB, the limits Windows and Samba
+    /// both take; the shares may differ (the resume key names the source on the server).
+    fn server_copy(&self, from: &[String], to: &[String], progress: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+        use smb::{SrvCopychunkCopy, SrvCopychunkItem, SrvRequestResumeKeyRequest};
+        const CHUNK: u64 = 1024 * 1024;
+        const CHUNKS: u64 = 16;
+        let src = match self.client.create_file(&self.unc(from)?, &read_only()).map_err(map)? {
+            Resource::File(f) => f,
+            other => {
+                close(other);
+                return Err(errno(libc::EISDIR));
+            }
+        };
+        let args = FileCreateArgs {
+            desired_access: FileAccessMask::new().with_generic_read(true).with_generic_write(true),
+            ..FileCreateArgs::make_create_new(FileAttributes::new(), CreateOptions::new().with_non_directory_file(true))
+        };
+        let dst = match self.client.create_file(&self.unc(to)?, &args) {
+            Ok(Resource::File(f)) => f,
+            Ok(other) => {
+                close(other);
+                let _ = src.close();
+                return Err(errno(libc::EISDIR));
+            }
+            Err(e) => {
+                let _ = src.close();
+                return Err(map(e));
+            }
+        };
+        let mut run = || -> io::Result<()> {
+            let len = src.get_len().map_err(map)?;
+            let key = src.fsctl(SrvRequestResumeKeyRequest(())).map_err(|_| io::Error::from(io::ErrorKind::Unsupported))?.resume_key;
+            let mut at = 0u64;
+            while at < len {
+                let end = (at + CHUNK * CHUNKS).min(len);
+                let chunks = (at..end)
+                    .step_by(CHUNK as usize)
+                    .map(|o| SrvCopychunkItem { source_offset: o, target_offset: o, length: (end - o).min(CHUNK) as u32 })
+                    .collect::<Vec<_>>();
+                let r = dst.fsctl(SrvCopychunkCopy { source_key: key, chunks }).map_err(|e| {
+                    // refused on the first batch: the server does not do it (or not across
+                    // these shares); later, a real failure
+                    // Samba answers Access Denied across shares
+                    if at == 0 { io::Error::from(io::ErrorKind::Unsupported) } else { map(e) }
+                })?;
+                if r.total_bytes_written as u64 != end - at {
+                    return Err(io::Error::other("server-side copy wrote less than asked"));
+                }
+                at = end;
+                if !progress(at) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+            }
+            Ok(())
+        };
+        let out = run();
+        let _ = src.close();
+        let _ = dst.close();
+        if out.is_err() {
+            let _ = self.remove(to, false);
+        }
+        out
+    }
+
     fn mkdir(&self, path: &[String]) -> io::Result<()> {
         if path.len() < 2 {
             return Err(errno(libc::EACCES));
@@ -1500,5 +1564,39 @@ mod tests {
         drop(r);
         drop(smb);
         Smb::connect(&conn).unwrap().remove(&path, false).unwrap();
+    }
+}
+
+/// A server-side copy against a real server, with a saved connection: `#[ignore]`d. Run with
+/// `--ignored` and `RYFILE_TEST_CONN=<name>`, `RYFILE_TEST_SRC=share/dir/file`,
+/// `RYFILE_TEST_DST=share/dir`; the copy is removed at the end.
+#[cfg(test)]
+mod live_server_copy {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs a saved SMB connection: RYFILE_TEST_CONN, RYFILE_TEST_SRC, RYFILE_TEST_DST"]
+    fn server_copy_on_a_saved_connection() {
+        let name = std::env::var("RYFILE_TEST_CONN").unwrap();
+        let conn = crate::conns::load().into_iter().find(|c| c.name == name).expect("no such connection");
+        let parts = |v: &str| std::env::var(v).unwrap().split('/').map(String::from).collect::<Vec<_>>();
+        let src = parts("RYFILE_TEST_SRC");
+        let mut dst = parts("RYFILE_TEST_DST");
+        dst.push(format!("{}.srvcopy-test", src.last().unwrap()));
+        let smb = Smb::connect(&conn).unwrap();
+        let len = smb.stat(&src).unwrap().size;
+        let t = std::time::Instant::now();
+        let mut calls = 0;
+        let r = smb.server_copy(&src, &dst, &mut |_| {
+            calls += 1;
+            true
+        });
+        let secs = t.elapsed().as_secs_f64();
+        eprintln!("server_copy {:?}: {} bytes in {secs:.2} s ({calls} batches)", r.as_ref().map_err(|e| e.to_string()), len);
+        if r.is_ok() {
+            assert_eq!(smb.stat(&dst).unwrap().size, len);
+            smb.remove(&dst, false).unwrap();
+        }
+        r.unwrap();
     }
 }

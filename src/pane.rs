@@ -148,6 +148,14 @@ pub struct Pane {
     pub dir_sizes: HashMap<PathBuf, (u64, bool)>,
     sizes_rx: Option<Receiver<(PathBuf, u64, bool)>>,
     sizes_cancel: Arc<AtomicBool>,
+    /// what is inside the folders shown with an arrow, as Dolphin counts them: (something
+    /// not hidden, something hidden); an empty folder loses its arrow
+    kids: HashMap<PathBuf, (bool, bool)>,
+    /// folders counted or being counted since the last load, and those waiting for it
+    kids_asked: HashSet<PathBuf>,
+    kids_queue: Vec<PathBuf>,
+    kids_tx: Sender<(u64, PathBuf, (bool, bool))>,
+    kids_rx: Receiver<(u64, PathBuf, (bool, bool))>,
     /// letters typed to jump to a name, and when the last one came
     typeahead: (String, Instant),
     cols: columns::ColState,
@@ -158,6 +166,7 @@ pub struct Pane {
 impl Pane {
     pub fn new(loc: Loc, cfg: &Config) -> Self {
         let (tree_tx, tree_rx) = channel();
+        let (kids_tx, kids_rx) = channel();
         Pane {
             loc,
             back: Vec::new(),
@@ -205,6 +214,11 @@ impl Pane {
             dir_sizes: HashMap::new(),
             sizes_rx: None,
             sizes_cancel: Arc::new(AtomicBool::new(false)),
+            kids: HashMap::new(),
+            kids_asked: HashSet::new(),
+            kids_queue: Vec::new(),
+            kids_tx,
+            kids_rx,
             typeahead: (String::new(), Instant::now() - Duration::from_secs(10)),
             cols: columns::ColState::default(),
             view_seen: None,
@@ -255,6 +269,9 @@ impl Pane {
         self.visible.clear();
         self.tree.clear();
         self.tree_gen += 1;
+        self.kids.clear();
+        self.kids_asked.clear();
+        self.kids_queue.clear();
         self.dir_sizes.clear();
         self.sizes_cancel.store(true, Ordering::SeqCst);
         self.sizes_rx = None;
@@ -304,6 +321,8 @@ impl Pane {
     pub fn reload(&mut self, ctx: &egui::Context) {
         // the first batch of the new load replaces what is shown (no flash of an empty list)
         self.keep_old = true;
+        // counted again as they show, the old counts kept until then (no arrows flashing)
+        self.kids_asked.clear();
         self.generation += 1;
         let generation = self.generation;
         let (tx, rx) = channel();
@@ -414,6 +433,7 @@ impl Pane {
         }
         changed |= self.poll_tree();
         changed |= self.poll_sizes();
+        self.poll_kids(ctx);
         self.cols.poll();
         if changed {
             self.refresh(cfg);

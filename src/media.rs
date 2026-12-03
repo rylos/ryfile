@@ -83,7 +83,6 @@ fn describe_remote(path: &Path) -> Facts {
 /// A loopback HTTP server for one remote file, with byte ranges, for ffprobe: its URL (with
 /// a random path no other program can guess) and the flag that ends it.
 fn serve_ranges(fs: Box<dyn crate::remote::Fs>, parts: Vec<String>) -> Option<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> {
-    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
     use std::sync::atomic::{AtomicBool, Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     let port = listener.local_addr().ok()?.port();
@@ -92,81 +91,98 @@ fn serve_ranges(fs: Box<dyn crate::remote::Fs>, parts: Vec<String>) -> Option<(S
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let want = format!("/{token}");
+    // each request on a thread of its own: ffprobe opens the next range (a seek to a video's
+    // index at its end) before it hangs up on the one it was reading, so one at a time the
+    // two waited on each other until ffprobe's time ran out
+    let fs = std::sync::Arc::new(std::sync::Mutex::new(fs));
+    let len = fs.lock().unwrap().reader(&parts).ok()?.len();
     std::thread::Builder::new()
         .name("ryfile-probe".into())
         .spawn(move || {
-            let mut reader = match fs.reader(&parts) {
-                Ok(r) => r,
-                Err(_) => return,
-            };
-            let len = reader.len();
             for conn in listener.incoming() {
                 if flag.load(Ordering::SeqCst) {
                     return;
                 }
-                let Ok(mut conn) = conn else { continue };
-                let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
-                let mut rd = BufReader::new(match conn.try_clone() {
-                    Ok(c) => c,
-                    Err(_) => continue,
-                });
-                let mut line = String::new();
-                if rd.read_line(&mut line).is_err() {
-                    continue;
-                }
-                let target = line.split_whitespace().nth(1).unwrap_or("").to_string();
-                let head = line.starts_with("HEAD ");
-                let mut range: Option<(u64, Option<u64>)> = None;
-                loop {
-                    let mut h = String::new();
-                    if rd.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
-                        break;
-                    }
-                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("range:").map(|v| v.trim().to_string())
-                        && let Some(r) = v.strip_prefix("bytes=")
-                    {
-                        let (a, b) = r.split_once('-').unwrap_or((r, ""));
-                        range = a.parse().ok().map(|a| (a, b.parse().ok()));
-                    }
-                }
-                if target != want {
-                    let _ = conn.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    continue;
-                }
-                let (start, end) = match range {
-                    Some((a, b)) => (a.min(len), b.map(|b| b.min(len.saturating_sub(1))).unwrap_or(len.saturating_sub(1))),
-                    None => (0, len.saturating_sub(1)),
-                };
-                let n = if len == 0 { 0 } else { end.saturating_sub(start) + 1 };
-                let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
-                let hdr = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {n}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
-                );
-                if conn.write_all(hdr.as_bytes()).is_err() || head {
-                    continue;
-                }
-                if reader.seek(SeekFrom::Start(start)).is_err() {
-                    continue;
-                }
-                let mut left = n;
-                let mut buf = vec![0u8; 256 * 1024];
-                while left > 0 && !flag.load(Ordering::SeqCst) {
-                    let want = (left as usize).min(buf.len());
-                    match reader.read(&mut buf[..want]) {
-                        Ok(0) | Err(_) => break,
-                        Ok(k) => {
-                            // ffprobe hangs up once it has read what it needs
-                            if conn.write_all(&buf[..k]).is_err() {
-                                break;
-                            }
-                            left -= k as u64;
-                        }
-                    }
-                }
+                let Ok(conn) = conn else { continue };
+                let (fs, parts, flag, want) = (fs.clone(), parts.clone(), flag.clone(), want.clone());
+                let _ = std::thread::Builder::new().name("ryfile-probe-range".into()).spawn(move || serve_range(conn, &fs, &parts, len, &want, &flag));
             }
         })
         .ok()?;
     Some((url, stop))
+}
+
+/// One request of [`serve_ranges`]: the range asked for, read through a reader of its own.
+fn serve_range(
+    mut conn: std::net::TcpStream,
+    fs: &std::sync::Mutex<Box<dyn crate::remote::Fs>>,
+    parts: &[String],
+    len: u64,
+    want: &str,
+    flag: &std::sync::atomic::AtomicBool,
+) {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+    use std::sync::atomic::Ordering;
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+    // a reader that stopped reading (ffprobe went elsewhere) does not hold the thread
+    let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
+    let Ok(c) = conn.try_clone() else { return };
+    let mut rd = BufReader::new(c);
+    let mut line = String::new();
+    if rd.read_line(&mut line).is_err() {
+        return;
+    }
+    let target = line.split_whitespace().nth(1).unwrap_or("").to_string();
+    let head = line.starts_with("HEAD ");
+    let mut range: Option<(u64, Option<u64>)> = None;
+    loop {
+        let mut h = String::new();
+        if rd.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+            break;
+        }
+        if let Some(v) = h.to_ascii_lowercase().strip_prefix("range:").map(|v| v.trim().to_string())
+            && let Some(r) = v.strip_prefix("bytes=")
+        {
+            let (a, b) = r.split_once('-').unwrap_or((r, ""));
+            range = a.parse().ok().map(|a| (a, b.parse().ok()));
+        }
+    }
+    if target != want {
+        let _ = conn.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    let (start, end) = match range {
+        Some((a, b)) => (a.min(len), b.map(|b| b.min(len.saturating_sub(1))).unwrap_or(len.saturating_sub(1))),
+        None => (0, len.saturating_sub(1)),
+    };
+    let n = if len == 0 { 0 } else { end.saturating_sub(start) + 1 };
+    let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
+    let hdr = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {n}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
+    );
+    if conn.write_all(hdr.as_bytes()).is_err() || head || n == 0 {
+        return;
+    }
+    let reader = fs.lock().unwrap().reader(parts);
+    let Ok(mut reader) = reader else { return };
+    if reader.seek(SeekFrom::Start(start)).is_err() {
+        return;
+    }
+    let mut left = n;
+    let mut buf = vec![0u8; 256 * 1024];
+    while left > 0 && !flag.load(Ordering::SeqCst) {
+        let want = (left as usize).min(buf.len());
+        match reader.read(&mut buf[..want]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => {
+                // ffprobe hangs up once it has read what it needs
+                if conn.write_all(&buf[..k]).is_err() {
+                    break;
+                }
+                left -= k as u64;
+            }
+        }
+    }
 }
 
 pub fn is_av(ext: &str) -> bool {

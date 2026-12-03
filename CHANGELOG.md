@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Copies within one SMB share are done by the server** (copychunk, as Windows and macOS):
+  the data never crosses the network, and on a btrfs share it is a clone (12.9 GB in half a
+  second on a Synology); a server that cannot, or a copy between two shares, goes the usual way
+- **Info panel for videos on servers**: codecs and audio tracks came after 8 s or not at all
+  for some files (an MKV with its index at the end); now in a fraction of a second
+- **No arrow on empty folders** in the list, as Dolphin: each folder shown is counted in the
+  background (hidden files only when they are shown), servers included
 - Transfers: a **"Close when done"** box in the transfer window, its starting value in Settings
   (on by default); the window closes by itself only when the copy ends without errors
 - Transfer cards in the drawer: the tile, title and state chip centred on one line, the title

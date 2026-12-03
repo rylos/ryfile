@@ -196,6 +196,22 @@ impl Pane {
         if !self.can_open(e, dc.cfg) {
             return None;
         }
+        // an empty folder has no arrow (once counted; until then it has one, as Dolphin)
+        if !self.tree.contains_key(&e.path) {
+            let path = e.path.clone();
+            if let Some(&(shown, hidden)) = self.kids.get(&path)
+                && !(shown || dc.cfg.show_hidden && hidden)
+            {
+                if self.kids_asked.insert(path.clone()) {
+                    self.kids_queue.push(path);
+                }
+                return None;
+            }
+            if self.kids_asked.insert(path.clone()) {
+                self.kids_queue.push(path);
+            }
+        }
+        let e = self.entry_at(vis)?;
         let indent = self.depth_of(vis).min(6) as f32 * 16.0;
         let r = Rect::from_center_size(Pos2::new(row.left() + 10.0 + indent + 7.0, row.center().y), Vec2::splat(16.0));
         let resp = ui.interact(r, ui.scope_id().with(("twisty", &e.path)), Sense::click());
@@ -213,6 +229,34 @@ impl Pane {
         let clicked = resp.clicked();
         resp.on_hover_text(if state.is_some() { tr("Collapse") } else { tr("Expand") });
         clicked.then_some(path)
+    }
+
+    /// Counts the folders that showed an arrow since the last call, on one thread; takes in
+    /// what was counted.
+    pub(super) fn poll_kids(&mut self, ctx: &egui::Context) {
+        let mut changed = false;
+        while let Ok((generation, path, k)) = self.kids_rx.try_recv() {
+            if generation == self.tree_gen && self.kids.insert(path, k) != Some(k) {
+                changed = true;
+            }
+        }
+        if changed {
+            ctx.request_repaint();
+        }
+        if self.kids_queue.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.kids_queue);
+        let (tx, generation, c) = (self.kids_tx.clone(), self.tree_gen, ctx.clone());
+        std::thread::spawn(move || {
+            for p in batch {
+                let Some(k) = kids_of(&p) else { continue };
+                if tx.send((generation, p, k)).is_err() {
+                    return;
+                }
+                c.request_repaint();
+            }
+        });
     }
 
     // ---- folder sizes ----
@@ -296,4 +340,27 @@ fn du(dir: &Path, cancel: &AtomicBool) -> (u64, bool) {
         }
     }
     (bytes, partial)
+}
+
+/// Whether a folder holds something not hidden, and something hidden: locally the first
+/// names of the folder (it stops at the first one not hidden), on a server its listing.
+/// None when it cannot be read: the arrow stays.
+fn kids_of(dir: &Path) -> Option<(bool, bool)> {
+    let hidden = |n: &str| n.starts_with('.');
+    if crate::vfs::is_remote(dir) {
+        let l = fsx::list(dir);
+        if l.error.is_some() {
+            return None;
+        }
+        return Some((l.entries.iter().any(|e| !hidden(&e.name)), l.entries.iter().any(|e| hidden(&e.name))));
+    }
+    let mut seen_hidden = false;
+    for d in std::fs::read_dir(dir).ok()?.flatten() {
+        if hidden(&d.file_name().to_string_lossy()) {
+            seen_hidden = true;
+        } else {
+            return Some((true, seen_hidden));
+        }
+    }
+    Some((false, seen_hidden))
 }
