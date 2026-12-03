@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 const BLOCK: usize = 1 << 20;
 const TRIES: usize = 3;
@@ -259,15 +259,10 @@ impl remote::Writer for LocalWriter {
     }
 }
 
+/// Where a file is written until complete (Dolphin's `<name>.part`): a crash leaves it in
+/// sight, the next copy of the file writes over it.
 fn part_of(dst: &Path) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let name = dst.file_name().unwrap_or_default().to_string_lossy();
-    let mut p = format!(".{name}.ryfile-part-{n}");
-    if p.len() > 250 {
-        p = format!(".ryfile-part-{}-{n}", std::process::id());
-    }
-    dst.with_file_name(p)
+    dst.with_file_name(crate::fsx::part_leaf(&dst.file_name().unwrap_or_default().to_string_lossy()))
 }
 
 fn describe(e: &io::Error) -> String {

@@ -205,18 +205,12 @@ impl Nodes {
     }
 }
 
-/// The hidden name a file is uploaded under before it takes the place of `path`:
-/// `.<name>.ryfile-part-<random>` in the same folder.
+/// The name a file is uploaded under before it takes the place of `path`: Dolphin's
+/// `<name>.part` beside it, in sight if a crash leaves it, written over by the next save.
 fn part_of(path: &[String]) -> Vec<String> {
-    let rand =
-        crate::conns::random_bytes::<6>().map(|b| b.iter().map(|x| format!("{x:02x}")).collect::<String>()).unwrap_or_else(|_| format!("{:x}", now_secs()));
     let (name, dir) = path.split_last().map(|(n, d)| (n.as_str(), d)).unwrap_or(("", &[]));
-    let mut leaf = format!(".{name}.ryfile-part-{rand}");
-    if leaf.len() > 250 {
-        leaf = format!(".ryfile-part-{}-{rand}", std::process::id());
-    }
     let mut p = dir.to_vec();
-    p.push(leaf);
+    p.push(crate::fsx::part_leaf(name));
     p
 }
 
@@ -561,7 +555,7 @@ impl Bridge {
     }
 
     /// Sends the handle's temp file to the server in place of the file, never leaving it
-    /// cut short: to a hidden part file beside it first, then put in its place in one step
+    /// cut short: to `<name>.part` beside it first, then put in its place in one step
     /// where the server can ([`remote::replace_file`], as transfers do). A failure removes
     /// the part and leaves the file as it was. Where a part cannot be swapped in (a phone)
     /// the file is rewritten where it is.

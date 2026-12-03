@@ -7,6 +7,7 @@ pub static ICONS: &[(&str, &str)] = &[
     ("up", r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#),
     ("refresh", r#"<path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/>"#),
     ("chev", r#"<path d="M9 6l6 6-6 6"/>"#),
+    ("chevs", r#"<path d="M6 17l5-5-5-5M13 17l5-5-5-5"/>"#),
     ("close", r#"<path d="M6 6l12 12M18 6L6 18"/>"#),
     ("plus", r#"<path d="M12 5v14M5 12h14"/>"#),
     ("list", r#"<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>"#),

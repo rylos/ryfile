@@ -926,6 +926,12 @@ fn copy_tree(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
     Ok(ok)
 }
 
+/// Where a file is written until complete (Dolphin's `<name>.part`).
+fn part_file(dst: &Path) -> PathBuf {
+    dst.with_file_name(fsx::part_leaf(&dst.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+/// A hidden staging folder of its own, for an extraction.
 fn part_name(dst: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -953,7 +959,7 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
             return Ok(false);
         }
     };
-    let part = part_name(dst);
+    let part = part_file(dst);
     let _ = fs::remove_file(&part);
     let output = match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part) {
         Ok(f) => f,
@@ -1240,7 +1246,8 @@ fn compress(cx: &mut Ctx, name: String, format: crate::archive::Format, level: c
     scan(cx, &spec.sources)?;
     cx.p().status = Status::Running;
     let target = fsx::unique_name(&spec.dest, &name);
-    let part = part_name(&target);
+    let part = part_file(&target);
+    let _ = fs::remove_file(&part);
     let file = match fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&part) {
         Ok(f) => f,
         Err(e) => {
@@ -1951,7 +1958,10 @@ mod tests {
         let mut names: Vec<String> = fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["d", "top (2).txt", "top.txt"]);
-        assert!(!fs::read_dir(base).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("ryfile-part")));
+        assert!(!fs::read_dir(base).unwrap().flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.contains("ryfile-part") || n.ends_with(".part")
+        }));
         // one file deep inside, by itself
         let p = wait(
             &m.start(Spec { op: Op::ExtractMembers, sources: vec![a.join("d/sub/x.txt")], dest: base.join("one"), verify: false, policy: Conflict::Ask }, 0),
@@ -2200,7 +2210,7 @@ mod tests {
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(crate::vfs::read_head(&remote_dir.join("tree/big.bin"), 100).unwrap(), b"short now");
         let names: Vec<String> = crate::vfs::list(&remote_dir.join("tree")).entries.into_iter().map(|e| e.name).collect();
-        assert!(names.iter().all(|n| !n.contains("ryfile-part") && !n.contains("ryfile-aside")), "{names:?}");
+        assert!(names.iter().all(|n| !n.contains("ryfile-part") && !n.ends_with(".part") && !n.contains("ryfile-aside")), "{names:?}");
         // a synchronization: a new file deep in new folders, and one replaced
         fs::create_dir_all(base.join("tree/new/deep")).unwrap();
         fs::write(base.join("tree/new/deep/n.txt"), b"new").unwrap();

@@ -431,7 +431,7 @@ fn an_upload_goes_to_a_part_and_takes_the_files_place() {
     assert_eq!(f.mtime("a.txt"), 4_242, "the time set while writing is kept");
     let to = lock(&f.0).written_to.clone();
     assert_eq!(to.len(), 1);
-    assert!(to[0].starts_with(".a.txt.ryfile-part-"), "{to:?}");
+    assert_eq!(to[0], "a.txt.part", "{to:?}");
     assert_eq!(f.calls("replace"), 1);
     assert_eq!(f.calls("rename"), 0, "in one step: nothing set aside");
     assert_eq!(names(&f), vec!["a.txt"]);

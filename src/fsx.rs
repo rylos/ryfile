@@ -530,6 +530,17 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
     Err(err)
 }
 
+/// The name a file is written under until it is complete, as Dolphin's: `<name>.part`,
+/// visible beside it. A copy cut short by a crash leaves it in sight, and the next copy of
+/// the same file writes over it. A name too long for the suffix is cut at a character.
+pub fn part_leaf(name: &str) -> String {
+    let mut end = name.len().min(250);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}.part", &name[..end])
+}
+
 /// A name that does not exist yet in `dir`: "name (2).ext", "name (3).ext"…
 pub fn unique_name(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);

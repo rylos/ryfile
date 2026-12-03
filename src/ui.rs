@@ -341,6 +341,8 @@ impl App {
         let (mut want_hidden, mut want_split, mut want_info) = (false, false, false);
         // rynas's `.b-new`: the + of the toolbar, for when no empty space is left to click
         let mut want_new: Option<u8> = None;
+        // a view chosen from the » menu: list, grid, columns, flat
+        let mut want_over: Option<u8> = None;
         let bar = egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -364,9 +366,9 @@ impl App {
                 }
                 // the filter box narrows in two panes and on a narrow window; the path keeps the room
                 // narrow (two panes, a small window): as rynas, the filter is its icon until used
-                // and the hidden-files, dual-pane and info buttons leave (their keys and the menu stay)
+                // and, only when the path would be squeezed, the hidden-files, dual-pane and info
+                // buttons leave (their keys and the menu stay)
                 let wide = ui.available_width();
-                let side_btns = wide > 620.0;
                 let filter_w = if wide < 820.0 {
                     if p.filter_open { 150.0 } else { 34.0 }
                 } else if split {
@@ -374,8 +376,15 @@ impl App {
                 } else {
                     190.0
                 };
-                let right_w = filter_w + 4.0 + 120.0 + 4.0 + if side_btns { 3.0 * 34.0 } else { 0.0 } + 34.0 + 4.0;
-                let crumbs_w = (ui.available_width() - right_w).max(80.0);
+                // as Dolphin's toolbar: what does not fit goes into a » menu at its end, the
+                // hidden-files, dual-pane and info buttons first, then the views; the path keeps
+                // 160 px while it can
+                let fixed = filter_w + 4.0 + 34.0 + 4.0;
+                let (seg_w, side_w, over_w) = (124.0, 3.0 * 34.0, 34.0);
+                let side_btns = wide - fixed - seg_w - side_w >= 160.0;
+                let seg_shown = side_btns || wide - fixed - seg_w - over_w >= 120.0;
+                let right_w = fixed + if seg_shown { seg_w } else { 0.0 } + if side_btns { side_w } else { over_w };
+                let crumbs_w = (ui.available_width() - right_w).max(40.0);
                 if let Some(text) = &mut p.path_edit {
                     let id = ui.scope_id().with(("path-edit", tab, side));
                     // rynas's `.path-input`: the accent border, the page's background, monospace
@@ -445,6 +454,55 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    if !side_btns {
+                        let r = tool_button(ui, "@chevs", tr("More"), true, false, &pal);
+                        let p = &self.tabs[tab].panes[side];
+                        let (view, flat, flat_ok) = (p.view, p.flat, p.loc != Loc::Trash);
+                        egui::Popup::menu(&r)
+                            .align(egui::RectAlign::BOTTOM_END)
+                            .frame(
+                                egui::Frame::menu(ui.style())
+                                    .fill(pal.surface2)
+                                    .corner_radius(CornerRadius::same(10))
+                                    .stroke(Stroke::new(1.0, pal.border_strong))
+                                    .inner_margin(egui::Margin::same(5)),
+                            )
+                            .show(|ui| {
+                                use crate::widgets::{menu_row, menu_sep};
+                                ui.set_max_width(320.0);
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                // the one on shows a check in place of its icon
+                                let mark = |on: bool, g: &'static str| if on { "@check" } else { g };
+                                if !seg_shown {
+                                    let views = [
+                                        (ViewMode::List, G_LIST, tr("List"), "Ctrl+1"),
+                                        (ViewMode::Grid, G_GRID, tr("Grid"), "Ctrl+2"),
+                                        (ViewMode::Columns, G_COLUMNS, tr("Columns"), "Ctrl+3"),
+                                    ];
+                                    for (i, (m, g, label, key)) in views.into_iter().enumerate() {
+                                        if menu_row(ui, &pal, mark(view == m, g), label, key, false).clicked() {
+                                            want_over = Some(i as u8);
+                                        }
+                                    }
+                                    ui.add_enabled_ui(flat_ok, |ui| {
+                                        if menu_row(ui, &pal, mark(flat, G_FLAT), tr("Flat view"), "Ctrl+Shift+F", false).clicked() {
+                                            want_over = Some(3);
+                                        }
+                                    });
+                                    menu_sep(ui, &pal);
+                                }
+                                let label = if show_hidden { tr("Hide hidden files") } else { tr("Show hidden files") };
+                                if menu_row(ui, &pal, mark(show_hidden, G_EYE), label, "Ctrl+H", false).clicked() {
+                                    want_hidden = true;
+                                }
+                                if menu_row(ui, &pal, mark(split, G_SPLIT), tr("Dual pane"), "F3", false).clicked() {
+                                    want_split = true;
+                                }
+                                if menu_row(ui, &pal, mark(info_on, G_INFO), tr("Info panel"), "Ctrl+I", false).clicked() {
+                                    want_info = true;
+                                }
+                            });
+                    }
                     let p = &self.tabs[tab].panes[side];
                     let can_make = p.dir().is_some_and(|d| !crate::arcfs::in_archive(d));
                     let r = tool_button(ui, G_PLUS, tr("New"), true, false, &pal);
@@ -480,30 +538,32 @@ impl App {
                         let tip = if show_hidden { tr("Hide hidden files (Ctrl+H)") } else { tr("Show hidden files (Ctrl+H)") };
                         want_hidden = tool_button(ui, G_EYE, tip, true, show_hidden, &pal).clicked();
                     }
-                    let p = &mut self.tabs[tab].panes[side];
-                    // the views and the flat view, one segmented control (rynas's `.seg.views`)
-                    let flat_ok = p.loc != Loc::Trash;
-                    let items = [
-                        (G_LIST, tr("List (Ctrl+1)"), p.view == ViewMode::List),
-                        (G_GRID, tr("Grid (Ctrl+2)"), p.view == ViewMode::Grid),
-                        (G_COLUMNS, tr("Columns (Ctrl+3)"), p.view == ViewMode::Columns),
-                        (G_FLAT, tr("Flat view: every file of the subfolders (Ctrl+Shift+F)"), p.flat),
-                    ];
-                    // laid out right to left: the control's own left-to-right child
-                    let seg = ui
-                        .allocate_ui_with_layout(Vec2::new(120.0, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            crate::widgets::icon_seg(ui, &pal, &items)
-                        })
-                        .inner;
-                    match seg {
-                        Some(0) => p.set_view(ViewMode::List, &self.cfg, &ctx),
-                        Some(1) => p.set_view(ViewMode::Grid, &self.cfg, &ctx),
-                        Some(2) => p.set_view(ViewMode::Columns, &self.cfg, &ctx),
-                        Some(3) if flat_ok => {
-                            let f = !p.flat;
-                            p.set_flat(f, &ctx);
+                    if seg_shown {
+                        let p = &mut self.tabs[tab].panes[side];
+                        // the views and the flat view, one segmented control (rynas's `.seg.views`)
+                        let flat_ok = p.loc != Loc::Trash;
+                        let items = [
+                            (G_LIST, tr("List (Ctrl+1)"), p.view == ViewMode::List),
+                            (G_GRID, tr("Grid (Ctrl+2)"), p.view == ViewMode::Grid),
+                            (G_COLUMNS, tr("Columns (Ctrl+3)"), p.view == ViewMode::Columns),
+                            (G_FLAT, tr("Flat view: every file of the subfolders (Ctrl+Shift+F)"), p.flat),
+                        ];
+                        // laid out right to left: the control's own left-to-right child
+                        let seg = ui
+                            .allocate_ui_with_layout(Vec2::new(120.0, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                crate::widgets::icon_seg(ui, &pal, &items)
+                            })
+                            .inner;
+                        match seg {
+                            Some(0) => p.set_view(ViewMode::List, &self.cfg, &ctx),
+                            Some(1) => p.set_view(ViewMode::Grid, &self.cfg, &ctx),
+                            Some(2) => p.set_view(ViewMode::Columns, &self.cfg, &ctx),
+                            Some(3) if flat_ok => {
+                                let f = !p.flat;
+                                p.set_flat(f, &ctx);
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
                     // the filter box (rynas's `.filter-box`): always there, typed into to filter
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(filter_w, 30.0), Sense::click());
@@ -581,6 +641,19 @@ impl App {
                 });
             });
         });
+        if let Some(w) = want_over {
+            let cfg = self.cfg.clone();
+            let p = &mut self.tabs[tab].panes[side];
+            match w {
+                0 => p.set_view(ViewMode::List, &cfg, &ctx),
+                1 => p.set_view(ViewMode::Grid, &cfg, &ctx),
+                2 => p.set_view(ViewMode::Columns, &cfg, &ctx),
+                _ => {
+                    let f = !p.flat;
+                    p.set_flat(f, &ctx);
+                }
+            }
+        }
         if let Some(w) = want_new {
             self.cur = tab;
             self.tabs[tab].focus = side;
