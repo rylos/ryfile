@@ -667,6 +667,9 @@ impl App {
             self.cfg.info_panel = !self.cfg.info_panel;
         }
         if want_split {
+            // as rynas: the pane whose button was clicked is the one that stays
+            self.cur = tab;
+            self.tabs[tab].focus = side;
             self.toggle_split();
             // the button of the right pane closes that very pane: nothing of it is left to draw
             if side >= self.tabs[tab].panes.len() {
