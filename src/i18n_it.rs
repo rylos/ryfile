@@ -7,6 +7,7 @@ pub static IT: &[(&str, &str)] = &[
     // chrome: tab bar, menu, path bar, status bar
     ("Sidebar (Ctrl+B)", "Barra laterale (Ctrl+B)"),
     ("New tab (Ctrl+T)", "Nuova scheda (Ctrl+T)"),
+    ("New tab", "Nuova scheda"),
     ("Menu", "Menu"),
     ("Settings…  (Ctrl+,)", "Impostazioni…  (Ctrl+,)"),
     ("Keyboard shortcuts  (F1)", "Scorciatoie da tastiera  (F1)"),

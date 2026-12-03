@@ -339,6 +339,8 @@ impl App {
         let split = self.tabs[tab].panes.len() == 2;
         let (show_hidden, info_on) = (self.cfg.show_hidden, self.cfg.info_panel);
         let (mut want_hidden, mut want_split, mut want_info) = (false, false, false);
+        // rynas's `.b-new`: the + of the toolbar, for when no empty space is left to click
+        let mut want_new: Option<u8> = None;
         let bar = egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -372,7 +374,7 @@ impl App {
                 } else {
                     190.0
                 };
-                let right_w = filter_w + 4.0 + 120.0 + 4.0 + if side_btns { 3.0 * 34.0 } else { 0.0 } + 4.0;
+                let right_w = filter_w + 4.0 + 120.0 + 4.0 + if side_btns { 3.0 * 34.0 } else { 0.0 } + 34.0 + 4.0;
                 let crumbs_w = (ui.available_width() - right_w).max(80.0);
                 if let Some(text) = &mut p.path_edit {
                     let id = ui.scope_id().with(("path-edit", tab, side));
@@ -443,6 +445,35 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    let p = &self.tabs[tab].panes[side];
+                    let can_make = p.dir().is_some_and(|d| !crate::arcfs::in_archive(d));
+                    let r = tool_button(ui, G_PLUS, tr("New"), true, false, &pal);
+                    egui::Popup::menu(&r)
+                        .align(egui::RectAlign::BOTTOM_END)
+                        .frame(
+                            egui::Frame::menu(ui.style())
+                                .fill(pal.surface2)
+                                .corner_radius(CornerRadius::same(10))
+                                .stroke(Stroke::new(1.0, pal.border_strong))
+                                .inner_margin(egui::Margin::same(5)),
+                        )
+                        .show(|ui| {
+                            use crate::widgets::{menu_row, menu_sep};
+                            ui.set_max_width(300.0);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.add_enabled_ui(can_make, |ui| {
+                                if menu_row(ui, &pal, "@folderPlus", tr("New folder…"), "F7", false).clicked() {
+                                    want_new = Some(0);
+                                }
+                                if menu_row(ui, &pal, "@file", tr("New file…"), "Shift+F7", false).clicked() {
+                                    want_new = Some(1);
+                                }
+                            });
+                            menu_sep(ui, &pal);
+                            if menu_row(ui, &pal, "@plus", tr("New tab"), "Ctrl+T", false).clicked() {
+                                want_new = Some(2);
+                            }
+                        });
                     if side_btns {
                         want_info = tool_button(ui, G_INFO, tr("Info panel (Ctrl+I)"), true, info_on, &pal).clicked();
                         want_split = tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, split, &pal).clicked();
@@ -550,6 +581,15 @@ impl App {
                 });
             });
         });
+        if let Some(w) = want_new {
+            self.cur = tab;
+            self.tabs[tab].focus = side;
+            match w {
+                0 => self.new_folder(false),
+                1 => self.new_folder(true),
+                _ => self.new_tab_here(),
+            }
+        }
         if want_info {
             self.cfg.info_panel = !self.cfg.info_panel;
         }
@@ -951,7 +991,7 @@ impl App {
                             if item(ui, "New folder…", "F7") {
                                 self.new_folder(false);
                             }
-                            if item(ui, "New file…", "") {
+                            if item(ui, "New file…", "Shift+F7") {
                                 self.new_folder(true);
                             }
                             if item(ui, "Paste", "Ctrl+V") {
@@ -1171,6 +1211,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Shift+F5 / Shift+F6", "… with verification"),
             ("F2", "Rename; with several items, batch rename"),
             ("F7, Ctrl+Shift+N", "New folder"),
+            ("Shift+F7", "New file"),
             ("Delete / Shift+Delete", "Move to trash / delete permanently"),
             ("Ctrl+Z", "Undo"),
             ("Ctrl+E", "Compress"),

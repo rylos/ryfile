@@ -1592,6 +1592,9 @@ impl App {
         if k(none, Key::F7) {
             self.new_folder(false);
         }
+        if k(shift, Key::F7) {
+            self.new_folder(true);
+        }
         if k(ctrl, Key::E) {
             self.compress_selection();
         }
