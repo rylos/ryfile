@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Transfers: a **"Close when done"** box in the transfer window, its starting value in Settings
+  (on by default); the window closes by itself only when the copy ends without errors
+- Transfer cards in the drawer: the tile, title and state chip centred on one line, the title
+  using all the room left, as rynas's
+
 ## 0.8.2 (2026-12-03)
 
 - **Toolbar on narrow windows**: what does not fit goes into a **»** menu, as Dolphin's (hidden

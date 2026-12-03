@@ -388,6 +388,9 @@ impl App {
         widgets::row(ui, pal, tr("Show the transfer window for long copies"), tr("Otherwise the transfer goes on in the background"), false, |ui| {
             widgets::switch(ui, &mut c.open_transfer_window, pal);
         });
+        widgets::row(ui, pal, tr("Close the transfer window when done"), tr("If the copy ends without errors; each window has its own box too"), false, |ui| {
+            widgets::switch(ui, &mut c.close_transfer_window, pal);
+        });
         widgets::row(ui, pal, tr("Desktop notification at the end"), tr("Of a long transfer, when the window is not in front"), true, |ui| {
             widgets::switch(ui, &mut c.notify, pal);
         });

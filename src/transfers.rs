@@ -139,6 +139,10 @@ pub struct JobView {
     shown: Option<Shown>,
     /// the archive's password being typed (an extraction that wants it)
     password: String,
+    /// "Close when done", for this window (None = the setting)
+    close_at_end: Option<bool>,
+    /// the window was open while the job was running: only then may it close by itself
+    saw_running: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -513,6 +517,11 @@ impl App {
                                 job.limit.store(cur, Ordering::Relaxed);
                                 self.limit = cur;
                             }
+                            ui.add_space(6.0);
+                            let mut c = self.job_view.close_at_end.unwrap_or(self.cfg.close_transfer_window);
+                            if widgets::check(ui, &pal, &mut c, tr("Close when done")).changed() {
+                                self.job_view.close_at_end = Some(c);
+                            }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !p.status.finished() {
@@ -545,6 +554,16 @@ impl App {
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 }
             });
+        // "Close when done": a copy that ended well and that the window watched running
+        if !finished {
+            self.job_view.saw_running = true;
+        } else if self.job_view.saw_running
+            && matches!(p.status, Status::Done)
+            && p.errors.is_empty()
+            && self.job_view.close_at_end.unwrap_or(self.cfg.close_transfer_window)
+        {
+            close = true;
+        }
         if close {
             self.job_window = None;
             self.job_view.password.clear();
@@ -747,19 +766,30 @@ fn job_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, j: &Job) -> bool {
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 9.0;
+            // `.jcard-top`: the tile, the title and route taking what is left, the chip, all
+            // centred on one line 9 px apart
+            let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+            let tile = Rect::from_center_size(Pos2::new(row.left() + 14.0, row.center().y), Vec2::splat(28.0));
+            ui.put(tile, |ui: &mut egui::Ui| {
                 widgets::icon_tile(ui, pal, op_glyph(&j.spec.op), widgets::Tone::Accent, 28.0);
-                let (t, tone) = chip_of(&p);
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width() - 80.0);
-                    ui.add(egui::Label::new(RichText::new(&j.title).font(widgets::bold(13.3)).color(pal.text)).truncate());
-                    ui.add(egui::Label::new(RichText::new(route(j)).size(12.0).color(pal.subtle)).truncate());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    widgets::chip(ui, pal, t, tone);
-                });
+                ui.response()
             });
+            let (t, tone) = chip_of(&p);
+            let chip_w = widgets::caps(ui, t, 10.5, 0.04, pal.text, true).size().x + 14.0;
+            let chip_r = Rect::from_min_size(Pos2::new(row.right() - chip_w, row.center().y - 8.5), Vec2::new(chip_w, 17.0));
+            ui.put(chip_r, |ui: &mut egui::Ui| widgets::chip(ui, pal, t, tone));
+            let (x0, x1) = (tile.right() + 9.0, chip_r.left() - 9.0);
+            let line = |s: &str, font: FontId, color: Color32| {
+                let mut lj = egui::text::LayoutJob::single_section(s.to_owned(), egui::TextFormat { font_id: font, color, ..Default::default() });
+                lj.wrap = egui::text::TextWrapping::truncate_at_width((x1 - x0).max(10.0));
+                ui.painter().layout_job(lj)
+            };
+            let title = line(&j.title, widgets::bold(13.3), pal.text);
+            let sub = line(&route(j), FontId::proportional(12.0), pal.subtle);
+            let top = row.center().y - (title.size().y + 2.0 + sub.size().y) / 2.0;
+            let sub_y = top + title.size().y + 2.0;
+            ui.painter().galley(Pos2::new(x0, top), title, pal.text);
+            ui.painter().galley(Pos2::new(x0, sub_y), sub, pal.subtle);
             ui.add_space(8.0);
             let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
             widgets::pbar(ui, pal, bar, st.pct as f32, bar_state(&p));

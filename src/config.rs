@@ -160,6 +160,9 @@ pub struct Config {
     pub xfer_axis_time: bool,
     /// opens the transfer window for a copy that is still running after a second
     pub open_transfer_window: bool,
+    /// the transfer window closes by itself when its copy ends without errors (the starting
+    /// value of its "Close when done" box)
+    pub close_transfer_window: bool,
     /// bytes per second for new transfers, 0 = no limit
     pub speed_limit: u64,
     pub session: Vec<SessionTab>,
@@ -230,6 +233,7 @@ impl Default for Config {
             notify: true,
             xfer_axis_time: false,
             open_transfer_window: true,
+            close_transfer_window: true,
             speed_limit: 0,
             session: Vec::new(),
             session_current: 0,
