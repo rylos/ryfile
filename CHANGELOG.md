@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.3 (2026-12-03)
 
 - **Copies within one SMB share are done by the server** (copychunk, as Windows and macOS):
   the data never crosses the network, and on a btrfs share it is a clone (12.9 GB in half a
