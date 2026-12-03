@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.1 (2026-12-03)
+
+### Servers
+
+- **Every connection has a local folder** at `$XDG_RUNTIME_DIR/ryfile/<connection>/` (FUSE,
+  as Dolphin's kio-fuse, without libfuse, gvfs or root): F4 opens a terminal there on SMB
+  shares and phones, files on servers open in any program straight from the server
+- Saving through that folder is atomic: the file goes to a hidden part next to it and replaces
+  the original in one step, so a dropped connection never leaves a truncated file; on SFTP the
+  permissions are kept and `chmod` reaches the server
+- Devices: the shares of a server saved as a connection stay under the connection
+- An SMB share mounted under another name of the server (cifs `addr=`) is found for F4 and
+  opening
+
+### Interface
+
+- A **+ button** in each pane's toolbar, as rynas and SynoFile: new folder, new file, new tab,
+  for when no empty space is left to right-click; **Shift+F7** makes a new file
+- Trash: "Empty the trash" disabled when it is empty, outline icons for empty and full on the
+  tab and the path bar too, its row lined up with the folders'
+- The status bar's selection size follows which items are selected, not only how many
+- Read-only archive in the warning colour, as SynoFile; menu rows as wide as the widest
+- Copies from the info panel reach the Wayland clipboard; Esc closes About
+
 ## 0.8.0 (2026-12-02)
 
 The port of rynas's File is complete: servers, archives, the sidebar, the tools and the look.
