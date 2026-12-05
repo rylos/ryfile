@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Open and Save dialogs for other apps**: `ryfile --chooser` is a file chooser for
+  xdg-desktop-portal (Firefox, Chromium, every Flatpak), with the app's filters, a name bar
+  for saving and a Replace prompt; opt-in, see the README
+- **Spring-loaded folders**: files held over a folder (list, grid, columns, sidebar) blink it
+  twice and open it after 0.7 s, to be dropped deeper, as in Finder
+- A folder chosen together with items inside it (search results) is now copied, moved,
+  compressed or trashed once: the items inside were done a second time, or failed
+
 ## 0.8.4 (2026-12-05)
 
 - **Copy path** (info panel, menus, sidebar) reaches the clipboard every time on Wayland: two
