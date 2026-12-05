@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.4 (2026-12-05)
+
+- **Copy path** (info panel, menus, sidebar) reaches the clipboard every time on Wayland: two
+  copies of it raced and at times the paste got neither; the info panel's button now says
+  "Copied" as the menus do
+
 ## 0.8.3 (2026-12-03)
 
 - **Copies within one SMB share are done by the server** (copychunk, as Windows and macOS):
