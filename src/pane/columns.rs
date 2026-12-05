@@ -248,6 +248,8 @@ impl Pane {
             sa = sa.vertical_scroll_offset((at as f32 * (row_h + spacing) - rect.height() / 2.0 + row_h / 2.0).max(0.0));
         }
         let mut act = None;
+        let here = self.dir().map(Path::to_path_buf);
+        let mut sprung = None;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("mcol-ui", dir)).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_clip_rect(clip);
         sa.show_rows(&mut child, row_h, listed.rows.len(), |ui, range| {
@@ -256,7 +258,18 @@ impl Pane {
                 let e = &listed.entries[listed.rows[k]];
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
                 let dir_like = e.is_dir_like();
-                let drop_hover = dir_like && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
+                let mut drop_hover = dir_like && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
+                // a folder of another column springs open too: the pane goes there
+                if drop_hover
+                    && let Some(p) = resp.dnd_hover_payload::<DragPayload>()
+                    && crate::spring::can_open(&p.paths, &e.path, here.as_deref())
+                {
+                    let (lit, open) = crate::spring::hold(ctx, resp.id.with(&e.path));
+                    drop_hover = lit;
+                    if open {
+                        sprung = Some(e.path.clone());
+                    }
+                }
                 let bg = if drop_hover {
                     pal.accent.gamma_multiply(0.35)
                 } else if on == Some(e.path.as_path()) {
@@ -281,6 +294,9 @@ impl Pane {
             }
         });
         self.cols.scrolled.insert(dir.to_path_buf(), want);
+        if let Some(p) = sprung {
+            self.spring_to = Some(p);
+        }
         act
     }
 
@@ -317,8 +333,11 @@ impl Pane {
             for vis in range {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click_and_drag());
                 let Some(e) = self.entry_at(vis) else { continue };
+                let hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
+                let path = e.path.clone();
+                let drop_hover = self.spring_lit(ui.ctx(), &resp, &path, hover);
+                let Some(e) = self.entry_at(vis) else { continue };
                 let selected = self.selected.contains(&e.path);
-                let drop_hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
                 let bg = if drop_hover {
                     dc.pal.accent.gamma_multiply(0.35)
                 } else if selected {

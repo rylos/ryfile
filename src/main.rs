@@ -55,6 +55,7 @@ mod settings;
 mod sidebar;
 mod sideorder;
 mod space;
+mod spring;
 mod stream;
 mod theme;
 mod thumbs;
