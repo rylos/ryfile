@@ -584,6 +584,44 @@ pub fn same_fs(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The paths that are not inside another of them, each once, in the order given. A folder
+/// takes what is in it along, so anything also chosen inside it (search results list both a
+/// folder and the files in it) would be copied or archived twice, be gone by its turn once
+/// the folder had moved, or be trashed and deleted twice. Each path looks for the folders
+/// above it among the chosen, a set lookup per level, rather than at every other path: a
+/// Select All of thousands stays quick. A link on the way up is copied as a link, not gone
+/// into, so what was chosen beyond it stays chosen, and goes first: once the link had moved
+/// or gone to the trash, it would be out of reach. Only the few with a chosen folder above
+/// them are looked at on disk, and only locally: a server's links (`/:<id>/…`) are not seen,
+/// as nothing here may wait on the network, and count as folders.
+pub fn outermost(paths: &[PathBuf]) -> Vec<PathBuf> {
+    use std::collections::HashSet;
+    let chosen: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let mut seen: HashSet<&Path> = HashSet::with_capacity(paths.len());
+    let (mut beyond_links, mut outer) = (Vec::new(), Vec::new());
+    for p in paths {
+        if !seen.insert(p.as_path()) {
+            continue;
+        }
+        let Some(above) = p.ancestors().skip(1).find(|a| chosen.contains(a)) else {
+            outer.push(p.clone());
+            continue;
+        };
+        // every step from the parent up to that folder, the folder itself included
+        let beyond_link = p
+            .ancestors()
+            .skip(1)
+            .take_while(|a| *a != above)
+            .chain(std::iter::once(above))
+            .any(|a| !crate::vfs::is_remote(a) && fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink()));
+        if beyond_link {
+            beyond_links.push(p.clone());
+        }
+    }
+    beyond_links.extend(outer);
+    beyond_links
+}
+
 /// `~` for the home folder in what the user reads.
 pub fn tilde(path: &Path) -> String {
     let home = home();
@@ -730,6 +768,54 @@ pub fn fuzzy_score(query: &str, name: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paths(list: &[&str]) -> Vec<PathBuf> {
+        list.iter().map(PathBuf::from).collect()
+    }
+
+    /// What lies inside another chosen folder goes; siblings, and a name that only starts
+    /// like a chosen folder's, stay; one chosen twice is there once; the order is kept.
+    #[test]
+    fn outermost_keeps_the_outer_paths() {
+        let got = outermost(&paths(&["/n/a/x.txt", "/n/a", "/n/b", "/n/a/sub/deep", "/n/bc", "/n/b/", "/n/a/b/c"]));
+        assert_eq!(got, paths(&["/n/a", "/n/b", "/n/bc"]));
+        assert_eq!(outermost(&paths(&["/n/z", "/n/y", "/n/z"])), paths(&["/n/z", "/n/y"]));
+        assert_eq!(outermost(&paths(&["/n/a/b", "/n/a/bc"])), paths(&["/n/a/b", "/n/a/bc"]));
+        assert!(outermost(&[]).is_empty());
+    }
+
+    /// A server's paths are paths like the others.
+    #[test]
+    fn outermost_on_a_server() {
+        let got = outermost(&paths(&["/:srv/home/m/f", "/:srv/home/m", "/:other/home/m/f"]));
+        assert_eq!(got, paths(&["/:srv/home/m", "/:other/home/m/f"]));
+    }
+
+    /// What was chosen beyond a link stays chosen, ahead of the rest: the link is copied as a
+    /// link, not gone into.
+    #[test]
+    fn outermost_stops_at_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (top, real) = (dir.path().join("top"), dir.path().join("real"));
+        fs::create_dir_all(top.join("plain")).unwrap();
+        fs::create_dir_all(real.join("in")).unwrap();
+        std::os::unix::fs::symlink(&real, top.join("link")).unwrap();
+        let chosen = vec![top.clone(), top.join("plain/f"), top.join("link/in/f"), top.join("link")];
+        assert_eq!(outermost(&chosen), vec![top.join("link/in/f"), top.clone()]);
+        // the link chosen with what is beyond it: both stay
+        let chosen = vec![top.join("link"), top.join("link/in")];
+        assert_eq!(outermost(&chosen), vec![top.join("link/in"), top.join("link")]);
+    }
+
+    /// A Select All of many thousands stays quick: no comparison of every pair.
+    #[test]
+    fn outermost_of_many() {
+        let mut many: Vec<PathBuf> = (0..50_000).map(|i| PathBuf::from(format!("/n/many/f{i}"))).collect();
+        many.push(PathBuf::from("/n/many"));
+        let t = std::time::Instant::now();
+        assert_eq!(outermost(&many), paths(&["/n/many"]));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+    }
 
     #[test]
     fn natural() {

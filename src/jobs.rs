@@ -266,7 +266,14 @@ impl Manager {
     }
 
     /// A job; `password`: an extraction's archive password.
-    pub fn start_with(&mut self, spec: Spec, limit: u64, password: Option<String>) -> Arc<Job> {
+    pub fn start_with(&mut self, mut spec: Spec, limit: u64, password: Option<String>) -> Arc<Job> {
+        // every job passes here, whoever chose its items (selection, search results, a drop,
+        // another app's clipboard): what lies inside a folder also chosen goes along with it,
+        // and is not done a second time. Archives to extract are each their own, an archive
+        // inside another one included.
+        if !matches!(spec.op, Op::Extract { .. }) {
+            spec.sources = crate::fsx::outermost(&spec.sources);
+        }
         let title = title_of(&spec);
         let job = Arc::new(Job {
             id: self.next,
@@ -2250,6 +2257,31 @@ mod tests {
         assert_eq!(fs::read(b.join("x/y/f.txt")).unwrap(), b"f");
         assert_eq!(fs::read(b.join("whole/in/g.txt")).unwrap(), b"g");
         assert!(!b.join("x/y/g.txt").exists());
+    }
+
+    /// A folder chosen with a file inside it (search results list both): the file goes along
+    /// with the folder only, not a second time beside it, and a move does not trip over it.
+    #[test]
+    fn nested_choice_is_done_once() {
+        let zip = Op::Compress { name: "o.zip".into(), format: Default::default(), level: Default::default() };
+        for op in [Op::Copy, Op::Move, zip] {
+            let dir = tempfile::tempdir().unwrap();
+            let (a, out) = (dir.path().join("a"), dir.path().join("out"));
+            fs::create_dir_all(&a).unwrap();
+            fs::create_dir_all(&out).unwrap();
+            fs::write(a.join("f"), b"f").unwrap();
+            let mut m = Manager::new(egui::Context::default());
+            let job = m.start(Spec { op: op.clone(), sources: vec![a.join("f"), a.clone()], dest: out.clone(), verify: false, policy: Conflict::Ask }, 0);
+            assert_eq!(job.spec.sources, vec![a.clone()], "{op:?}");
+            let p = wait(&job);
+            assert_eq!(p.status, Status::Done, "{op:?}: {:?}", p.errors);
+            assert!(!out.join("f").exists(), "{op:?}");
+            if matches!(op, Op::Compress { .. }) {
+                assert!(out.join("o.zip").exists());
+            } else {
+                assert_eq!(fs::read(out.join("a/f")).unwrap(), b"f", "{op:?}");
+            }
+        }
     }
 
     /// A tar.zst archive keeps permissions and links, and extracts again.
