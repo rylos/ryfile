@@ -123,6 +123,8 @@ pub struct Pane {
     pub rename: Option<RenameEdit>,
     pub path_edit: Option<String>,
     pub select_after: Option<Vec<PathBuf>>,
+    /// the folder a drag held over has sprung open (spring.rs): opened after the frame
+    spring_to: Option<PathBuf>,
     rubber: Option<Pos2>,
     pub restore_cursor: Option<PathBuf>,
     pub free: Option<(u64, u64)>,
@@ -195,6 +197,7 @@ impl Pane {
             rename: None,
             path_edit: None,
             select_after: None,
+            spring_to: None,
             rubber: None,
             restore_cursor: None,
             free: None,
@@ -848,7 +851,31 @@ impl Pane {
         {
             events.push(Event::Drop { target: dir.to_path_buf(), paths: p.paths.clone() });
         }
+        // a folder held over long enough opens here, once its rows are drawn; the drag goes
+        // on over the new listing, its payload kept by egui until the button is released
+        if let Some(p) = self.spring_to.take() {
+            events.push(Event::Focus);
+            self.go(Loc::Dir(p), ui.ctx());
+        }
         events
+    }
+
+    /// The drop highlight of a folder row or tile a drag is held over (`hover`): whether it
+    /// shows now, off in the blinks before the folder springs open (spring.rs); when it
+    /// opens, it does after the frame. Not in the trash, whose folders take nothing.
+    pub(crate) fn spring_lit(&mut self, ctx: &egui::Context, resp: &egui::Response, path: &Path, hover: bool) -> bool {
+        if !hover || self.loc == Loc::Trash {
+            return hover;
+        }
+        let Some(p) = resp.dnd_hover_payload::<DragPayload>() else { return hover };
+        if !crate::spring::can_open(&p.paths, path, self.dir()) {
+            return hover;
+        }
+        let (lit, open) = crate::spring::hold(ctx, resp.id.with(path));
+        if open {
+            self.spring_to = Some(path.to_path_buf());
+        }
+        lit
     }
 
     /// Loading, an error, an empty folder or nothing matching, in the middle of `rect`.
@@ -1072,10 +1099,15 @@ impl Pane {
         let Some(&idx) = self.visible.get(vis) else { return };
         let pal = dc.pal;
         let cfg = dc.cfg;
+        let drop_hover = {
+            let e = &self.entries[idx];
+            let hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
+            let path = e.path.clone();
+            self.spring_lit(ui.ctx(), resp, &path, hover)
+        };
         let e = &self.entries[idx];
         let selected = self.selected.contains(&e.path);
         let painter = ui.painter_at(rect);
-        let drop_hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
         let bg = if drop_hover {
             pal.accent.gamma_multiply(0.35)
         } else if selected {
@@ -1294,7 +1326,8 @@ impl Pane {
         let selected = self.selected.contains(&e.path);
         let painter = ui.painter_at(rect);
         let inner = rect.shrink(4.0);
-        let drop_hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
+        let hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
+        let drop_hover = self.spring_lit(ui.ctx(), resp, &e.path, hover);
         let bg = if drop_hover {
             pal.accent.gamma_multiply(0.35)
         } else if selected {

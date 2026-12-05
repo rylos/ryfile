@@ -1318,8 +1318,23 @@ fn item_ex(ui: &mut egui::Ui, mut it: Item, current: &Loc, pal: &Palette, clicks
         None => None,
     };
     let hovering_drop = !fav_insert && drop_target.is_some() && resp.dnd_hover_payload::<DragPayload>().is_some();
+    // a place held over springs open in the pane, as a click would open it (spring.rs):
+    // a folder that is there, not the trash, not the one the pane shows already
+    let mut lit = hovering_drop;
+    if hovering_drop
+        && !it.gone
+        && let Some(Loc::Dir(p)) = &it.loc
+        && let Some(d) = resp.dnd_hover_payload::<DragPayload>()
+        && crate::spring::can_open(&d.paths, p, current.path())
+    {
+        let (on, open) = crate::spring::hold(ui.ctx(), resp.id.with(p));
+        lit = on;
+        if open {
+            clicks.push(Click::Go(Loc::Dir(p.clone())));
+        }
+    }
     let radius = CornerRadius::same(7);
-    if hovering_drop {
+    if lit {
         ui.painter().rect(rect, radius, pal.accent_soft(), Stroke::new(2.0, pal.accent), StrokeKind::Inside);
     } else if active {
         ui.painter().rect_filled(rect, radius, pal.accent_soft());
