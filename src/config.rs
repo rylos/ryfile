@@ -284,6 +284,9 @@ impl Config {
     }
 
     pub fn save(&self) {
+        if READ_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let dir = config_dir();
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(text) = toml::to_string_pretty(self) {
@@ -293,6 +296,15 @@ impl Config {
             }
         }
     }
+}
+
+/// Set in the file chooser's process (chooser.rs): it reads the settings but never writes
+/// them, so that a dialog cannot put back an older copy over what the ryfile in memory saved.
+static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes `Config::save` do nothing in this process.
+pub fn set_read_only() {
+    READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// GTK bookmarks, shared with the other file managers: `file:///path Label`.

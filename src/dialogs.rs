@@ -259,6 +259,34 @@ impl App {
                         },
                     );
                 }
+                Dialog::ConfirmReplace { paths, existing } => {
+                    let names: Vec<String> = existing.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+                    let title =
+                        if names.len() == 1 { trf("Replace “{}”?", &[&names[0]]) } else { trf("Replace {}?", &[&plural(names.len(), "file", "files")]) };
+                    widgets::head(ui, &pal, G_ALERT, &title, Tone::Danger);
+                    widgets::body(ui, |ui| {
+                        if names.len() == 1 {
+                            widgets::para(ui, &pal, tr("A file of this name is already here: saving replaces what it holds."));
+                        } else {
+                            widgets::para(ui, &pal, tr("These files are already here: saving replaces what they hold."));
+                            widgets::item_list(ui, &pal, &names);
+                        }
+                    });
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::button(ui, &pal, tr("Replace"), Btn::Danger).clicked() || enter(ui) {
+                                let p = paths.clone();
+                                self.chooser_finish(p);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
                 Dialog::ConfirmEmptyTrash => {
                     widgets::head(ui, &pal, G_TRASH, tr("Empty the trash?"), Tone::Danger);
                     widgets::body(ui, |ui| widgets::para(ui, &pal, tr("Everything in the trash is deleted for good, on every drive.")));

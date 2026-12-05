@@ -56,6 +56,11 @@ pub enum Dialog {
         paths: Vec<PathBuf>,
     },
     ConfirmEmptyTrash,
+    /// a file chooser saving over files that are there (`paths` is the whole answer)
+    ConfirmReplace {
+        paths: Vec<PathBuf>,
+        existing: Vec<PathBuf>,
+    },
     Compress {
         paths: Vec<PathBuf>,
         dir: PathBuf,
@@ -204,6 +209,8 @@ pub struct App {
     pub fav_ok: std::collections::HashMap<PathBuf, bool>,
     pub usage: std::collections::HashMap<PathBuf, (u64, u64)>,
     pub side_tree: crate::sidebar::SideTree,
+    /// another application's Open or Save dialog (chooser_ui.rs): None in a ryfile window
+    pub chooser: Option<Box<crate::chooser_ui::Chooser>>,
 }
 
 /// What the sidebar shows, read off the interface thread.
@@ -235,9 +242,23 @@ pub enum ClipAct {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, start: Vec<PathBuf>) -> Self {
+        crate::instance::set_window(Some(cc.egui_ctx.clone()));
+        Self::build(cc, start, None)
+    }
+
+    /// The window of a file chooser's dialog, in the folder the application asked for.
+    pub fn new_chooser(cc: &eframe::CreationContext, session: crate::chooser::Session) -> Self {
+        *session.shared.ctx.lock().unwrap() = Some(cc.egui_ctx.clone());
+        let chooser = crate::chooser_ui::Chooser::new(session);
+        let start = vec![chooser.start()];
+        let mut app = Self::build(cc, start, Some(Box::new(chooser)));
+        app.chooser_filter_changed();
+        app
+    }
+
+    fn build(cc: &eframe::CreationContext, start: Vec<PathBuf>, chooser: Option<Box<crate::chooser_ui::Chooser>>) -> Self {
         crate::trace("window and GL ready");
         let ctx = cc.egui_ctx.clone();
-        crate::instance::set_window(Some(ctx.clone()));
         let cfg = Config::load();
         crate::trace("config");
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
@@ -295,6 +316,7 @@ impl App {
             fav_ok: Default::default(),
             usage: Default::default(),
             side_tree: Default::default(),
+            chooser,
             cfg,
         };
         app.limit = app.cfg.speed_limit;
@@ -379,6 +401,11 @@ impl App {
     }
 
     pub fn add_tab(&mut self, left: Loc, right: Option<Loc>) {
+        // a file chooser keeps to its one pane: a folder to open there is gone into
+        if self.chooser.is_some() && !self.tabs.is_empty() {
+            self.navigate(left);
+            return;
+        }
         let mut p = Pane::new(left, &self.cfg);
         p.reload(&self.ctx);
         let mut panes = vec![p];
@@ -422,6 +449,9 @@ impl App {
     }
 
     pub fn toggle_split(&mut self) {
+        if self.chooser.is_some() {
+            return;
+        }
         let ctx = self.ctx.clone();
         let cfg = self.cfg.clone();
         let t = self.tab_mut();
@@ -458,6 +488,10 @@ impl App {
     // ---- opening ----
 
     pub fn open_path(&mut self, path: &Path) {
+        if self.chooser.is_some() {
+            self.chooser_open(path);
+            return;
+        }
         let known =
             self.pane().entries.iter().find(|e| e.path == path).cloned().or_else(|| if crate::arcfs::fetched(path) { None } else { Entry::read(path).ok() });
         // an archive opens like a folder (rynas's `open`: not one inside another)
@@ -526,6 +560,10 @@ impl App {
     }
 
     pub fn open_selection(&mut self) {
+        if self.chooser.is_some() {
+            self.chooser_open_selection();
+            return;
+        }
         let targets = self.pane().targets();
         if targets.len() == 1 {
             self.open_path(&targets[0]);
@@ -1444,6 +1482,18 @@ impl App {
             }
             return;
         }
+        // a file chooser: Ctrl+Enter answers from anywhere, Escape in the name to save under
+        // cancels (the name has the keyboard from the start)
+        if self.chooser.is_some() {
+            if k(ctrl, Key::Enter) {
+                self.chooser_accept();
+                return;
+            }
+            if typing && ctx.memory(|m| m.has_focus(crate::chooser_ui::name_id())) && k(none, Key::Escape) {
+                self.chooser_cancel();
+                return;
+            }
+        }
         // these work everywhere, even in a text field
         if k(ctrl, Key::T) {
             self.new_tab_here();
@@ -1481,7 +1531,8 @@ impl App {
         if k(ctrl, Key::H) {
             self.toggle_hidden();
         }
-        if k(ctrl, Key::Comma) {
+        // a file chooser does not write the settings: they are changed in ryfile itself
+        if k(ctrl, Key::Comma) && self.chooser.is_none() {
             self.settings_open = true;
         }
         if k(none, Key::F1) {
@@ -1690,6 +1741,7 @@ impl App {
         if k(none, Key::Escape) {
             let cfg = self.cfg.clone();
             let ctx2 = ctx.clone();
+            let chooser = self.chooser.is_some();
             let p = self.pane_mut();
             if p.search.is_some() || p.flat {
                 p.set_search(None, &ctx2);
@@ -1697,6 +1749,10 @@ impl App {
                 p.filter.clear();
                 p.filter_open = false;
                 p.refresh(&cfg);
+            } else if chooser {
+                // a file chooser cancels on an Escape that nothing in it wanted
+                self.chooser_cancel();
+                return;
             } else {
                 p.selected.clear();
             }
@@ -1899,6 +1955,10 @@ impl eframe::App for App {
         if let Some(s) = &mut self.space {
             s.poll();
         }
+        // the application closed its request: the dialog goes, unanswered
+        if self.chooser.as_ref().is_some_and(|c| c.closed_by_caller()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         // folders another `ryfile` handed over: new tabs, and the window to the front
         for req in crate::instance::take() {
             if req.paths.is_empty() {
@@ -1962,14 +2022,23 @@ impl eframe::App for App {
         self.external_drops(&ctx);
         self.keys(&ctx);
 
-        let title = format!("{} — ryfile", self.pane().title());
+        // a file chooser's window has the application's title, no tabs, and its own bar
+        // along the bottom in place of the status bar
+        let title = match &self.chooser {
+            Some(c) => c.title(),
+            None => format!("{} — ryfile", self.pane().title()),
+        };
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
         }
 
-        self.draw_tabbar(ui);
-        self.draw_statusbar(ui);
+        if self.chooser.is_some() {
+            self.draw_chooser_bar(ui);
+        } else {
+            self.draw_tabbar(ui);
+            self.draw_statusbar(ui);
+        }
         if self.cfg.sidebar {
             self.draw_sidebar(ui);
         }
@@ -2120,8 +2189,10 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        crate::instance::set_window(None);
-        self.save_session();
+        if self.chooser.is_none() {
+            crate::instance::set_window(None);
+            self.save_session();
+        }
         for j in &self.jobs.jobs {
             j.cancel();
         }

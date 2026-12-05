@@ -19,6 +19,8 @@ mod arcfs;
 mod archive;
 mod assoc_ui;
 mod bridge;
+mod chooser;
+mod chooser_ui;
 mod clip;
 mod config;
 mod conns;
@@ -145,7 +147,7 @@ fn usage() {
          Each folder opens in a tab, an archive too (zip, 7z, rar, tar, iso…);\n\
          a file opens its folder with the file selected.\n\
          One ryfile stays in memory and opens the next windows at once.\n\n\
-         Options:\n  --no-daemon      a window of this process only\n  -h, --help       this help\n  -V, --version    the version",
+         Options:\n  --no-daemon      a window of this process only\n  --chooser        other applications' Open and Save dialogs (xdg-desktop-portal, started by D-Bus)\n  -h, --help       this help\n  -V, --version    the version",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -207,6 +209,15 @@ fn main() -> eframe::Result {
             "--dbus" => {
                 if let Err(e) = fm1::serve() {
                     eprintln!("ryfile: org.freedesktop.FileManager1: {e}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            // started by D-Bus: other applications' Open and Save dialogs, through
+            // xdg-desktop-portal (org.freedesktop.impl.portal.FileChooser)
+            "--chooser" => {
+                if let Err(e) = chooser::serve(run_chooser) {
+                    eprintln!("ryfile: {}: {e}", chooser::BUS_NAME);
                     std::process::exit(1);
                 }
                 return Ok(());
@@ -330,11 +341,31 @@ fn main() -> eframe::Result {
     }
 }
 
-fn run_window(start: Vec<PathBuf>) -> eframe::Result {
-    let icon = image::load_from_memory(include_bytes!("../assets/ryfile.png")).ok().map(|img| {
+fn window_icon() -> Option<egui::IconData> {
+    image::load_from_memory(include_bytes!("../assets/ryfile.png")).ok().map(|img| {
         let rgba = img.to_rgba8();
         egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
-    });
+    })
+}
+
+/// A file chooser's dialog, until its window closes: about GTK's dialog size, its own app id.
+fn run_chooser(session: chooser::Session) -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_app_id(chooser::APP_ID)
+        .with_title(chooser_ui::title_of(&session.req))
+        .with_inner_size([900.0, 600.0])
+        .with_min_inner_size([520.0, 320.0])
+        .with_drag_and_drop(true);
+    if let Some(i) = window_icon() {
+        viewport = viewport.with_icon(Arc::new(i));
+    }
+    let clipboard_shortcuts = !clip::wayland();
+    let options = eframe::NativeOptions { viewport, run_and_return: true, clipboard_shortcuts, ..Default::default() };
+    eframe::run_native(chooser::APP_ID, options, Box::new(move |cc| Ok(Box::new(app::App::new_chooser(cc, session)))))
+}
+
+fn run_window(start: Vec<PathBuf>) -> eframe::Result {
+    let icon = window_icon();
     let mut viewport = egui::ViewportBuilder::default()
         .with_app_id("ryfile")
         .with_title("ryfile")

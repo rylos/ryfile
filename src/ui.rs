@@ -338,6 +338,11 @@ impl App {
         // the views, hidden files, dual pane, info panel
         let split = self.tabs[tab].panes.len() == 2;
         let (show_hidden, info_on) = (self.cfg.show_hidden, self.cfg.info_panel);
+        // a file chooser has one pane and no tab bar: the sidebar's button takes the dual
+        // pane's place, and no new tab is offered
+        let chooser = self.chooser.is_some();
+        let sidebar_on = self.cfg.sidebar;
+        let mut want_sidebar = false;
         let (mut want_hidden, mut want_split, mut want_info) = (false, false, false);
         // rynas's `.b-new`: the + of the toolbar, for when no empty space is left to click
         let mut want_new: Option<u8> = None;
@@ -495,7 +500,11 @@ impl App {
                                 if menu_row(ui, &pal, mark(show_hidden, G_EYE), label, "Ctrl+H", false).clicked() {
                                     want_hidden = true;
                                 }
-                                if menu_row(ui, &pal, mark(split, G_SPLIT), tr("Dual pane"), "F3", false).clicked() {
+                                if chooser {
+                                    if menu_row(ui, &pal, mark(sidebar_on, G_SIDEBAR), tr("Sidebar"), "Ctrl+B", false).clicked() {
+                                        want_sidebar = true;
+                                    }
+                                } else if menu_row(ui, &pal, mark(split, G_SPLIT), tr("Dual pane"), "F3", false).clicked() {
                                     want_split = true;
                                 }
                                 if menu_row(ui, &pal, mark(info_on, G_INFO), tr("Info panel"), "Ctrl+I", false).clicked() {
@@ -527,14 +536,20 @@ impl App {
                                     want_new = Some(1);
                                 }
                             });
-                            menu_sep(ui, &pal);
-                            if menu_row(ui, &pal, "@plus", tr("New tab"), "Ctrl+T", false).clicked() {
-                                want_new = Some(2);
+                            if !chooser {
+                                menu_sep(ui, &pal);
+                                if menu_row(ui, &pal, "@plus", tr("New tab"), "Ctrl+T", false).clicked() {
+                                    want_new = Some(2);
+                                }
                             }
                         });
                     if side_btns {
                         want_info = tool_button(ui, G_INFO, tr("Info panel (Ctrl+I)"), true, info_on, &pal).clicked();
-                        want_split = tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, split, &pal).clicked();
+                        if chooser {
+                            want_sidebar = tool_button(ui, G_SIDEBAR, tr("Sidebar (Ctrl+B)"), true, sidebar_on, &pal).clicked();
+                        } else {
+                            want_split = tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, split, &pal).clicked();
+                        }
                         let tip = if show_hidden { tr("Hide hidden files (Ctrl+H)") } else { tr("Show hidden files (Ctrl+H)") };
                         want_hidden = tool_button(ui, G_EYE, tip, true, show_hidden, &pal).clicked();
                     }
@@ -665,6 +680,9 @@ impl App {
         }
         if want_info {
             self.cfg.info_panel = !self.cfg.info_panel;
+        }
+        if want_sidebar {
+            self.cfg.sidebar = !self.cfg.sidebar;
         }
         if want_split {
             // as rynas: the pane whose button was clicked is the one that stays

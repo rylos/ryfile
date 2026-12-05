@@ -161,7 +161,12 @@ pub struct Pane {
     cols: columns::ColState,
     /// the folder, view and sort last seen by the per-folder memory (`views.rs`)
     pub view_seen: Option<(Loc, ViewMode, SortKey, bool)>,
+    /// a file chooser's filter (chooser.rs): the items it leaves out are not listed
+    pub only: Option<Only>,
 }
+
+/// Which items a pane lists, by name and whether they are folders.
+pub type Only = std::sync::Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 
 impl Pane {
     pub fn new(loc: Loc, cfg: &Config) -> Self {
@@ -222,6 +227,7 @@ impl Pane {
             typeahead: (String::new(), Instant::now() - Duration::from_secs(10)),
             cols: columns::ColState::default(),
             view_seen: None,
+            only: None,
         }
     }
 
@@ -464,7 +470,9 @@ impl Pane {
             self.visible = (0..self.entries.len())
                 .filter(|&i| {
                     let e = &self.entries[i];
-                    (cfg.show_hidden || in_search || !e.hidden()) && (filter.is_empty() || fsx::fuzzy_score(&filter, &e.name).is_some())
+                    (cfg.show_hidden || in_search || !e.hidden())
+                        && (filter.is_empty() || fsx::fuzzy_score(&filter, &e.name).is_some())
+                        && self.only.as_ref().is_none_or(|f| f(&e.name, e.is_dir_like()))
                 })
                 .collect();
         }
