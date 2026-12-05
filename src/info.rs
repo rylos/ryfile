@@ -330,6 +330,7 @@ impl App {
         let (sel_n, sel_bytes) = if multi { p.selection_summary() } else { (0, 0) };
         let sel_key: u64 = if multi { selection_key(p) } else { 0 };
         let entry = if !multi { p.cursor_entry().cloned() } else { None };
+        let mut copied = false;
         egui::Panel::right("info")
             .resizable(true)
             .default_size(290.0)
@@ -462,9 +463,8 @@ impl App {
                             self.info.compute_size(vec![e.path.clone()], &ctx);
                         }
                         if crate::widgets::btn(ui, &pal, Some("@link"), tr("Copy path"), crate::widgets::Btn::Normal, true, true).clicked() {
-                            // the system clipboard on Wayland too, as the menus' Copy path
-                            ctx.copy_text(crate::vfs::display(&e.path));
-                            crate::clip::offer_text(crate::vfs::display(&e.path));
+                            crate::clip::copy_text(&ctx, crate::vfs::display(&e.path));
+                            copied = true;
                         }
                     });
                     ui.add_space(6.0);
@@ -482,6 +482,9 @@ impl App {
                     let _ = Vec2::ZERO;
                 });
             });
+        if copied {
+            self.toast(trf("Copied {} as text", &[&crate::app::plural(1, "path", "paths")]), false);
+        }
     }
 }
 
@@ -575,8 +578,7 @@ impl App {
                 ui.painter().rect_stroke(r.rect, 7.0, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
             }
             if r.clicked() {
-                ctx.copy_text(sum.clone());
-                crate::clip::offer_text(sum.clone());
+                crate::clip::copy_text(&ctx, sum.clone());
                 self.toast(trf("{} copied", &[&algo]), false);
             }
         }

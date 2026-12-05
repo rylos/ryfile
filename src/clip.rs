@@ -32,10 +32,18 @@ pub fn offer(paths: &[PathBuf], cut: bool) {
     });
 }
 
-pub fn offer_text(text: String) {
-    if !wayland() {
-        return;
+/// Text on the clipboard. On Wayland only the data-control offer, as the files' copy: egui's
+/// own selection set in the same frame raced it, and the paste got whichever the compositor
+/// kept last (at times none of the two). X11 has egui's alone.
+pub fn copy_text(ctx: &eframe::egui::Context, text: String) {
+    if wayland() {
+        offer_text(text);
+    } else {
+        ctx.copy_text(text);
     }
+}
+
+fn offer_text(text: String) {
     use wl_clipboard_rs::copy::{MimeType, Options, Source};
     std::thread::spawn(move || {
         let _ = Options::new().copy(Source::Bytes(text.into_bytes().into()), MimeType::Text);

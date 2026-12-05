@@ -700,8 +700,7 @@ impl App {
             return;
         }
         let text = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
-        self.ctx.copy_text(text.clone());
-        crate::clip::offer_text(text);
+        crate::clip::copy_text(&self.ctx, text);
         self.toast(trf("Copied {} as text", &[&plural(paths.len(), "path", "paths")]), false);
     }
 
@@ -713,8 +712,7 @@ impl App {
             return;
         }
         let text = list.join("\n");
-        self.ctx.copy_text(text.clone());
-        crate::clip::offer_text(text);
+        crate::clip::copy_text(&self.ctx, text);
         self.toast(trf("Copied {} as text", &[&plural(list.len(), "address", "addresses")]), false);
     }
 

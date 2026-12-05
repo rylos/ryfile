@@ -804,8 +804,7 @@ fn self_layout(_ui: &egui::Ui, text: &str, font: &FontId, plain: Color32, width:
 
 /// Text on the clipboard: egui's, and on Wayland the system one too (as "Copy path").
 fn copy(ctx: &egui::Context, text: String) {
-    ctx.copy_text(text.clone());
-    crate::clip::offer_text(text);
+    crate::clip::copy_text(ctx, text);
 }
 
 /// The toolbar's buttons, in rynas's order.

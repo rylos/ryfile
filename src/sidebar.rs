@@ -887,8 +887,7 @@ impl App {
                     crate::vfs::disconnect(&id);
                 }
                 Click::Copy(text, address) => {
-                    self.ctx.copy_text(text.clone());
-                    crate::clip::offer_text(text);
+                    crate::clip::copy_text(&self.ctx, text);
                     let what = if address { crate::app::plural(1, "address", "addresses") } else { crate::app::plural(1, "path", "paths") };
                     self.toast(trf("Copied {} as text", &[&what]), false);
                 }

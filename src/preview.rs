@@ -139,8 +139,7 @@ impl Preview {
     /// The selection on the clipboard (egui's, and the system one on Wayland, as "Copy path").
     pub fn copy_selection(&self, ctx: &egui::Context) {
         if let Some(text) = self.selected_text() {
-            ctx.copy_text(text.clone());
-            crate::clip::offer_text(text);
+            crate::clip::copy_text(ctx, text);
         }
     }
 }

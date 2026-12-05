@@ -36,8 +36,7 @@ impl App {
     pub fn copy_folder_path(&mut self) {
         let Some(d) = self.pane().dir().map(Path::to_path_buf) else { return };
         let text = crate::vfs::display(&d);
-        self.ctx.copy_text(text.clone());
-        crate::clip::offer_text(text);
+        crate::clip::copy_text(&self.ctx, text);
         self.toast(trf("Copied {} as text", &[&crate::app::plural(1, "path", "paths")]), false);
     }
 
