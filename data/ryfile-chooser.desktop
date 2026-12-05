@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ryfile
+Comment=Open and save dialogs for other applications
+Comment[it]=Finestre Apri e Salva per le altre applicazioni
+Exec=ryfile --chooser
+Icon=ryfile
+Terminal=false
+NoDisplay=true
+StartupWMClass=ryfile-chooser

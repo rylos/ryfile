@@ -59,21 +59,8 @@ pub fn mime_of(path: &Path, is_dir: bool) -> String {
         return "inode/directory".into();
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let g = globs();
-    let lower = name.to_lowercase();
-    // longest extension first: .tar.gz before .gz
-    let mut idx = 0;
-    while let Some(i) = lower[idx..].find('.') {
-        let ext = &lower[idx + i + 1..];
-        if let Some((_, m)) = g.exts.get(ext) {
-            return m.clone();
-        }
-        idx += i + 1;
-    }
-    for (_, pat, mime) in &g.names {
-        if crate::fsx::glob_match(pat, &name) {
-            return mime.clone();
-        }
+    if let Some(m) = mime_by_name(&name) {
+        return m;
     }
     // a peek at the content: text or binary
     if let Ok(mut f) = std::fs::File::open(path) {
@@ -89,6 +76,80 @@ pub fn mime_of(path: &Path, is_dir: bool) -> String {
         }
     }
     "application/octet-stream".into()
+}
+
+/// The MIME type a file name tells, without looking inside the file: None when the name
+/// matches no glob of shared-mime-info.
+pub fn mime_by_name(name: &str) -> Option<String> {
+    let g = globs();
+    let lower = name.to_lowercase();
+    // longest extension first: .tar.gz before .gz
+    let mut idx = 0;
+    while let Some(i) = lower[idx..].find('.') {
+        let ext = &lower[idx + i + 1..];
+        if let Some((_, m)) = g.exts.get(ext) {
+            return Some(m.clone());
+        }
+        idx += i + 1;
+    }
+    g.names.iter().find(|(_, pat, _)| crate::fsx::glob_match(pat, name)).map(|(_, _, mime)| mime.clone())
+}
+
+/// What shared-mime-info says about how types relate: each type's parents (a C source is
+/// a kind of plain text) and the old names that stand for a canonical one.
+struct Kinship {
+    parents: HashMap<String, Vec<String>>,
+    aliases: HashMap<String, String>,
+}
+
+fn kinship() -> &'static Kinship {
+    static K: OnceLock<Kinship> = OnceLock::new();
+    K.get_or_init(|| {
+        let mut k = Kinship { parents: HashMap::new(), aliases: HashMap::new() };
+        for dir in data_dirs().iter().rev() {
+            let pairs = |file: &str| -> Vec<(String, String)> {
+                let text = std::fs::read_to_string(dir.join("mime").join(file)).unwrap_or_default();
+                text.lines().filter_map(|l| l.split_once(' ')).map(|(a, b)| (a.to_string(), b.trim().to_string())).collect()
+            };
+            for (child, parent) in pairs("subclasses") {
+                k.parents.entry(child).or_default().push(parent);
+            }
+            k.aliases.extend(pairs("aliases"));
+        }
+        k
+    })
+}
+
+/// Whether a file of type `mime` is one of `wanted`: the same type under any of its names,
+/// a kind of it (its parents, theirs and so on), or any type of a `major/*` pattern.
+/// Every file is an application/octet-stream.
+pub fn mime_is_a(mime: &str, wanted: &str) -> bool {
+    let k = kinship();
+    let canon = |m: &str| k.aliases.get(m).cloned().unwrap_or_else(|| m.to_string());
+    let wanted = canon(&wanted.to_lowercase());
+    if wanted == "application/octet-stream" || wanted == "*/*" || wanted == "*" {
+        return true;
+    }
+    let fits = |m: &str| match wanted.strip_suffix("/*") {
+        Some(major) => m.split('/').next() == Some(major),
+        None => m == wanted,
+    };
+    let mut queue = vec![canon(&mime.to_lowercase())];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(m) = queue.pop() {
+        if !seen.insert(m.clone()) {
+            continue;
+        }
+        if fits(&m) {
+            return true;
+        }
+        // shared-mime-info's implicit parent: every text/* is plain text
+        if m.starts_with("text/") {
+            queue.push("text/plain".into());
+        }
+        queue.extend(k.parents.get(&m).into_iter().flatten().map(|p| canon(p)));
+    }
+    false
 }
 
 #[derive(Clone, Debug)]
@@ -557,6 +618,17 @@ pub fn notify(summary: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mime_kinds() {
+        assert!(mime_is_a("image/png", "image/png"));
+        assert!(mime_is_a("image/png", "image/*"));
+        assert!(!mime_is_a("image/png", "text/*"));
+        // every text type is plain text; every file an octet stream
+        assert!(mime_is_a("text/x-csrc", "text/plain"));
+        assert!(mime_is_a("application/pdf", "application/octet-stream"));
+        assert!(!mime_is_a("application/pdf", "text/plain"));
+    }
 
     #[test]
     fn ssh_into_folder() {

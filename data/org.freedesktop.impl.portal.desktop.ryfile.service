@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.ryfile
+Exec=/usr/bin/ryfile --chooser

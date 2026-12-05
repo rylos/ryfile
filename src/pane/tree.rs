@@ -33,7 +33,8 @@ impl Pane {
     pub(super) fn tree_rows(&mut self, cfg: &Config, filter: &str) -> Vec<usize> {
         let mut out = Vec::with_capacity(self.top_len);
         for i in 0..self.top_len {
-            if cfg.show_hidden || !self.entries[i].hidden() {
+            let e = &self.entries[i];
+            if (cfg.show_hidden || !e.hidden()) && self.only.as_ref().is_none_or(|f| f(&e.name, e.is_dir_like())) {
                 self.tree_walk(i, 0, &mut out, cfg, filter);
             }
         }
@@ -47,7 +48,9 @@ impl Pane {
         if e.is_dir_like()
             && let Some(Some(kids)) = self.tree.get(&e.path)
         {
-            let mut kids: Vec<Entry> = kids.iter().filter(|k| cfg.show_hidden || !k.hidden()).cloned().collect();
+            let only = self.only.clone();
+            let mut kids: Vec<Entry> =
+                kids.iter().filter(|k| (cfg.show_hidden || !k.hidden()) && only.as_ref().is_none_or(|f| f(&k.name, k.is_dir_like()))).cloned().collect();
             self.sort_entries(&mut kids, cfg);
             for k in kids {
                 let j = self.entries.len();

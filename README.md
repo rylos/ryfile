@@ -86,7 +86,7 @@ resident size is program code and the graphics driver mapped from disk.</sub>
 | **Preview** | Space opens photos (zoom, pan, EXIF orientation, HEIC), text and code with syntax colours and selectable text, the facts of anything else; a built-in editor |
 | **Info** | size (folders on request), dates, permissions, owner, MIME type, EXIF, video and audio codecs, SHA-256 / SHA-1 / MD5 / XXH128 |
 | **Space** | concentric rings of what takes room, hard links counted once, other mounts and read-only snapshots left out |
-| **Desktop** | open with the default or any application, default applications and file types as in KDE, `org.freedesktop.FileManager1` ("show in folder"), terminal here, mount and eject drives, desktop notifications |
+| **Desktop** | open with the default or any application, default applications and file types as in KDE, `org.freedesktop.FileManager1` ("show in folder"), the Open and Save dialog of other applications (xdg-desktop-portal), terminal here, mount and eject drives, desktop notifications |
 | **Sidebar** | favorites, places, drives and connections reordered by dragging, renamed, hidden, with icons, colours and descriptions of their own; SMB shares with their comments |
 | **Undo** | renames, new folders, moves, copies (to the trash) and deletions (restored from the trash) |
 
@@ -137,6 +137,33 @@ mkdir -p ~/.local/share/dbus-1/services
 printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/ryfile --dbus\n' \
   > ~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service
 ```
+
+### Open and save dialogs
+
+ryfile can also be the Open and Save dialog of other applications. `ryfile --chooser` is a
+file chooser for xdg-desktop-portal, which Firefox, Chromium and every Flatpak ask for their
+dialogs; the packages install it, and it is used only when you choose it. On Hyprland, put
+this in `~/.config/xdg-desktop-portal/hyprland-portals.conf` (on another desktop, in
+`<desktop>-portals.conf`, with that desktop's own portal first):
+
+```ini
+[preferred]
+default=hyprland;gtk
+org.freedesktop.impl.portal.FileChooser=ryfile
+```
+
+Then `systemctl --user restart xdg-desktop-portal`. A dialog is then a ryfile window with one
+pane and a bar along the bottom: the name to save under, the application's filters (Images,
+All files), Cancel and the button that answers. <kbd>Enter</kbd> on a file or a double click
+picks it (saving: takes its name), <kbd>Ctrl</kbd> <kbd>Enter</kbd> answers from anywhere,
+<kbd>Escape</kbd> or closing the window cancels; saving over a file asks first. Applications
+need files on this computer: a server's folder answers only through a share mounted here.
+
+Its windows have their own app id, `ryfile-chooser`, and open at 900×600: a window rule of
+the compositor on that class floats them as dialogs.
+
+Left out: the choices some applications add to a dialog (an encoding, say), which keep their
+defaults; and the dialog opens as a window of its own, not attached over the application's.
 
 ## Keyboard
 
