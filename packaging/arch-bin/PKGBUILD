@@ -37,4 +37,10 @@ package() {
   install -Dm644 ryfile.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/ryfile.png"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  # the file chooser for xdg-desktop-portal, in the archives of the releases that have it
+  if [ -f ryfile.portal ]; then
+    install -Dm644 ryfile-chooser.desktop "$pkgdir/usr/share/applications/ryfile-chooser.desktop"
+    install -Dm644 ryfile.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/ryfile.portal"
+    install -Dm644 org.freedesktop.impl.portal.desktop.ryfile.service "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ryfile.service"
+  fi
 }

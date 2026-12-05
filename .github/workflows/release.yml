@@ -28,6 +28,7 @@ jobs:
           d=ryfile-$v-x86_64-linux
           mkdir -p dist/$d
           cp target/release/ryfile data/ryfile.desktop data/ryfile.svg assets/ryfile.png LICENSE README.md CHANGELOG.md dist/$d/
+          cp data/ryfile-chooser.desktop data/ryfile.portal data/org.freedesktop.impl.portal.desktop.ryfile.service dist/$d/
           tar -C dist -czf dist/$d.tar.gz $d
           cd dist && sha256sum $d.tar.gz > SHA256SUMS
       - name: "publish"
