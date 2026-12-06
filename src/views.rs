@@ -125,6 +125,13 @@ impl App {
         for c in text.chars() {
             let typing = self.pane().typing_name();
             match c {
+                // a file chooser: a path typed from its start, in the path field
+                '/' | '~' if self.chooser.is_some() && !typing => {
+                    let p = self.pane_mut();
+                    p.path_edit = Some(c.to_string());
+                    ctx.data_mut(|d| d.insert_temp(crate::ui::path_typed_id(), true));
+                    return;
+                }
                 '/' => {
                     let p = self.pane_mut();
                     p.filter_open = true;

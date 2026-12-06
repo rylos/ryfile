@@ -457,6 +457,10 @@ impl App {
         let keys: Vec<String> = all.iter().map(|p| p.key.clone()).collect();
         let order = crate::sideorder::saved_order(&self.cfg.places_order, &keys);
         let mut out = Vec::new();
+        // a file chooser that picks or names files starts with the files used lately
+        if self.chooser_recent() {
+            out.push(Place { key: "recent".into(), glyph: G_RECENT, label: tr("Recent").into(), loc: Loc::Recent });
+        }
         for k in order {
             if self.cfg.hidden_places.contains(&k) {
                 continue;
@@ -642,10 +646,15 @@ impl App {
                                             r.push(Row::Sep);
                                             r
                                         }
+                                        Loc::Recent => Vec::new(),
                                     };
-                                    move_rows(&mut rows, Group::Place, i, count);
-                                    rows.push(Row::Sep);
-                                    rows.push(act("@eye", tr("Hide"), Click::HidePlace(pl.key.clone())));
+                                    if pl.loc != Loc::Recent {
+                                        move_rows(&mut rows, Group::Place, i, count);
+                                        rows.push(Row::Sep);
+                                        rows.push(act("@eye", tr("Hide"), Click::HidePlace(pl.key.clone())));
+                                    } else {
+                                        it.slot = None;
+                                    }
                                     it.menu = rows;
                                     match &pl.loc {
                                         Loc::Dir(p) => {
@@ -657,6 +666,10 @@ impl App {
                                                 it.extra = Some(Click::EmptyTrash);
                                             }
                                             // the arrow's room kept: its icon and name line up with the folders'
+                                            it.arrow = Some(false);
+                                            item_ex(ui, it, &current, &pal, &mut clicks, false, true);
+                                        }
+                                        Loc::Recent => {
                                             it.arrow = Some(false);
                                             item_ex(ui, it, &current, &pal, &mut clicks, false, true);
                                         }
@@ -756,7 +769,7 @@ impl App {
                                 }
                                 let in_conn = match &current {
                                     Loc::Dir(d) => crate::vfs::split(d).map(|(id, _)| id),
-                                    Loc::Trash => None,
+                                    Loc::Trash | Loc::Recent => None,
                                 };
                                 let count = conns.len();
                                 for (i, c) in conns.iter().enumerate() {
@@ -1315,7 +1328,7 @@ fn item_ex(ui: &mut egui::Ui, mut it: Item, current: &Loc, pal: &Palette, clicks
     let drop_target = match &it.loc {
         Some(Loc::Dir(p)) => Some(p.clone()),
         Some(Loc::Trash) => Some(PathBuf::from("trash:")),
-        None => None,
+        Some(Loc::Recent) | None => None,
     };
     let hovering_drop = !fav_insert && drop_target.is_some() && resp.dnd_hover_payload::<DragPayload>().is_some();
     // a place held over springs open in the pane, as a click would open it (spring.rs):

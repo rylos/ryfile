@@ -1483,22 +1483,16 @@ impl App {
             return;
         }
         // a file chooser: Ctrl+Enter answers from anywhere, Escape in the name to save under
-        // cancels (the name has the keyboard from the start)
-        if self.chooser.is_some() {
-            if k(ctrl, Key::Enter) {
-                self.chooser_accept();
-                return;
-            }
-            if typing && ctx.memory(|m| m.has_focus(crate::chooser_ui::name_id())) && k(none, Key::Escape) {
-                self.chooser_cancel();
-                return;
-            }
+        // cancels (the name has the keyboard from the start), and the rest of chooser_keys
+        let chooser = self.chooser.is_some();
+        if chooser && self.chooser_keys(ctx) {
+            return;
         }
-        // these work everywhere, even in a text field
-        if k(ctrl, Key::T) {
+        // these work everywhere, even in a text field (a file chooser has no tabs)
+        if k(ctrl, Key::T) && !chooser {
             self.new_tab_here();
         }
-        if k(cs, Key::T) {
+        if k(cs, Key::T) && !chooser {
             self.reopen_tab();
         }
         if k(ctrl, Key::W) {
@@ -1519,7 +1513,7 @@ impl App {
             let p = self.pane_mut();
             p.path_edit = Some(p.dir().map(crate::vfs::display).unwrap_or_default());
         }
-        if k(none, Key::F3) {
+        if k(none, Key::F3) && !chooser {
             self.toggle_split();
         }
         if k(ctrl, Key::B) {
@@ -1919,6 +1913,11 @@ impl App {
         if dropped.is_empty() {
             return;
         }
+        // a file chooser goes where the files are: nothing is copied into a dialog
+        if self.chooser.is_some() {
+            self.chooser_drop(dropped);
+            return;
+        }
         // the pane under the pointer, not the focused one
         let pos = ctx.input(|i| i.pointer.hover_pos());
         let side = pos.and_then(|p| self.pane_rects.iter().find(|(_, r)| r.contains(p)).map(|(s, _)| *s)).unwrap_or(self.tab().focus);
@@ -2146,6 +2145,27 @@ impl eframe::App for App {
                         _ => {}
                     }
                 }
+            }
+        }
+        // the path field's completion keeps Tab and, with its list of names shown, the arrows
+        // (egui would move the keyboard with them)
+        if let Some((frame, true, list)) = ctx.data(|d| d.get_temp::<(u64, bool, bool)>(crate::ui::path_state_id()))
+            && frame + 2 >= ctx.cumulative_frame_nr()
+        {
+            let mut keys: Vec<Key> = Vec::new();
+            raw.events.retain(|e| match e {
+                egui::Event::Key { key, pressed, modifiers, .. }
+                    if modifiers.is_none() && (*key == Key::Tab || list && matches!(key, Key::ArrowUp | Key::ArrowDown)) =>
+                {
+                    if *pressed {
+                        keys.push(*key);
+                    }
+                    false
+                }
+                _ => true,
+            });
+            if !keys.is_empty() {
+                ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Key>>(crate::ui::path_keys_id()).extend(keys));
             }
         }
         // dialogs and text fields keep Tab and the clipboard keys for themselves

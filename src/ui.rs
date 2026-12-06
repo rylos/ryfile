@@ -54,6 +54,8 @@ pub const G_PHONE: &str = "@phone";
 pub const G_EJECT: &str = "@eject";
 pub const G_STAR: &str = "\u{f04ce}";
 pub const G_ROOT: &str = "\u{f0a0a}";
+pub const G_RECENT: &str = "@clock";
+pub const G_FOLDER: &str = "\u{f024b}";
 pub const G_TRANSFER: &str = "@transfers";
 pub const G_SIDEBAR: &str = "@sidebar";
 pub const G_REFRESH: &str = "@refresh";
@@ -157,6 +159,7 @@ impl App {
                 let title = self.tabs[i].pane().title();
                 let (glyph, tint) = match &self.tabs[i].pane().loc {
                     Loc::Trash => (if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL }, pal.t_blue),
+                    Loc::Recent => (G_RECENT, pal.t_blue),
                     Loc::Dir(p) => {
                         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
@@ -392,6 +395,12 @@ impl App {
                 let crumbs_w = (ui.available_width() - right_w).max(40.0);
                 if let Some(text) = &mut p.path_edit {
                     let id = ui.scope_id().with(("path-edit", tab, side));
+                    let cwd = p.loc.path().map(Path::to_path_buf);
+                    // completion (pathcomplete.rs): Tab and the arrows were kept from egui
+                    // for it (raw_input_hook), the item lit by the arrows, the list's place
+                    let keys: Vec<egui::Key> = ui.data_mut(|d| d.remove_temp(path_keys_id())).unwrap_or_default();
+                    let mut lit: Option<usize> = ui.data(|d| d.get_temp(id.with("lit"))).flatten();
+                    let list_rect: Option<Rect> = ui.data(|d| d.get_temp(id.with("list")));
                     // rynas's `.path-input`: the accent border, the page's background, monospace
                     let bg = ui.painter().add(egui::Shape::Noop);
                     let edit = egui::TextEdit::singleline(text)
@@ -405,23 +414,77 @@ impl App {
                     let r = ui.add(edit);
                     ui.painter()
                         .set(bg, egui::epaint::RectShape::new(r.rect, CornerRadius::same(7), pal.bg, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside));
-                    if !r.has_focus() && !r.lost_focus() {
+                    // a press on the list of names takes the keyboard from the field: not a
+                    // way out of it
+                    let on_list = list_rect.is_some_and(|lr| ui.input(|i| i.pointer.press_origin().is_some_and(|o| lr.contains(o))));
+                    if !r.has_focus() && (!r.lost_focus() || on_list) {
                         r.request_focus();
-                        // the whole path selected: typing replaces it
-                        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
-                            let n = text.chars().count();
-                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
-                            st.store(ui.ctx(), id);
-                        } else {
-                            let mut st = egui::text_edit::TextEditState::default();
-                            let n = text.chars().count();
-                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
-                            st.store(ui.ctx(), id);
+                        // the whole path selected: typing replaces it; a path begun by typing
+                        // `/` or `~` in the pane goes on from its end
+                        let n = text.chars().count();
+                        let from = if on_list || ui.data_mut(|d| d.remove_temp::<bool>(path_typed_id())).unwrap_or(false) { n } else { 0 };
+                        let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(n))));
+                        st.store(ui.ctx(), id);
+                    }
+                    let cands = crate::pathcomplete::candidates(text, cwd.as_deref()).unwrap_or_default();
+                    if r.changed() {
+                        lit = None;
+                    }
+                    let n_items = cands.items.len();
+                    // a single name already typed out whole is nothing to offer
+                    let offer = n_items > 0 && !(n_items == 1 && cands.apply(0).is_some_and(|a| a == *text || a.trim_end_matches('/') == text.as_str()));
+                    let mut put: Option<String> = None;
+                    for key in keys {
+                        match key {
+                            egui::Key::Tab => put = lit.and_then(|i| cands.apply(i)).or_else(|| cands.complete()),
+                            egui::Key::ArrowDown if offer => lit = Some(lit.map_or(0, |i| (i + 1) % n_items)),
+                            egui::Key::ArrowUp if offer => lit = Some(lit.map_or(n_items - 1, |i| (i + n_items - 1) % n_items)),
+                            _ => {}
                         }
                     }
-                    if r.lost_focus() {
+                    let mut list_now = None;
+                    if offer && (r.has_focus() || on_list) {
+                        let (picked, rect) = complete_list(ui, &pal, id, r.rect, &cands, lit);
+                        list_now = Some(rect);
+                        if let Some(i) = picked {
+                            put = cands.apply(i);
+                        }
+                    }
+                    if let Some(t) = put {
+                        *text = t;
+                        lit = None;
+                        // the caret after what was put in
+                        let n = text.chars().count();
+                        let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(n))));
+                        st.store(ui.ctx(), id);
+                        r.request_focus();
+                    }
+                    let (frame, focused) = (ui.ctx().cumulative_frame_nr(), r.has_focus());
+                    ui.data_mut(|d| {
+                        d.insert_temp(id.with("lit"), lit);
+                        match list_now {
+                            Some(rect) => {
+                                d.insert_temp(id.with("list"), rect);
+                            }
+                            None => d.remove::<Rect>(id.with("list")),
+                        }
+                        d.insert_temp(path_state_id(), (frame, focused, offer));
+                    });
+                    if r.lost_focus() && !on_list {
+                        ui.data_mut(|d| d.remove::<(u64, bool, bool)>(path_state_id()));
                         let go = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let target = fsx::expand_tilde(text);
+                        // Enter on a name lit by the arrows goes there
+                        if go && let Some(t) = lit.and_then(|i| cands.apply(i)) {
+                            *text = t;
+                        }
+                        // a path that is not absolute starts from the folder shown
+                        let typed = fsx::expand_tilde(text);
+                        let target = match &cwd {
+                            Some(c) if !typed.is_absolute() && crate::vfs::resolve_address(text).is_none() && !text.trim().is_empty() => c.join(typed),
+                            _ => typed,
+                        };
                         let address = crate::vfs::resolve_address(text);
                         p.path_edit = None;
                         if go && let Some(a) = address {
@@ -441,6 +504,9 @@ impl App {
                             let arch_file = in_arch && crate::arcfs::stat(&target).is_some_and(|e| !e.is_dir_like());
                             if crate::vfs::is_remote(&target) || target.is_dir() || in_arch && !arch_file {
                                 p.go(Loc::Dir(target), &ctx);
+                            } else if chooser && target.is_file() {
+                                // a file chooser: the file typed is the one picked
+                                events.push(Event::Open(target));
                             } else if target.exists() || arch_file {
                                 let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(fsx::home);
                                 p.go(Loc::Dir(parent), &ctx);
@@ -703,7 +769,9 @@ impl App {
         }
         let line = ui.available_rect_before_wrap();
         ui.painter().hline(line.x_range(), line.top() + 0.5, Stroke::new(1.0, pal.border));
-        let mut dc = DrawCtx { cfg: &self.cfg, pal: &self.pal, thumbs: &mut self.thumbs, focused, cut: &self.cut_set };
+        // a folder to choose with its files shown: those greyed, as cut ones are
+        let greyed = self.chooser_greyed();
+        let mut dc = DrawCtx { cfg: &self.cfg, pal: &self.pal, thumbs: &mut self.thumbs, focused, cut: greyed.as_ref().unwrap_or(&self.cut_set) };
         let pane = &mut self.tabs[tab].panes[side];
         if pane.view == ViewMode::Grid {
             let cols = pane.grid_columns(ui.available_width(), dc.cfg);
@@ -727,6 +795,7 @@ impl App {
         let mut parts: Vec<(String, PathBuf, Option<&str>)> = Vec::new();
         match &p.loc {
             Loc::Trash => parts.push((tr("Trash").into(), PathBuf::new(), Some(if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL }))),
+            Loc::Recent => parts.push((tr("Recent").into(), PathBuf::new(), Some(G_RECENT))),
             Loc::Dir(d) if crate::vfs::is_remote(d) => {
                 if let Some((id, rest)) = crate::vfs::split(d) {
                     let mut acc = crate::conns::join(&id, &[]);
@@ -865,6 +934,9 @@ impl App {
         let other_pane = self.other_pane_dir().is_some();
         // inside an archive: read-only, and folders come out by copying (rynas's menus.js)
         let arch = self.pane().dir().is_some_and(crate::arcfs::in_archive);
+        // a file chooser leaves out what belongs to a file manager: other applications,
+        // tabs, transfers, archives, tools
+        let full = self.chooser.is_none();
         let mut close = false;
         // the "Sort by" row of the empty space's menu: drawn with its submenu after the menu
         let mut sort_row = None;
@@ -961,18 +1033,18 @@ impl App {
                         if item(ui, "Open", "Enter") {
                             self.open_selection();
                         }
-                        if (is_dir || enter) && single && item(ui, "Open in new tab", "Ctrl+Enter") {
+                        if full && (is_dir || enter) && single && item(ui, "Open in new tab", "Ctrl+Enter") {
                             crate::arcfs::remember(t);
                             self.add_tab(Loc::Dir(t.clone()), None);
                         }
-                        if is_dir && single && other_pane && item(ui, "Open in the other pane", "") {
+                        if full && is_dir && single && other_pane && item(ui, "Open in the other pane", "") {
                             self.open_in_other_pane(t.clone());
                         }
-                        if !is_dir && item(ui, "Open with…", "") {
+                        if full && !is_dir && item(ui, "Open with…", "") {
                             let files = self.pane().targets();
                             self.open_with(files);
                         }
-                        if !is_dir && single && !arch && item(ui, "Edit", "") {
+                        if full && !is_dir && single && !arch && item(ui, "Edit", "") {
                             self.edit_file(t.clone());
                         }
                         if item(ui, "Quick preview", "Space") {
@@ -991,14 +1063,14 @@ impl App {
                             self.paste(Some(t.clone()), false);
                         }
                         sep.set(true);
-                        if self.other_pane_dir().is_some() {
+                        if full && self.other_pane_dir().is_some() {
                             if item(ui, "Copy to other pane", "F5") {
                                 self.send_to_other_pane(Op::Copy, false);
                             }
                             if !arch && item(ui, "Move to other pane", "F6") {
                                 self.send_to_other_pane(Op::Move, false);
                             }
-                        } else {
+                        } else if full {
                             if item(ui, "Copy to…", "F5") {
                                 self.send_to_other_pane(Op::Copy, false);
                             }
@@ -1007,24 +1079,24 @@ impl App {
                             }
                         }
                         // out of an archive a copy is an extraction: nothing to verify
-                        if !arch && item(ui, "Copy with verification to…", "Shift+F5") {
+                        if full && !arch && item(ui, "Copy with verification to…", "Shift+F5") {
                             self.send_to_other_pane(Op::Copy, true);
                         }
-                        if !arch && item(ui, "Move with verification to…", "Shift+F6") {
+                        if full && !arch && item(ui, "Move with verification to…", "Shift+F6") {
                             self.send_to_other_pane(Op::Move, true);
                         }
                         // with two panes, a folder of one's own choosing still
-                        if other_pane && item(ui, "Choose folder…", "") {
+                        if full && other_pane && item(ui, "Choose folder…", "") {
                             self.choose_folder(Op::Copy);
                         }
                         sep.set(true);
                         if !arch && item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
                             self.start_rename();
                         }
-                        if !remote && !arch && item(ui, "Compress…", "Ctrl+E") {
+                        if full && !remote && !arch && item(ui, "Compress…", "Ctrl+E") {
                             self.compress_selection();
                         }
-                        if any_archive && !remote && !arch {
+                        if full && any_archive && !remote && !arch {
                             if item(ui, "Extract to folder", "") {
                                 self.extract_selection(true);
                             }
@@ -1036,7 +1108,7 @@ impl App {
                             if item(ui, if self.is_favorite(t) { "Remove from favorites" } else { "Add to favorites" }, "") {
                                 self.toggle_favorite(t.clone());
                             }
-                            if !arch && item(ui, "Change icon…", "") {
+                            if full && !arch && item(ui, "Change icon…", "") {
                                 self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
                             }
                         }
@@ -1046,7 +1118,7 @@ impl App {
                             let paths = self.pane().targets();
                             self.compute_sizes(Some(paths));
                         }
-                        if is_dir && single && !arch {
+                        if full && is_dir && single && !arch {
                             if !remote && item(ui, "Analyze space", "") {
                                 self.space_of(t.clone());
                             }
@@ -1066,7 +1138,7 @@ impl App {
                             }
                         }
                         let mtp = crate::vfs::split(t).and_then(|(id, _)| crate::vfs::connection(&id)).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
-                        if is_dir && single && !arch && !mtp && item(ui, "Open terminal here", "") {
+                        if full && is_dir && single && !arch && !mtp && item(ui, "Open terminal here", "") {
                             let t = t.clone();
                             self.terminal_at(&t);
                         }
@@ -1123,20 +1195,20 @@ impl App {
                             .and_then(crate::vfs::split)
                             .and_then(|(id, _)| crate::vfs::connection(&id))
                             .is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
-                        if !mtp && !arch && item(ui, "Open terminal here", "F4") {
+                        if full && !mtp && !arch && item(ui, "Open terminal here", "F4") {
                             self.terminal_here();
                         }
                         if let Some(d) = self.pane().dir().map(Path::to_path_buf) {
-                            if !remote && !arch && item(ui, "Analyze space", "") {
+                            if full && !remote && !arch && item(ui, "Analyze space", "") {
                                 self.space_of(d.clone());
                             }
                             if d.parent().is_some() && item(ui, "Copy folder path", "") {
                                 self.copy_folder_path();
                             }
-                            if !arch && item(ui, "Find duplicates…", "") {
+                            if full && !arch && item(ui, "Find duplicates…", "") {
                                 self.find_duplicates(d.clone());
                             }
-                            if self.tab().panes.len() == 2 && !arch && item(ui, "Synchronize folders…", "") {
+                            if full && self.tab().panes.len() == 2 && !arch && item(ui, "Synchronize folders…", "") {
                                 self.start_sync();
                             }
                             if item(ui, if self.is_favorite(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {
@@ -1378,6 +1450,75 @@ pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
 ];
 
 /// The icon of a context menu row, by its English label.
+/// Where the path field's keys for completion wait (Tab, the arrows), taken from egui's
+/// input before it moves the keyboard elsewhere with them (`raw_input_hook`).
+pub fn path_keys_id() -> egui::Id {
+    egui::Id::unique("path-keys")
+}
+
+/// Set when a path is begun by typing `/` or `~` in a file chooser's pane: the field opens
+/// with the caret at its end, not with the text selected.
+pub fn path_typed_id() -> egui::Id {
+    egui::Id::unique("path-typed")
+}
+
+/// The path field at the last frame: (the frame, it has the keyboard, the list of names is
+/// shown).
+pub fn path_state_id() -> egui::Id {
+    egui::Id::unique("path-state")
+}
+
+/// The list of names under the path field (pathcomplete.rs): a folder or file icon, the
+/// name, the one lit by the arrows filled. Returns the one pressed, and where the list is.
+fn complete_list(
+    ui: &egui::Ui,
+    pal: &crate::theme::Palette,
+    id: egui::Id,
+    field: Rect,
+    cands: &crate::pathcomplete::Candidates,
+    lit: Option<usize>,
+) -> (Option<usize>, Rect) {
+    let mut picked = None;
+    let w = field.width().clamp(220.0, 520.0);
+    let area = egui::Area::new(id.with("complete")).order(egui::Order::Foreground).fixed_pos(field.left_bottom() + Vec2::new(0.0, 4.0)).show(ui.ctx(), |ui| {
+        egui::Frame::menu(ui.style())
+            .fill(pal.surface2)
+            .corner_radius(CornerRadius::same(10))
+            .stroke(Stroke::new(1.0, pal.border_strong))
+            .inner_margin(egui::Margin::same(5))
+            .show(ui, |ui| {
+                ui.set_width(w - 10.0);
+                egui::ScrollArea::vertical().max_height(28.0 * 10.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (i, (name, dir)) in cands.items.iter().enumerate() {
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+                        let on = lit == Some(i);
+                        if on || r.hovered() {
+                            ui.painter().rect_filled(rect, CornerRadius::same(6), if on { pal.sel } else { pal.surface3 });
+                        }
+                        if on {
+                            r.scroll_to_me(None);
+                        }
+                        let glyph = if *dir { G_FOLDER } else { "@file" };
+                        crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(16.0, 0.0), 15.0, glyph, if *dir { pal.t_blue } else { pal.muted });
+                        let label = if *dir { format!("{name}/") } else { name.clone() };
+                        ui.painter().with_clip_rect(rect.shrink(2.0)).text(
+                            rect.left_center() + Vec2::new(32.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            label,
+                            FontId::monospace(13.0),
+                            pal.text,
+                        );
+                        if r.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+                            picked = Some(i);
+                        }
+                    }
+                });
+            });
+    });
+    (picked, area.response.rect)
+}
+
 fn menu_icon(label: &str) -> &'static str {
     MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, g)| *g).unwrap_or("")
 }

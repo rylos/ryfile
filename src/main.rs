@@ -45,11 +45,13 @@ mod mimeassoc;
 mod mtp;
 mod open;
 mod pane;
+mod pathcomplete;
 mod preview;
 // the clients of rynas, kept whole: some of their API is not used here yet
 mod fm1;
 #[allow(dead_code)]
 mod rcore;
+mod recent;
 #[allow(dead_code)]
 mod remote;
 mod rename;
