@@ -159,11 +159,28 @@ picks it (saving: takes its name), <kbd>Ctrl</kbd> <kbd>Enter</kbd> answers from
 <kbd>Escape</kbd> or closing the window cancels; saving over a file asks first. Applications
 need files on this computer: a server's folder answers only through a share mounted here.
 
+- The choices an application adds (an encoding, a check box) sit above the name; opening has
+  "Open read-only".
+- **Recent** in the sidebar lists the files used lately (`recently-used.xbel`, shared with
+  GTK and KDE applications), filtered like any folder; the files a dialog answers with are
+  added to it.
+- <kbd>/</kbd> or <kbd>~</kbd> typed in the list (or <kbd>Ctrl</kbd> <kbd>L</kbd>) types a
+  path, completed as you type: <kbd>Tab</kbd> completes, the arrows walk the names offered. A
+  path to a file picks it. In the name to save under, a path ending in `/` (`~/`, `../`,
+  `Documents/`) goes to that folder.
+- <kbd>Alt</kbd> <kbd>N</kbd> goes to the name, <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>N</kbd>
+  makes a folder, <kbd>Ctrl</kbd> <kbd>H</kbd> shows hidden files, <kbd>Space</kbd> previews
+  the file under the cursor.
+- Choosing another filter while saving changes the name's extension to the filter's.
+- Files dropped on the dialog are gone to: a folder opens, a file is selected in its folder
+  (saving takes its name).
+- Choosing a folder lists folders only; "Show files" adds the files, greyed, to see what is
+  inside.
+
 Its windows have their own app id, `ryfile-chooser`, and open at 900×600: a window rule of
 the compositor on that class floats them as dialogs.
 
-Left out: the choices some applications add to a dialog (an encoding, say), which keep their
-defaults; and the dialog opens as a window of its own, not attached over the application's.
+Left out: the dialog opens as a window of its own, not attached over the application's.
 
 ## Keyboard
 
