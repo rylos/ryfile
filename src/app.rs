@@ -1959,6 +1959,10 @@ impl eframe::App for App {
         if self.chooser.as_ref().is_some_and(|c| c.closed_by_caller()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        // the size and folder the dialog's memory keeps for the application
+        if let Some(c) = &self.chooser {
+            c.session.shared.note_window(&ctx, self.pane().dir());
+        }
         // folders another `ryfile` handed over: new tabs, and the window to the front
         for req in crate::instance::take() {
             if req.paths.is_empty() {

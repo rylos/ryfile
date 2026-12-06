@@ -277,6 +277,35 @@ fn mimeapps() -> (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>) {
     (defaults, added)
 }
 
+/// An application by its desktop file id (`org.mozilla.firefox`, with or without `.desktop`),
+/// read from its own file alone: what the portal's app id names.
+pub fn app_by_id(id: &str) -> Option<App> {
+    let id = id.strip_suffix(".desktop").unwrap_or(id);
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    let file = format!("{id}.desktop");
+    data_dirs().iter().map(|d| d.join("applications").join(&file)).find(|p| p.is_file()).and_then(|p| parse_desktop(&p, &file)).map(|(app, _)| app)
+}
+
+/// An application's icon as a PNG file: its Icon= when that is a path, otherwise the name
+/// looked up among the hicolor theme's larger sizes and in pixmaps. None for an icon there is
+/// only as SVG, which a window icon cannot take.
+pub fn app_icon_png(icon: &str) -> Option<PathBuf> {
+    let p = Path::new(icon);
+    if icon.is_empty() || p.is_absolute() {
+        return (p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) && p.is_file()).then(|| p.to_path_buf());
+    }
+    let file = format!("{icon}.png");
+    let dirs = data_dirs();
+    for size in ["256x256", "128x128", "96x96", "64x64", "48x48"] {
+        if let Some(p) = dirs.iter().map(|d| d.join("icons/hicolor").join(size).join("apps").join(&file)).find(|p| p.is_file()) {
+            return Some(p);
+        }
+    }
+    dirs.iter().map(|d| d.join("pixmaps").join(&file)).find(|p| p.is_file())
+}
+
 /// The applications that open a MIME type, the default first.
 pub fn apps_for(mime: &str) -> Vec<App> {
     let db = app_db();

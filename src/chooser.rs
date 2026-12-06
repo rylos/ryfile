@@ -1,24 +1,30 @@
 //! Other applications' Open and Save dialogs: org.freedesktop.impl.portal.FileChooser, the
 //! backend that xdg-desktop-portal asks when Firefox, Chromium, a Flatpak or any portal user
 //! wants a file. `ryfile --chooser` is started by D-Bus on the first dialog (the service file
-//! names it), holds the bus name, and opens a ryfile window in chooser mode for each call:
-//! the usual panes and sidebar, a bar along the bottom with the name to save under, the
-//! application's filters, Cancel and the button that answers (`chooser_ui.rs`). The call is
-//! answered when the window is: the chosen files as file:// URIs, response 0; cancelled, 1;
-//! a window that could not open, 2. Dialogs that come while one is open wait for it to close.
-//! The process ends a minute after its last dialog, and D-Bus starts it again for the next.
+//! names it), holds the bus name, and for each call starts `ryfile --chooser-dialog`, a
+//! process that opens a ryfile window in chooser mode: the usual panes and sidebar, a bar
+//! along the bottom with the name to save under, the application's filters, Cancel and the
+//! button that answers (`chooser_ui.rs`), attached to the application's window (`parent.rs`).
+//! The call is answered when the window is: the chosen files as file:// URIs, response 0;
+//! cancelled, 1; a window that could not open, 2. Dialogs of several applications are open
+//! at once. Where a dialog opens, how large, and with which filter, it remembers for each
+//! application (`chooser_memory.rs`). The service ends a minute after its last dialog, and
+//! D-Bus starts it again for the next.
 //!
 //! It is opt-in, as every portal backend that is not the desktop's own: the user names it in
 //! `~/.config/xdg-desktop-portal/<desktop>-portals.conf` (see the README).
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
+use crate::chooser_memory::Memory;
 use crate::egui;
 
 /// The bus name the portal file announces.
@@ -27,7 +33,7 @@ pub const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.ryfile";
 const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 /// The dialogs' own app id, so that a compositor can float them as dialogs.
 pub const APP_ID: &str = "ryfile-chooser";
-/// How long the process stays after its last dialog.
+/// How long the service stays after its last dialog.
 const LINGER: Duration = Duration::from_secs(60);
 
 /// Which of the three calls opened the dialog.
@@ -129,6 +135,13 @@ pub struct Request {
     pub filters: Vec<Filter>,
     /// the filter in use, into `filters`
     pub filter: Option<usize>,
+    /// the dialog keeps the application from being used until it closes (the default)
+    pub modal: bool,
+    /// the application named the folder (current_folder, or current_file's): the dialog's
+    /// memory does not take its place
+    pub asked_folder: bool,
+    /// the application named the filter in use (current_filter)
+    pub asked_filter: bool,
 }
 
 /// A D-Bus value with any variant wrapping taken off.
@@ -222,6 +235,9 @@ impl Request {
             files: Vec::new(),
             filters: Vec::new(),
             filter: None,
+            modal: true,
+            asked_folder: false,
+            asked_filter: false,
         };
         fn get<T>(options: &HashMap<String, OwnedValue>, key: &str, sig: &str, read: impl Fn(&Value) -> Option<T>) -> Result<Option<T>, String> {
             match options.get(key) {
@@ -232,6 +248,7 @@ impl Request {
         if let Some(l) = get(options, "accept_label", "s", as_string)? {
             r.accept_label = without_mnemonics(&l);
         }
+        r.modal = get(options, "modal", "b", as_bool)?.unwrap_or(true);
         if mode == Mode::Open {
             r.multiple = get(options, "multiple", "b", as_bool)?.unwrap_or(false);
             r.directory = get(options, "directory", "b", as_bool)?.unwrap_or(false);
@@ -241,11 +258,13 @@ impl Request {
             && dir.is_dir()
         {
             r.folder = dir;
+            r.asked_folder = true;
         }
         // choosing a folder lists only folders: the application's filters do not apply
         if mode != Mode::SaveFiles && !r.directory {
             r.filters = get(options, "filters", "a(sa(us))", |v| as_list(v, as_filter))?.unwrap_or_default();
             if let Some(cur) = get(options, "current_filter", "(sa(us))", as_filter)? {
+                r.asked_filter = true;
                 r.filter = r.filters.iter().position(|f| *f == cur);
                 // without a list to pick from it is the one filter there is
                 if r.filters.is_empty() {
@@ -273,6 +292,7 @@ impl Request {
                 && is_bare_name(&name)
             {
                 r.folder = dir.to_path_buf();
+                r.asked_folder = true;
                 r.name = name;
             }
         }
@@ -411,6 +431,9 @@ pub struct Shared {
     /// the paths chosen and the filter in use then; None until (and unless) the dialog is
     /// accepted
     pub answer: Mutex<Option<(Vec<PathBuf>, Option<usize>)>>,
+    /// the window's size and the folder it shows, as of its last frame: what the dialog's
+    /// memory keeps when it closes
+    pub seen: Mutex<(Option<[f32; 2]>, Option<PathBuf>)>,
 }
 
 impl Shared {
@@ -420,67 +443,223 @@ impl Shared {
             c.request_repaint();
         }
     }
+
+    /// Called by the window on each frame with the folder its pane shows.
+    pub fn note_window(&self, ctx: &egui::Context, folder: Option<&Path>) {
+        let size = ctx.input(|i| i.viewport().inner_rect).map(|r| [r.width(), r.height()]);
+        let mut seen = self.seen.lock().unwrap();
+        if size.is_some() {
+            seen.0 = size;
+        }
+        if seen.1.as_deref() != folder {
+            seen.1 = folder.map(Path::to_path_buf);
+        }
+    }
 }
 
 /// One dialog, as the window sees it: what was asked, and where the answer goes.
 pub struct Session {
     pub req: Request,
     pub shared: Arc<Shared>,
+    /// the application's window, as the portal names it (`wayland:…`, `x11:…` or empty)
+    pub parent_window: String,
+    /// the window's size the last time this application's dialog of this kind closed
+    pub size: Option<[f32; 2]>,
+    /// the application's own icon (a PNG), for the window
+    pub icon: Option<PathBuf>,
 }
 
-/// A call waiting for its window.
-struct Job {
-    session: Session,
-    reply: tokio::sync::oneshot::Sender<(u32, HashMap<String, OwnedValue>)>,
+/// What a dialog answers: the response (0 chosen, 1 cancelled, 2 failed) and its results.
+type Reply = (u32, HashMap<String, OwnedValue>);
+
+fn failed() -> Reply {
+    (2, HashMap::new())
+}
+
+/// A call as the service hands it to a dialog's process: the mode, the app id, the parent
+/// window, the title and the options as they came (Request::read reads them again there).
+type Call = (u32, String, String, String, HashMap<String, OwnedValue>);
+
+impl Mode {
+    fn code(self) -> u32 {
+        match self {
+            Mode::Open => 0,
+            Mode::Save => 1,
+            Mode::SaveFiles => 2,
+        }
+    }
+
+    fn from_code(code: u32) -> Option<Mode> {
+        [Mode::Open, Mode::Save, Mode::SaveFiles].into_iter().find(|m| m.code() == code)
+    }
+}
+
+impl Request {
+    /// The kind of dialog, for its memory: a folder to open, files to open, somewhere to save.
+    pub fn kind(&self) -> &'static str {
+        match (self.mode, self.directory) {
+            (Mode::Open, true) => "folder",
+            (Mode::Open, false) => "open",
+            _ => "save",
+        }
+    }
+}
+
+/// A message between the service and a dialog's process: its length, then its D-Bus
+/// serialization, so that the options travel with every type they came with.
+fn write_frame<T: serde::Serialize + zbus::zvariant::Type>(out: &mut impl Write, value: &T) -> std::io::Result<()> {
+    use zbus::zvariant::{LE, serialized::Context};
+    let data = zbus::zvariant::to_bytes(Context::new_dbus(LE, 0), value).map_err(std::io::Error::other)?;
+    out.write_all(&(data.len() as u32).to_le_bytes())?;
+    out.write_all(&data)?;
+    out.flush()
+}
+
+fn read_frame<T: serde::de::DeserializeOwned + zbus::zvariant::Type>(input: &mut impl Read) -> Option<T> {
+    use zbus::zvariant::{LE, serialized::Context, serialized::Data};
+    let mut len = [0u8; 4];
+    input.read_exact(&mut len).ok()?;
+    let len = u32::from_le_bytes(len) as usize;
+    // a call's options are small: anything this big is not one
+    if len > 64 << 20 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    input.read_exact(&mut buf).ok()?;
+    Data::new(buf, Context::new_dbus(LE, 0)).deserialize::<T>().ok().map(|(v, _)| v)
+}
+
+/// What the service's main loop hears.
+enum Event {
+    /// a dialog's process started
+    Started,
+    /// a dialog's process ended
+    Ended,
+    /// the session bus went away
+    BusGone,
+}
+
+/// A call whose dialog is open, as its Request object sees it.
+struct Pending {
+    /// the method call's answer: taken by whichever comes first, the dialog's answer or the
+    /// caller closing the request, so that there is only ever one
+    reply: Mutex<Option<tokio::sync::oneshot::Sender<Reply>>>,
+    /// the dialog's process's stdin: a byte, or its end, closes the window
+    stdin: Mutex<Option<ChildStdin>>,
+}
+
+impl Pending {
+    fn answer(&self, reply: Reply) {
+        if let Some(tx) = self.reply.lock().unwrap().take() {
+            let _ = tx.send(reply);
+        }
+    }
+
+    /// The caller closed the request: it is answered as cancelled now, and the window goes.
+    fn close(&self) {
+        self.answer((1, HashMap::new()));
+        if let Some(mut s) = self.stdin.lock().unwrap().take() {
+            let _ = s.write_all(b"c");
+        }
+    }
 }
 
 /// The org.freedesktop.impl.portal.Request object at a call's handle, through which the
-/// caller can close the dialog.
+/// caller (and only the caller) can close the dialog.
 struct RequestObject {
-    shared: Arc<Shared>,
+    pending: Arc<Pending>,
     caller: Option<String>,
 }
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Request")]
 impl RequestObject {
     fn close(&self, #[zbus(header)] hdr: zbus::message::Header<'_>) -> zbus::fdo::Result<()> {
-        if self.caller.is_some() && hdr.sender().map(|s| s.to_string()) != self.caller {
+        if self.caller.is_none() || hdr.sender().map(|s| s.to_string()) != self.caller {
             return Err(zbus::fdo::Error::AccessDenied("Only the caller can close its request".into()));
         }
-        self.shared.cancel();
+        self.pending.close();
         Ok(())
     }
 }
 
 struct FileChooser {
-    jobs: Mutex<mpsc::Sender<Job>>,
+    events: Mutex<mpsc::Sender<Event>>,
 }
 
 impl FileChooser {
+    #[allow(clippy::too_many_arguments)]
     async fn ask(
         &self,
         mode: Mode,
         handle: OwnedObjectPath,
+        app_id: String,
+        parent_window: String,
         title: String,
         options: HashMap<String, OwnedValue>,
         hdr: zbus::message::Header<'_>,
         server: &zbus::ObjectServer,
-    ) -> zbus::fdo::Result<(u32, HashMap<String, OwnedValue>)> {
-        let req = Request::read(mode, &title, &options).map_err(zbus::fdo::Error::InvalidArgs)?;
+    ) -> zbus::fdo::Result<Reply> {
+        // read here too, so that a call with bad options is the caller's error at once
+        Request::read(mode, &title, &options).map_err(zbus::fdo::Error::InvalidArgs)?;
         // anywhere else the request could take another object's path
         if !handle.as_str().starts_with("/org/freedesktop/portal/desktop/request/") {
             return Err(zbus::fdo::Error::InvalidArgs("handle must be a request's path".into()));
         }
-        let shared = Arc::new(Shared::default());
-        let caller = hdr.sender().map(|s| s.to_string());
-        let exported = server.at(handle.as_ref(), RequestObject { shared: shared.clone(), caller }).await.unwrap_or(false);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let sent = self.jobs.lock().unwrap().send(Job { session: Session { req, shared }, reply: tx }).is_ok();
-        let answer = if sent { rx.await.unwrap_or((2, HashMap::new())) } else { (2, HashMap::new()) };
+        let pending = Arc::new(Pending { reply: Mutex::new(Some(tx)), stdin: Mutex::new(None) });
+        let caller = hdr.sender().map(|s| s.to_string());
+        // the object first: the caller may close the request as soon as the call is made
+        let exported = server.at(handle.as_ref(), RequestObject { pending: pending.clone(), caller }).await.unwrap_or(false);
+        if let Err(e) = self.spawn(&(mode.code(), app_id, parent_window, title, options), &pending) {
+            eprintln!("ryfile: the chooser's dialog: {e}");
+            pending.answer(failed());
+        }
+        let answer = rx.await.unwrap_or_else(|_| failed());
         if exported {
             let _ = server.remove::<RequestObject, _>(handle.as_ref()).await;
         }
         Ok(answer)
+    }
+
+    /// Starts the dialog's process and hands it the call; a thread waits for its answer (none
+    /// at all, from a process that could not open its window or died: response 2).
+    fn spawn(&self, call: &Call, pending: &Arc<Pending>) -> std::io::Result<()> {
+        let mut slot = pending.stdin.lock().unwrap();
+        // closed before its window was even started
+        if pending.reply.lock().unwrap().is_none() {
+            return Ok(());
+        }
+        // this very binary, even when an update has replaced the file since the service
+        // started: the two sides of the pipe always speak the same version
+        use std::os::unix::process::CommandExt;
+        let name = std::env::current_exe().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string()).unwrap_or_else(|_| "ryfile".into());
+        let mut child = std::process::Command::new("/proc/self/exe")
+            .arg0(name)
+            .arg("--chooser-dialog")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::other("no pipes to the dialog's process"));
+        };
+        // a process that is not told what to show answers nothing, which the thread handles
+        let _ = write_frame(&mut stdin, call);
+        *slot = Some(stdin);
+        drop(slot);
+        let events = self.events.lock().unwrap().clone();
+        let _ = events.send(Event::Started);
+        let pending = pending.clone();
+        std::thread::Builder::new().name("chooser-dialog".into()).spawn(move || {
+            let reply = read_frame::<Reply>(&mut stdout);
+            let _ = child.wait();
+            pending.answer(reply.unwrap_or_else(failed));
+            // its stdin goes with it
+            pending.stdin.lock().unwrap().take();
+            let _ = events.send(Event::Ended);
+        })?;
+        Ok(())
     }
 }
 
@@ -493,78 +672,191 @@ impl FileChooser {
     async fn open_file(
         &self,
         handle: OwnedObjectPath,
-        _app_id: String,
-        _parent_window: String,
+        app_id: String,
+        parent_window: String,
         title: String,
         options: HashMap<String, OwnedValue>,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
-    ) -> zbus::fdo::Result<(u32, HashMap<String, OwnedValue>)> {
-        self.ask(Mode::Open, handle, title, options, hdr, server).await
+    ) -> zbus::fdo::Result<Reply> {
+        self.ask(Mode::Open, handle, app_id, parent_window, title, options, hdr, server).await
     }
 
     #[zbus(out_args("response", "results"))]
     async fn save_file(
         &self,
         handle: OwnedObjectPath,
-        _app_id: String,
-        _parent_window: String,
+        app_id: String,
+        parent_window: String,
         title: String,
         options: HashMap<String, OwnedValue>,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
-    ) -> zbus::fdo::Result<(u32, HashMap<String, OwnedValue>)> {
-        self.ask(Mode::Save, handle, title, options, hdr, server).await
+    ) -> zbus::fdo::Result<Reply> {
+        self.ask(Mode::Save, handle, app_id, parent_window, title, options, hdr, server).await
     }
 
     #[zbus(out_args("response", "results"))]
     async fn save_files(
         &self,
         handle: OwnedObjectPath,
-        _app_id: String,
-        _parent_window: String,
+        app_id: String,
+        parent_window: String,
         title: String,
         options: HashMap<String, OwnedValue>,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
-    ) -> zbus::fdo::Result<(u32, HashMap<String, OwnedValue>)> {
-        self.ask(Mode::SaveFiles, handle, title, options, hdr, server).await
+    ) -> zbus::fdo::Result<Reply> {
+        self.ask(Mode::SaveFiles, handle, app_id, parent_window, title, options, hdr, server).await
     }
 }
 
-/// Serves the bus name, opening a window for each dialog in turn (`window` runs one until it
-/// closes), until a minute passes without one. Fails when another program holds the name.
-pub fn serve(window: impl Fn(Session) -> eframe::Result) -> zbus::Result<()> {
-    let (tx, rx) = mpsc::channel::<Job>();
+/// Serves the bus name, a process of its own for each dialog (`dialog`), until a minute passes
+/// without one open or the bus goes away. Fails when another program holds the name.
+///
+/// One process per dialog, rather than windows in this one: every application's dialog opens
+/// at once, side by side with any other (a queue would leave app B's hidden until app A's
+/// closed), each with its own event loop, which winit allows only one of per process; a
+/// dialog that crashes takes only itself down, answering 2. The service holds no window and
+/// never touches the display.
+pub fn serve() -> zbus::Result<()> {
+    let (tx, rx) = mpsc::channel::<Event>();
     // the object first: the portal asks for it as soon as the name is there
-    let _conn = zbus::blocking::connection::Builder::session()?.serve_at(OBJECT_PATH, FileChooser { jobs: Mutex::new(tx) })?.name(BUS_NAME)?.build()?;
-    // the chooser never writes the settings: the ryfile in memory owns them
-    crate::config::set_read_only();
-    while let Ok(job) = rx.recv_timeout(LINGER) {
-        let shared = job.session.shared.clone();
-        // closed while it waited for an earlier dialog: no window at all
-        if shared.cancelled.load(Ordering::SeqCst) {
-            let _ = job.reply.send((1, HashMap::new()));
-            continue;
-        }
-        let mut req = job.session.req.clone();
-        let reply = match window(job.session) {
-            Err(e) => {
-                eprintln!("ryfile: the chooser's window: {e}");
-                (2, HashMap::new())
-            }
-            Ok(()) => match shared.answer.lock().unwrap().take() {
-                Some((paths, filter)) if !shared.cancelled.load(Ordering::SeqCst) => {
-                    // the filter the user left in use, which the answer names
-                    req.filter = filter;
-                    (0, req.results(&paths))
+    let conn =
+        zbus::blocking::connection::Builder::session()?.serve_at(OBJECT_PATH, FileChooser { events: Mutex::new(tx.clone()) })?.name(BUS_NAME)?.build()?;
+    // the stream of the connection's messages ends when the bus goes (the session ending):
+    // the dialogs' processes see their stdin close and go too
+    let messages = zbus::blocking::MessageIterator::from(&conn);
+    std::thread::Builder::new()
+        .name("chooser-bus".into())
+        .spawn(move || {
+            for m in messages {
+                if m.is_err() {
+                    break;
                 }
-                _ => (1, HashMap::new()),
-            },
-        };
-        let _ = job.reply.send(reply);
+            }
+            let _ = tx.send(Event::BusGone);
+        })
+        .map_err(|e| zbus::Error::Failure(e.to_string()))?;
+    let mut open = 0usize;
+    loop {
+        let event = if open == 0 { rx.recv_timeout(LINGER).ok() } else { rx.recv().ok() };
+        match event {
+            Some(Event::Started) => open += 1,
+            Some(Event::Ended) => open = open.saturating_sub(1),
+            Some(Event::BusGone) | None => break,
+        }
     }
     Ok(())
+}
+
+/// This process's stdout kept for the answer alone, and fd 1 sent to stderr: nothing printed
+/// along the way can get mixed into it.
+fn private_stdout() -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: descriptor calls on this process's own standard descriptors, before any thread
+    // of it could be writing to them; the new descriptor is owned by the File alone
+    unsafe {
+        let fd = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 3);
+        if fd < 0 || libc::dup2(2, 1) < 0 {
+            return None;
+        }
+        Some(std::fs::File::from_raw_fd(fd))
+    }
+}
+
+/// A dialog's process (`ryfile --chooser-dialog`, started by the service): reads the call on
+/// stdin, shows the window (`window` runs it until it closes), writes the answer on stdout,
+/// and keeps what the dialog's memory learnt.
+pub fn dialog(window: impl FnOnce(Session) -> eframe::Result) {
+    let Some(mut out) = private_stdout() else { return };
+    // the chooser never writes the settings: the ryfile in memory owns them
+    crate::config::set_read_only();
+    let Some((mode, app_id, parent_window, title, options)) = read_frame::<Call>(&mut std::io::stdin()) else {
+        let _ = write_frame(&mut out, &failed());
+        return;
+    };
+    let Some(mut req) = Mode::from_code(mode).and_then(|m| Request::read(m, &title, &options).ok()) else {
+        let _ = write_frame(&mut out, &failed());
+        return;
+    };
+    let key = crate::chooser_memory::key(&app_id, &title, req.kind());
+    let size = recall(&mut req, key.as_deref(), &Memory::load());
+    // no title: the mode's words and the application's name ("Open file — Firefox")
+    let app = crate::open::app_by_id(&app_id);
+    if req.title.trim().is_empty()
+        && let Some(a) = &app
+    {
+        req.title = format!("{} — {}", crate::chooser_ui::title_of(&req), a.name);
+    }
+    let icon = app.and_then(|a| crate::open::app_icon_png(&a.icon));
+    let shared = Arc::new(Shared::default());
+    // the service closes the request with a byte on stdin, or by going away (its end)
+    let watch = shared.clone();
+    let _ = std::thread::Builder::new().name("chooser-close".into()).spawn(move || {
+        let _ = std::io::stdin().read(&mut [0u8; 1]);
+        watch.cancel();
+    });
+    let session = Session { req: req.clone(), shared: shared.clone(), parent_window, size, icon };
+    let reply = match window(session) {
+        Err(e) => {
+            eprintln!("ryfile: the chooser's window: {e}");
+            failed()
+        }
+        Ok(()) => match shared.answer.lock().unwrap().take() {
+            Some((paths, filter)) if !shared.cancelled.load(Ordering::SeqCst) => {
+                // the filter the user left in use, which the answer names
+                req.filter = filter;
+                (0, req.results(&paths))
+            }
+            _ => (1, HashMap::new()),
+        },
+    };
+    let _ = write_frame(&mut out, &reply);
+    drop(out);
+    let seen = shared.seen.lock().unwrap().clone();
+    Memory::update(|m| remember(m, key.as_deref(), &req, &seen, reply.0 == 0));
+}
+
+/// The dialog's memory, where the application said nothing: the folder its last dialog of
+/// this kind was answered in (else the last of any), and the filter of the name left in use
+/// if it offers one. The window's size it had, when that is a sensible one.
+fn recall(req: &mut Request, key: Option<&str>, memory: &Memory) -> Option<[f32; 2]> {
+    let entry = key.and_then(|k| memory.get(k));
+    if !req.asked_folder
+        && let Some(f) = entry.and_then(|e| e.folder.clone()).filter(|f| f.is_dir()).or_else(|| memory.last.clone().filter(|f| f.is_dir()))
+    {
+        req.folder = f;
+    }
+    if !req.asked_filter
+        && let Some(name) = entry.and_then(|e| e.filter.as_ref())
+        && let Some(i) = req.filters.iter().position(|f| &f.name == name)
+    {
+        req.filter = Some(i);
+    }
+    entry.and_then(|e| e.size).filter(|s| s[0] >= 200.0 && s[1] >= 150.0)
+}
+
+/// What the dialog's memory keeps of a dialog that closed: its window's size always; when it
+/// was answered, the folder it showed and the filter in use.
+fn remember(memory: &mut Memory, key: Option<&str>, req: &Request, seen: &(Option<[f32; 2]>, Option<PathBuf>), accepted: bool) {
+    let folder = seen.1.as_deref().and_then(local).and_then(|p| crate::chooser_memory::storable(&p));
+    if accepted && folder.is_some() {
+        memory.last = folder.clone();
+    }
+    let Some(key) = key else { return };
+    let e = memory.touch(key);
+    if let Some([w, h]) = seen.0 {
+        e.size = Some([w.round(), h.round()]);
+    }
+    if accepted {
+        if folder.is_some() {
+            e.folder = folder;
+        }
+        if let Some(f) = req.filter.and_then(|i| req.filters.get(i)) {
+            e.filter = Some(f.name.clone());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -669,5 +961,61 @@ mod tests {
         let uris: Vec<String> = res["uris"].try_clone().unwrap().try_into().unwrap();
         assert!(uris[0].starts_with("file:///") && uris[0].ends_with("new%20file.txt"));
         assert!(res.contains_key("current_filter"));
+    }
+
+    #[test]
+    fn calls_and_answers_cross_the_pipe_whole() {
+        let filters = Value::from(vec![("Images".to_string(), vec![(0u32, "*.png".to_string())])]);
+        let call: Call = (Mode::Save.code(), "org.app".into(), "x11:1f".into(), "Save".into(), opts(vec![("filters", filters), ("modal", Value::from(false))]));
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &call).unwrap();
+        let (mode, app, parent, title, options) = read_frame::<Call>(&mut buf.as_slice()).unwrap();
+        assert_eq!((Mode::from_code(mode), app.as_str(), parent.as_str(), title.as_str()), (Some(Mode::Save), "org.app", "x11:1f", "Save"));
+        let r = Request::read(Mode::Save, &title, &options).unwrap();
+        assert_eq!(r.filters[0].name, "Images");
+        assert!(!r.modal);
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &(0u32, r.results(&[PathBuf::from("/tmp/x y")]))).unwrap();
+        let (code, results) = read_frame::<Reply>(&mut buf.as_slice()).unwrap();
+        assert_eq!(code, 0);
+        let uris: Vec<String> = results["uris"].try_clone().unwrap().try_into().unwrap();
+        assert_eq!(uris, ["file:///tmp/x%20y"]);
+        // a cut-off message is no message
+        assert!(read_frame::<Reply>(&mut &buf[..buf.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn remembers_each_application() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let filters = Value::from(vec![("Images".to_string(), vec![(0u32, "*.png".to_string())]), ("All".to_string(), vec![(0u32, "*".to_string())])]);
+        let mut req = Request::read(Mode::Open, "", &opts(vec![("filters", filters.clone())])).unwrap();
+        let mut memory = Memory::default();
+        // answered in a, with the second filter, in a window of 800×500
+        req.filter = Some(1);
+        remember(&mut memory, Some("open:app"), &req, &(Some([800.2, 499.7]), Some(a.clone())), true);
+        // another application's dialog cancelled in b: only its size is kept
+        remember(&mut memory, Some("open:other"), &req, &(Some([700.0, 400.0]), Some(b.clone())), false);
+        assert_eq!(memory.last.as_deref(), Some(a.as_path()));
+        let mut again = Request::read(Mode::Open, "", &opts(vec![("filters", filters.clone())])).unwrap();
+        assert_eq!(recall(&mut again, Some("open:app"), &memory), Some([800.0, 500.0]));
+        assert_eq!((again.folder.as_path(), again.filter), (a.as_path(), Some(1)));
+        // an application seen for the first time: the last folder of any
+        let mut new = Request::read(Mode::Open, "", &HashMap::new()).unwrap();
+        assert_eq!(recall(&mut new, Some("open:new"), &memory), None);
+        assert_eq!(new.folder, a);
+        // what the application names comes first: its folder, its filter
+        let all = Value::from(("Images".to_string(), vec![(0u32, "*.png".to_string())]));
+        let o = opts(vec![("filters", filters), ("current_filter", all), ("current_folder", bytes(&b.to_string_lossy()))]);
+        let mut named = Request::read(Mode::Open, "", &o).unwrap();
+        recall(&mut named, Some("open:app"), &memory);
+        assert_eq!((named.folder.as_path(), named.filter), (b.as_path(), Some(0)));
+        // a remembered folder that is gone is passed over
+        std::fs::remove_dir(&a).unwrap();
+        let mut gone = Request::read(Mode::Open, "", &HashMap::new()).unwrap();
+        recall(&mut gone, Some("open:app"), &memory);
+        assert_eq!(gone.folder, crate::fsx::home());
     }
 }

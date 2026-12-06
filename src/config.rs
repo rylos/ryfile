@@ -250,6 +250,11 @@ pub fn cache_dir() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| crate::fsx::home().join(".cache"))
 }
 
+/// Where ryfile keeps what it learns rather than what the user sets: ~/.local/state/ryfile.
+pub fn state_dir() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| crate::fsx::home().join(".local/state")).join("ryfile")
+}
+
 pub fn data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| crate::fsx::home().join(".local/share"))
 }

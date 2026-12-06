@@ -20,6 +20,7 @@ mod archive;
 mod assoc_ui;
 mod bridge;
 mod chooser;
+mod chooser_memory;
 mod chooser_ui;
 mod clip;
 mod config;
@@ -45,6 +46,7 @@ mod mimeassoc;
 mod mtp;
 mod open;
 mod pane;
+mod parent;
 mod preview;
 // the clients of rynas, kept whole: some of their API is not used here yet
 mod fm1;
@@ -217,10 +219,15 @@ fn main() -> eframe::Result {
             // started by D-Bus: other applications' Open and Save dialogs, through
             // xdg-desktop-portal (org.freedesktop.impl.portal.FileChooser)
             "--chooser" => {
-                if let Err(e) = chooser::serve(run_chooser) {
+                if let Err(e) = chooser::serve() {
                     eprintln!("ryfile: {}: {e}", chooser::BUS_NAME);
                     std::process::exit(1);
                 }
+                return Ok(());
+            }
+            // started by `--chooser`: one dialog, the call read on stdin, the answer on stdout
+            "--chooser-dialog" => {
+                chooser::dialog(run_chooser);
                 return Ok(());
             }
             // diagnostics: a remote file served as the player gets it, until Ctrl+C
@@ -343,26 +350,38 @@ fn main() -> eframe::Result {
 }
 
 fn window_icon() -> Option<egui::IconData> {
-    image::load_from_memory(include_bytes!("../assets/ryfile.png")).ok().map(|img| {
-        let rgba = img.to_rgba8();
-        egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
-    })
+    icon_data(image::load_from_memory(include_bytes!("../assets/ryfile.png")).ok()?)
 }
 
-/// A file chooser's dialog, until its window closes: about GTK's dialog size, its own app id.
+fn icon_data(img: image::DynamicImage) -> Option<egui::IconData> {
+    let rgba = img.to_rgba8();
+    Some(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+}
+
+/// A file chooser's dialog, until its window closes: about GTK's dialog size (or the size this
+/// application's dialog had last), its own app id, the application's icon, attached to the
+/// application's window.
 fn run_chooser(session: chooser::Session) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_app_id(chooser::APP_ID)
         .with_title(chooser_ui::title_of(&session.req))
-        .with_inner_size([900.0, 600.0])
+        .with_inner_size(session.size.unwrap_or([900.0, 600.0]))
         .with_min_inner_size([520.0, 320.0])
         .with_drag_and_drop(true);
-    if let Some(i) = window_icon() {
+    let icon = session.icon.as_ref().and_then(|p| image::open(p).ok()).and_then(icon_data).or_else(window_icon);
+    if let Some(i) = icon {
         viewport = viewport.with_icon(Arc::new(i));
     }
     let clipboard_shortcuts = !clip::wayland();
     let options = eframe::NativeOptions { viewport, run_and_return: true, clipboard_shortcuts, ..Default::default() };
-    eframe::run_native(chooser::APP_ID, options, Box::new(move |cc| Ok(Box::new(app::App::new_chooser(cc, session)))))
+    eframe::run_native(
+        chooser::APP_ID,
+        options,
+        Box::new(move |cc| {
+            parent::attach(cc, &session.parent_window, session.req.modal);
+            Ok(Box::new(app::App::new_chooser(cc, session)))
+        }),
+    )
 }
 
 fn run_window(start: Vec<PathBuf>) -> eframe::Result {

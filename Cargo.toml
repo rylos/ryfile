@@ -45,6 +45,13 @@ nusb = { version = "0.2.9", default-features = false }
 zbus = "5"
 # the FUSE bridge (src/bridge.rs): pure Rust, mounted through fusermount3, no libfuse at build time
 fuser = { version = "0.19", default-features = false }
+# a file chooser's dialog attached to the window that asked for it (src/parent.rs): the
+# crates winit already uses, to reach its Wayland display and surface or its X11 window
+raw-window-handle = "0.6"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+x11rb = { version = "0.13", default-features = false }
 
 
 # smb and smb-transport 0.12.1 with the fixes of rynas (see vendor/*/Cargo.toml, "rynas patch")

@@ -160,10 +160,16 @@ picks it (saving: takes its name), <kbd>Ctrl</kbd> <kbd>Enter</kbd> answers from
 need files on this computer: a server's folder answers only through a share mounted here.
 
 Its windows have their own app id, `ryfile-chooser`, and open at 900×600: a window rule of
-the compositor on that class floats them as dialogs.
+the compositor on that class floats them as dialogs. A dialog is attached to the window of
+the application that asked (xdg-foreign on Wayland, a transient window on X11), so the
+compositor keeps it over that window; several applications can each have one open at once.
+Each application's dialog opens again in the folder it was last answered in, at its last
+size and with its last filter (kept in `~/.local/state/ryfile/chooser.json`), unless the
+application names a folder itself; without a title of its own it is called after the
+application ("Open file — Firefox").
 
 Left out: the choices some applications add to a dialog (an encoding, say), which keep their
-defaults; and the dialog opens as a window of its own, not attached over the application's.
+defaults.
 
 ## Keyboard
 
