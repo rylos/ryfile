@@ -120,6 +120,8 @@ pub fn glob(pattern: &str, name: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct Request {
     pub mode: Mode,
+    /// the calling application's id (empty for one that is not sandboxed)
+    pub app_id: String,
     pub title: String,
     /// without GTK's mnemonic underscores; empty for the mode's own word
     pub accept_label: String,
@@ -142,6 +144,40 @@ pub struct Request {
     pub asked_folder: bool,
     /// the application named the filter in use (current_filter)
     pub asked_filter: bool,
+    /// the application's extra questions (an encoding, "open read-only")
+    pub choices: Vec<Choice>,
+    /// what the window answers besides the files, shared by every copy of the request: the
+    /// D-Bus side reads it into the results
+    pub picks: Arc<Mutex<Picks>>,
+}
+
+/// One of the `choices` of a call, `(ssa(ss)s)`: an id, a label, its options (id, label;
+/// none for a check box, whose values are "true" and "false") and the one chosen at first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    pub options: Vec<(String, String)>,
+    pub initial: String,
+}
+
+impl Choice {
+    /// The value it starts with: the application's, if it is one of the options; else the
+    /// first option (GTK and KDE do the same), or "false" for a check box.
+    pub fn start(&self) -> String {
+        if self.options.is_empty() {
+            return if self.initial == "true" { "true" } else { "false" }.into();
+        }
+        if self.options.iter().any(|(id, _)| *id == self.initial) { self.initial.clone() } else { self.options[0].0.clone() }
+    }
+}
+
+/// What the user set in the dialog besides the files: each choice's value (as `choices`
+/// lists them) and Open's "read-only".
+#[derive(Clone, Debug, Default)]
+pub struct Picks {
+    pub values: Vec<String>,
+    pub read_only: bool,
 }
 
 /// A D-Bus value with any variant wrapping taken off.
@@ -173,6 +209,20 @@ fn as_bytes(v: &Value) -> Option<Vec<u8>> {
 fn as_path(v: &Value) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     as_bytes(v).map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)))
+}
+
+/// A `(ssa(ss)s)`.
+fn as_choice(v: &Value) -> Option<Choice> {
+    let Value::Structure(s) = plain(v) else { return None };
+    let [id, label, options, initial] = s.fields() else { return None };
+    let options = as_list(options, |o| {
+        let Value::Structure(o) = plain(o) else { return None };
+        match o.fields() {
+            [a, b] => Some((as_string(a)?, as_string(b)?)),
+            _ => None,
+        }
+    })?;
+    Some(Choice { id: as_string(id)?, label: without_mnemonics(&as_string(label)?), options, initial: as_string(initial)? })
 }
 
 /// A `(sa(us))`.
@@ -226,6 +276,7 @@ impl Request {
     pub fn read(mode: Mode, title: &str, options: &HashMap<String, OwnedValue>) -> Result<Request, String> {
         let mut r = Request {
             mode,
+            app_id: String::new(),
             title: title.to_string(),
             accept_label: String::new(),
             multiple: false,
@@ -238,6 +289,8 @@ impl Request {
             modal: true,
             asked_folder: false,
             asked_filter: false,
+            choices: Vec::new(),
+            picks: Arc::default(),
         };
         fn get<T>(options: &HashMap<String, OwnedValue>, key: &str, sig: &str, read: impl Fn(&Value) -> Option<T>) -> Result<Option<T>, String> {
             match options.get(key) {
@@ -296,6 +349,8 @@ impl Request {
                 r.name = name;
             }
         }
+        r.choices = get(options, "choices", "a(ssa(ss)s)", |v| as_list(v, as_choice))?.unwrap_or_default();
+        r.picks.lock().unwrap().values = r.choices.iter().map(Choice::start).collect();
         if mode == Mode::SaveFiles {
             for b in get(options, "files", "aay", |v| as_list(v, as_bytes))?.unwrap_or_default() {
                 let name = String::from_utf8_lossy(&b).into_owned();
@@ -363,8 +418,14 @@ impl Request {
             }
         };
         put("uris", Value::from(uris));
+        let picks = self.picks.lock().unwrap().clone();
         if self.mode == Mode::Open {
-            put("writable", Value::from(true));
+            put("writable", Value::from(!picks.read_only));
+        }
+        if !self.choices.is_empty() {
+            let chosen: Vec<(String, String)> =
+                self.choices.iter().zip(picks.values.iter().chain(std::iter::repeat(&String::new()))).map(|(c, v)| (c.id.clone(), v.clone())).collect();
+            put("choices", Value::from(chosen));
         }
         if self.mode != Mode::SaveFiles
             && let Some(f) = self.filter.and_then(|i| self.filters.get(i))
@@ -780,6 +841,8 @@ pub fn dialog(window: impl FnOnce(Session) -> eframe::Result) {
         let _ = write_frame(&mut out, &failed());
         return;
     };
+    // Recent names the application that used the files
+    req.app_id = app_id.clone();
     let key = crate::chooser_memory::key(&app_id, &title, req.kind());
     let size = recall(&mut req, key.as_deref(), &Memory::load());
     // no title: the mode's words and the application's name ("Open file — Firefox")
@@ -1017,5 +1080,38 @@ mod tests {
         let mut gone = Request::read(Mode::Open, "", &HashMap::new()).unwrap();
         recall(&mut gone, Some("open:app"), &memory);
         assert_eq!(gone.folder, crate::fsx::home());
+    }
+
+    #[test]
+    fn choices() {
+        let list = Value::from(vec![
+            (
+                "enc".to_string(),
+                "_Encoding".to_string(),
+                vec![("utf8".to_string(), "UTF-8".to_string()), ("latin1".to_string(), "Latin-1".to_string())],
+                "latin1".to_string(),
+            ),
+            ("crlf".to_string(), "Windows line ends".to_string(), vec![], "true".to_string()),
+            ("eol".to_string(), "Line ends".to_string(), vec![("lf".to_string(), "LF".to_string())], String::new()),
+        ]);
+        let r = Request::read(Mode::Save, "", &opts(vec![("choices", list)])).unwrap();
+        assert_eq!(r.choices.len(), 3);
+        assert_eq!(r.choices[0].label, "Encoding");
+        // the application's value, a check box's, the first option for an empty one
+        assert_eq!(r.picks.lock().unwrap().values, vec!["latin1", "true", "lf"]);
+        // the window's copy shares what the user sets with the D-Bus side's
+        let window = r.clone();
+        window.picks.lock().unwrap().values[1] = "false".into();
+        let res = r.results(&[PathBuf::from("/tmp/x")]);
+        let chosen: Vec<(String, String)> = res["choices"].try_clone().unwrap().try_into().unwrap();
+        assert_eq!(chosen, vec![("enc".into(), "latin1".into()), ("crlf".into(), "false".into()), ("eol".into(), "lf".into())]);
+        assert!(!res.contains_key("writable"));
+        // Open: writable unless read-only is checked
+        let o = Request::read(Mode::Open, "", &HashMap::new()).unwrap();
+        o.picks.lock().unwrap().read_only = true;
+        let res = o.results(&[PathBuf::from("/tmp/x")]);
+        assert!(!bool::try_from(&res["writable"]).unwrap());
+        assert!(!res.contains_key("choices"));
+        assert!(Request::read(Mode::Open, "", &opts(vec![("choices", Value::from("x"))])).is_err());
     }
 }

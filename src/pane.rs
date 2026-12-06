@@ -51,13 +51,15 @@ const SEARCH_LIMIT: usize = 100_000;
 pub enum Loc {
     Dir(PathBuf),
     Trash,
+    /// the files used lately (recent.rs), a file chooser's place
+    Recent,
 }
 
 impl Loc {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Loc::Dir(p) => Some(p),
-            Loc::Trash => None,
+            Loc::Trash | Loc::Recent => None,
         }
     }
 
@@ -67,6 +69,7 @@ impl Loc {
             Loc::Dir(p) if crate::vfs::is_remote(p) && crate::vfs::split(p).is_some_and(|(_, v)| v.is_empty()) => crate::vfs::conn_name(p).unwrap_or_default(),
             Loc::Dir(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
             Loc::Trash => tr("Trash").into(),
+            Loc::Recent => tr("Recent").into(),
         }
     }
 }
@@ -360,6 +363,18 @@ impl Pane {
                 (Loc::Trash, _, _) => {
                     let _ = tx.send(LoadMsg::Batch { generation, entries: crate::trash::list(), done: true, error: None });
                 }
+                (Loc::Recent, _, _) => {
+                    // newest first, each with the folder it is in, as a search lists them
+                    let entries = crate::recent::list()
+                        .into_iter()
+                        .filter_map(|i| {
+                            let mut e = Entry::read(&i.path).ok()?;
+                            e.rel = i.path.parent().map(fsx::tilde);
+                            Some(e)
+                        })
+                        .collect();
+                    let _ = tx.send(LoadMsg::Batch { generation, entries, done: true, error: None });
+                }
                 (Loc::Dir(d), Some(q), _) => walk(d, Some(&q), generation, &tx, &c),
                 (Loc::Dir(d), None, true) => walk(d, None, generation, &tx, &c),
                 (Loc::Dir(d), None, false) => {
@@ -375,6 +390,7 @@ impl Pane {
         let path = match &self.loc {
             Loc::Dir(p) if self.search.is_none() && !self.flat && !crate::vfs::is_remote(p) => p.clone(),
             Loc::Trash => crate::trash::home_trash().join("files"),
+            Loc::Recent => crate::recent::file(),
             _ => {
                 self.watcher = None;
                 self.watched = None;
@@ -463,7 +479,7 @@ impl Pane {
         let mut own = std::mem::take(&mut self.entries);
         self.sort_entries(&mut own, cfg);
         self.entries = own;
-        let in_search = self.search.is_some() || self.flat || self.loc == Loc::Trash;
+        let in_search = self.search.is_some() || self.flat || matches!(self.loc, Loc::Trash | Loc::Recent);
         let filter = self.filter.trim().to_string();
         self.depth.clear();
         self.depth.resize(self.top_len, 0);
@@ -652,6 +668,10 @@ impl Pane {
     /// Sorts like the list: folders first, hidden files last (when asked), then the key;
     /// the folders whose size was computed by their size.
     fn sort_entries(&self, v: &mut Vec<Entry>, cfg: &Config) {
+        // the files used lately stay in the order they were used
+        if self.loc == Loc::Recent {
+            return;
+        }
         if self.sort == SortKey::Size && !self.dir_sizes.is_empty() {
             for e in v.iter_mut().filter(|e| e.is_dir_like()) {
                 if let Some((b, _)) = self.dir_sizes.get(&e.path) {
@@ -816,7 +836,7 @@ impl Pane {
             events.push(Event::Focus);
         }
         // search results and flat views come from many folders: a list then
-        let columns = self.view == ViewMode::Columns && self.search.is_none() && !self.flat && self.loc != Loc::Trash;
+        let columns = self.view == ViewMode::Columns && self.search.is_none() && !self.flat && matches!(self.loc, Loc::Dir(_));
         // in columns the message stays in the column of this folder
         if !columns {
             self.empty_state(ui, full, dc);
@@ -872,7 +892,7 @@ impl Pane {
     /// shows now, off in the blinks before the folder springs open (spring.rs); when it
     /// opens, it does after the frame. Not in the trash, whose folders take nothing.
     pub(crate) fn spring_lit(&mut self, ctx: &egui::Context, resp: &egui::Response, path: &Path, hover: bool) -> bool {
-        if !hover || self.loc == Loc::Trash {
+        if !hover || !matches!(self.loc, Loc::Dir(_)) {
             return hover;
         }
         let Some(p) = resp.dnd_hover_payload::<DragPayload>() else { return hover };

@@ -343,6 +343,8 @@ pub fn select<T: PartialEq + Clone>(
         v.widgets.open.bg_stroke = Stroke::new(1.0, pal.accent);
         ui.spacing_mut().button_padding = Vec2::new(10.0, 8.0);
         ui.spacing_mut().interact_size.y = 34.0;
+        // a name longer than the box is cut short with an ellipsis: the box keeps its width
+        let cur = fit(ui, cur, w - 46.0);
         egui::ComboBox::from_id_salt(id).selected_text(RichText::new(cur).size(14.0)).width(w - 2.0).show_ui(ui, |ui| {
             ui.set_min_width(w - 12.0);
             for (val, l) in options {
@@ -354,6 +356,22 @@ pub fn select<T: PartialEq + Clone>(
         });
     });
     changed
+}
+
+/// A text cut short with an ellipsis to fit `width` at 14 px.
+fn fit(ui: &egui::Ui, text: &str, width: f32) -> String {
+    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(14.0), Color32::PLACEHOLDER).size().x;
+    if w(text) <= width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let t: String = chars[..mid].iter().collect::<String>() + "…";
+        if w(&t) <= width { lo = mid } else { hi = mid - 1 }
+    }
+    chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
 }
 
 // ---------------------------------------------------------------------------------------

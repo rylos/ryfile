@@ -238,6 +238,11 @@ impl App {
     /// Enter (or the open button) on the quick look: the file with its application, from a
     /// local copy when it is on a server or inside an archive; an archive opens as a folder.
     fn open_previewed(&mut self, path: PathBuf) {
+        // a file chooser: the file looked at is the one picked (saving: its name)
+        if self.chooser.is_some() {
+            self.chooser_open(&path);
+            return;
+        }
         if self.pane().entries.iter().any(|e| e.path == path && crate::arcfs::browsable(e)) {
             self.open_path(&path);
         } else if crate::arcfs::fetched(&path) {
@@ -331,6 +336,10 @@ impl App {
         let mut step = 0;
         let mut open = false;
         let name = pv.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let open_tip = match &self.chooser {
+            Some(_) => tr("Choose this file (Enter)"),
+            None => tr("Open with the default application (Enter)"),
+        };
         let details = match &pv.entry {
             Some(e) => {
                 let mut d = vec![crate::icons::kind_label(e)];
@@ -360,7 +369,7 @@ impl App {
                 close = true;
             }
             x -= 32.0;
-            if head_button(ui, btn(x), G_EXTERNAL, tr("Open with the default application (Enter)"), "open") {
+            if head_button(ui, btn(x), G_EXTERNAL, open_tip, "open") {
                 open = true;
             }
             x -= 32.0;
