@@ -389,7 +389,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("a.pdf"), b"").unwrap();
         std::fs::write(d.path().join(".h.html"), b"").unwrap();
-        assert_eq!(kids_of(d.path(), None), Some((true, true)));
+        // something to show (the hidden one may or may not be seen first: it stops there)
+        assert_eq!(kids_of(d.path(), None).map(|k| k.0), Some(true));
         // a chooser asking for web pages: only the hidden page is left
         let html: crate::pane::Only = Arc::new(|n: &str, dir: bool| dir || n.ends_with(".html"));
         assert_eq!(kids_of(d.path(), Some(&html)), Some((false, true)));
