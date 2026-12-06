@@ -1,14 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.8.5 (2026-12-06)
 
 - **Open and Save dialogs for other apps**: `ryfile --chooser` is a file chooser for
-  xdg-desktop-portal (Firefox, Chromium, every Flatpak), with the app's filters, a name bar
-  for saving and a Replace prompt; opt-in, see the README
+  xdg-desktop-portal (Firefox, Chromium, every Flatpak; opt-in, see the README), with the best
+  of GTK, KDE, Nautilus, Folio, Windows and macOS:
+  - attached to the window of the app that asked (xdg-foreign on Wayland, transient and modal
+    on X11); several apps can each have one open at once, every dialog its own process
+  - each app's dialog reopens in the folder it last answered in, at its size, with its filter
+  - the app's own choices (an encoding, a check box), "Open read-only", the app's filters
+    (globs and MIME types); choosing another filter while saving changes the extension
+  - **Recent** files (`recently-used.xbel`, shared with GTK and KDE, the answers added to it)
+  - a path typed with completion (<kbd>/</kbd>, <kbd>~</kbd> or Ctrl+L; Tab completes); in the
+    name to save under, `~/`, `../` or `Documents/` go there
+  - New folder (Ctrl+Shift+N), hidden files (Ctrl+H), Space preview, files dropped on the
+    dialog are gone to, Alt+N goes to the name, a Replace prompt when saving over a file
+  - choosing a folder lists folders, "Show files" adds the files greyed
 - **Spring-loaded folders**: files held over a folder (list, grid, columns, sidebar) blink it
   twice and open it after 0.7 s, to be dropped deeper, as in Finder
 - A folder chosen together with items inside it (search results) is now copied, moved,
   compressed or trashed once: the items inside were done a second time, or failed
+- Drop-down menus shorten a long choice with an ellipsis instead of growing past the window
 
 ## 0.8.4 (2026-12-05)
 
