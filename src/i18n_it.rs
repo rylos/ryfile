@@ -216,6 +216,7 @@ pub static IT: &[(&str, &str)] = &[
     ("Copied {}", "Copiato: {}"),
     ("Copied {} as text", "Copiato come testo: {}"),
     ("Nothing to paste", "Niente da incollare"),
+    ("Folders above", "Cartelle superiori"),
     ("Restored {}", "Ripristinato: {}"),
     ("A batch rename works on items of one folder", "La rinomina in blocco funziona sugli elementi di una sola cartella"),
     ("“{}” is not a valid name", "«{}» non è un nome valido"),

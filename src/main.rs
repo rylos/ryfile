@@ -360,14 +360,14 @@ fn icon_data(img: image::DynamicImage) -> Option<egui::IconData> {
     Some(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }
 
-/// A file chooser's dialog, until its window closes: about GTK's dialog size (or the size this
-/// application's dialog had last), its own app id, the application's icon, attached to the
-/// application's window.
+/// A file chooser's dialog, until its window closes: the main window's size, room for the path
+/// (or the size this application's dialog had last), its own app id, the application's icon,
+/// attached to the application's window.
 fn run_chooser(session: chooser::Session) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_app_id(chooser::APP_ID)
         .with_title(chooser_ui::title_of(&session.req))
-        .with_inner_size(session.size.unwrap_or([900.0, 600.0]))
+        .with_inner_size(session.size.unwrap_or([1200.0, 760.0]))
         .with_min_inner_size([520.0, 320.0])
         .with_drag_and_drop(true);
     let icon = session.icon.as_ref().and_then(|p| image::open(p).ok()).and_then(icon_data).or_else(window_icon);

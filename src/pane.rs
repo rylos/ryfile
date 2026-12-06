@@ -156,6 +156,8 @@ pub struct Pane {
     /// what is inside the folders shown with an arrow, as Dolphin counts them: (something
     /// not hidden, something hidden); an empty folder loses its arrow
     kids: HashMap<PathBuf, (bool, bool)>,
+    /// which counting the answers belong to: a new folder or a new filter counts again
+    kids_gen: u64,
     /// folders counted or being counted since the last load, and those waiting for it
     kids_asked: HashSet<PathBuf>,
     kids_queue: Vec<PathBuf>,
@@ -230,6 +232,7 @@ impl Pane {
             kids_queue: Vec::new(),
             kids_tx,
             kids_rx,
+            kids_gen: 0,
             typeahead: (String::new(), Instant::now() - Duration::from_secs(10)),
             cols: columns::ColState::default(),
             view_seen: None,
@@ -281,6 +284,7 @@ impl Pane {
         self.visible.clear();
         self.tree.clear();
         self.tree_gen += 1;
+        self.kids_gen += 1;
         self.kids.clear();
         self.kids_asked.clear();
         self.kids_queue.clear();
@@ -329,6 +333,16 @@ impl Pane {
     }
 
     // ---- loading ----
+
+    /// Lists only what `only` lets through (a file chooser's filter); the folders' arrows are
+    /// counted again with it.
+    pub fn set_only(&mut self, only: Option<Only>) {
+        self.only = only;
+        self.kids_gen += 1;
+        self.kids.clear();
+        self.kids_asked.clear();
+        self.kids_queue.clear();
+    }
 
     pub fn reload(&mut self, ctx: &egui::Context) {
         // the first batch of the new load replaces what is shown (no flash of an empty list)

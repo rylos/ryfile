@@ -239,7 +239,7 @@ impl Pane {
     pub(super) fn poll_kids(&mut self, ctx: &egui::Context) {
         let mut changed = false;
         while let Ok((generation, path, k)) = self.kids_rx.try_recv() {
-            if generation == self.tree_gen && self.kids.insert(path, k) != Some(k) {
+            if generation == self.kids_gen && self.kids.insert(path, k) != Some(k) {
                 changed = true;
             }
         }
@@ -250,10 +250,10 @@ impl Pane {
             return;
         }
         let batch = std::mem::take(&mut self.kids_queue);
-        let (tx, generation, c) = (self.kids_tx.clone(), self.tree_gen, ctx.clone());
+        let (tx, generation, c, only) = (self.kids_tx.clone(), self.kids_gen, ctx.clone(), self.only.clone());
         std::thread::spawn(move || {
             for p in batch {
-                let Some(k) = kids_of(&p) else { continue };
+                let Some(k) = kids_of(&p, only.as_ref()) else { continue };
                 if tx.send((generation, p, k)).is_err() {
                     return;
                 }
@@ -345,25 +345,56 @@ fn du(dir: &Path, cancel: &AtomicBool) -> (u64, bool) {
     (bytes, partial)
 }
 
-/// Whether a folder holds something not hidden, and something hidden: locally the first
-/// names of the folder (it stops at the first one not hidden), on a server its listing.
-/// None when it cannot be read: the arrow stays.
-fn kids_of(dir: &Path) -> Option<(bool, bool)> {
+/// Whether a folder holds something not hidden, and something hidden, of what `only` lets
+/// through (a file chooser's filter): locally the first names of the folder (it stops at the
+/// first one not hidden that is shown), on a server its listing. None when it cannot be read:
+/// the arrow stays.
+fn kids_of(dir: &Path, only: Option<&crate::pane::Only>) -> Option<(bool, bool)> {
     let hidden = |n: &str| n.starts_with('.');
+    let shows = |n: &str, is_dir: bool| only.is_none_or(|f| f(n, is_dir));
     if crate::vfs::is_remote(dir) {
         let l = fsx::list(dir);
         if l.error.is_some() {
             return None;
         }
-        return Some((l.entries.iter().any(|e| !hidden(&e.name)), l.entries.iter().any(|e| hidden(&e.name))));
+        let shown = |e: &&fsx::Entry| shows(&e.name, e.is_dir_like());
+        return Some((l.entries.iter().filter(shown).any(|e| !hidden(&e.name)), l.entries.iter().filter(shown).any(|e| hidden(&e.name))));
     }
     let mut seen_hidden = false;
     for d in std::fs::read_dir(dir).ok()?.flatten() {
-        if hidden(&d.file_name().to_string_lossy()) {
+        let name = d.file_name().to_string_lossy().into_owned();
+        if only.is_some() {
+            // a link to a folder counts as a folder
+            let is_dir = d.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink() && d.path().is_dir());
+            if !shows(&name, is_dir) {
+                continue;
+            }
+        }
+        if hidden(&name) {
             seen_hidden = true;
         } else {
             return Some((true, seen_hidden));
         }
     }
     Some((false, seen_hidden))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kids_of;
+    use std::sync::Arc;
+
+    #[test]
+    fn arrow_follows_the_filter() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.pdf"), b"").unwrap();
+        std::fs::write(d.path().join(".h.html"), b"").unwrap();
+        assert_eq!(kids_of(d.path(), None), Some((true, true)));
+        // a chooser asking for web pages: only the hidden page is left
+        let html: crate::pane::Only = Arc::new(|n: &str, dir: bool| dir || n.ends_with(".html"));
+        assert_eq!(kids_of(d.path(), Some(&html)), Some((false, true)));
+        // a folder inside is always something to open
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        assert_eq!(kids_of(d.path(), Some(&html)).map(|k| k.0), Some(true));
+    }
 }

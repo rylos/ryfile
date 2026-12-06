@@ -72,8 +72,8 @@ impl App {
             let bar = ui.max_rect();
             ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, pal.border));
             let btn = |x: f32| Rect::from_min_size(Pos2::new(x, bar.bottom() - 34.0), Vec2::splat(30.0));
-            if tool_button_at(ui, btn(bar.left() + 6.0), G_SIDEBAR, tr("Sidebar (Ctrl+B)"), self.cfg.sidebar, &pal).clicked() {
-                self.cfg.sidebar = !self.cfg.sidebar;
+            if tool_button_at(ui, btn(bar.left() + 6.0), G_SIDEBAR, tr("Sidebar (Ctrl+B)"), self.panels_shown.0, &pal).clicked() {
+                self.toggle_sidebar();
             }
             // the right side: the close button where the window has no title bar of its
             // own (Hyprland, sway, niri…), the menu, the transfers
@@ -340,11 +340,12 @@ impl App {
         // the toolbar (rynas's `.toolbar`): back, forward, up, refresh, the path, the filter,
         // the views, hidden files, dual pane, info panel
         let split = self.tabs[tab].panes.len() == 2;
-        let (show_hidden, info_on) = (self.cfg.show_hidden, self.cfg.info_panel);
+        // the side panels' buttons are lit for the panels drawn (a narrow window leaves some out)
+        let (show_hidden, info_on) = (self.cfg.show_hidden, self.panels_shown.1);
         // a file chooser has one pane and no tab bar: the sidebar's button takes the dual
         // pane's place, and no new tab is offered
         let chooser = self.chooser.is_some();
-        let sidebar_on = self.cfg.sidebar;
+        let sidebar_on = self.panels_shown.0;
         let mut want_sidebar = false;
         let (mut want_hidden, mut want_split, mut want_info) = (false, false, false);
         // rynas's `.b-new`: the + of the toolbar, for when no empty space is left to click
@@ -386,11 +387,11 @@ impl App {
                 };
                 // as Dolphin's toolbar: what does not fit goes into a » menu at its end, the
                 // hidden-files, dual-pane and info buttons first, then the views; the path keeps
-                // 160 px while it can
+                // room for a few folders (280 px) while it can, then 200
                 let fixed = filter_w + 4.0 + 34.0 + 4.0;
                 let (seg_w, side_w, over_w) = (124.0, 3.0 * 34.0, 34.0);
-                let side_btns = wide - fixed - seg_w - side_w >= 160.0;
-                let seg_shown = side_btns || wide - fixed - seg_w - over_w >= 120.0;
+                let side_btns = wide - fixed - seg_w - side_w >= 280.0;
+                let seg_shown = side_btns || wide - fixed - seg_w - over_w >= 200.0;
                 let right_w = fixed + if seg_shown { seg_w } else { 0.0 } + if side_btns { side_w } else { over_w };
                 let crumbs_w = (ui.available_width() - right_w).max(40.0);
                 if let Some(text) = &mut p.path_edit {
@@ -745,10 +746,10 @@ impl App {
             }
         }
         if want_info {
-            self.cfg.info_panel = !self.cfg.info_panel;
+            self.toggle_info();
         }
         if want_sidebar {
-            self.cfg.sidebar = !self.cfg.sidebar;
+            self.toggle_sidebar();
         }
         if want_split {
             // as rynas: the pane whose button was clicked is the one that stays
@@ -861,20 +862,57 @@ impl App {
                 w
             })
             .collect();
-        // from the right: the last crumbs that fit, a chevron (16 px) between them
+        // from the right: the last crumbs that fit, a chevron (16 px) between them; the
+        // folder shown is always there, its name cut short when even it does not fit
+        let mut widths = widths;
         let mut first = parts.len();
         let mut used = 8.0;
         while first > 0 && used + widths[first - 1] + 24.0 < width {
             first -= 1;
             used += widths[first] + 16.0;
         }
-        let mut x = rect.left() + 4.0;
-        if first > 0 {
-            ui.painter().text(Pos2::new(x + 4.0, rect.center().y), Align2::LEFT_CENTER, "…", font.clone(), pal.subtle);
-            x += 18.0;
+        let mut labels: Vec<String> = parts.iter().map(|(s, _, _)| s.clone()).collect();
+        if first == parts.len() {
+            first = last;
+            let room = (width - 8.0 - if last > 0 { 22.0 } else { 0.0 }).max(24.0);
+            let extra = widths[last] - ui.painter().layout_no_wrap(labels[last].clone(), bold.clone(), pal.text).size().x;
+            labels[last] = fit_font(ui, &labels[last], &bold, room - extra);
+            widths[last] = room;
         }
+        let mut x = rect.left() + 4.0;
         let mut go = None;
-        for (i, (label, path, icon)) in parts.iter().enumerate().skip(first) {
+        if first > 0 {
+            // the folders left out: a menu of them, the nearest first
+            let r = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(18.0, 24.0));
+            let resp = ui.interact(r, ui.scope_id().with(("crumb-more", tab, side)), Sense::click()).on_hover_text(tr("Folders above"));
+            if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same(5), pal.surface3);
+            }
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "…", font.clone(), if resp.hovered() { pal.text } else { pal.subtle });
+            egui::Popup::menu(&resp)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                .frame(
+                    egui::Frame::menu(ui.style())
+                        .fill(pal.surface2)
+                        .corner_radius(CornerRadius::same(10))
+                        .stroke(Stroke::new(1.0, pal.border_strong))
+                        .inner_margin(egui::Margin::same(5)),
+                )
+                .show(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (label, path, _) in parts[..first].iter().rev() {
+                        if path.as_os_str().is_empty() {
+                            continue;
+                        }
+                        if crate::widgets::menu_row(ui, &pal, crate::icons::folder_glyph(label), label, "", false).clicked() {
+                            go = Some(path.clone());
+                        }
+                    }
+                });
+            x += 22.0;
+        }
+        for (i, (_, path, icon)) in parts.iter().enumerate().skip(first) {
+            let label = &labels[i];
             let w = widths[i];
             let r = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(w, 24.0));
             let resp = ui.interact(r, ui.scope_id().with(("crumb", tab, side, i)), Sense::click());
@@ -898,6 +936,9 @@ impl App {
                 tx += CRUMB_ICON;
             }
             ui.painter().text(Pos2::new(tx, r.center().y), Align2::LEFT_CENTER, label, f, color);
+            if label != &parts[i].0 {
+                resp.clone().on_hover_text(&parts[i].0);
+            }
             if resp.clicked() && !path.as_os_str().is_empty() {
                 go = Some(path.clone());
             }
@@ -1538,4 +1579,20 @@ fn bare_window() -> bool {
         let desk = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
         ["hyprland", "sway", "niri", "river", "qtile", "i3", "dwl", "mango"].iter().any(|d| desk.split(':').any(|x| x == *d))
     })
+}
+
+/// A text cut short with an ellipsis to fit `width` in `font`.
+fn fit_font(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> String {
+    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::PLACEHOLDER).size().x;
+    if w(text) <= width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let t: String = chars[..mid].iter().collect::<String>() + "…";
+        if w(&t) <= width { lo = mid } else { hi = mid - 1 }
+    }
+    chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
 }

@@ -191,6 +191,12 @@ pub struct App {
     pub trash_empty: bool,
     pub ctx: egui::Context,
     pub last_title: String,
+    /// The info panel's width when last drawn, to know whether it leaves the files room.
+    pub info_width: f32,
+    /// The side panels drawn in this frame (sidebar, info): a narrow window leaves some out
+    pub panels_shown: (bool, bool),
+    /// The panel asked for last in a window too narrow for both: Some(true) the info panel
+    pub info_first: Option<bool>,
     pub split_ratio: f32,
     pub pending_tab: bool,
     pub pending_clip: Option<ClipAct>,
@@ -300,6 +306,9 @@ impl App {
             trash_empty: true,
             ctx: ctx.clone(),
             last_title: String::new(),
+            info_width: 290.0,
+            panels_shown: (false, false),
+            info_first: None,
             split_ratio: 0.5,
             pending_tab: false,
             pending_clip: None,
@@ -1517,10 +1526,10 @@ impl App {
             self.toggle_split();
         }
         if k(ctrl, Key::B) {
-            self.cfg.sidebar = !self.cfg.sidebar;
+            self.toggle_sidebar();
         }
         if k(ctrl, Key::I) {
-            self.cfg.info_panel = !self.cfg.info_panel;
+            self.toggle_info();
         }
         if k(ctrl, Key::H) {
             self.toggle_hidden();
@@ -2042,10 +2051,20 @@ impl eframe::App for App {
             self.draw_tabbar(ui);
             self.draw_statusbar(ui);
         }
-        if self.cfg.sidebar {
+        // a narrow window keeps the files and their path bar usable: the info panel leaves
+        // first, then the sidebar, as long as the window is too narrow for them (as
+        // Nautilus's); the settings stay as they are
+        let width = ui.available_width();
+        let (side_w, info_w) = (self.cfg.sidebar.then_some(self.cfg.sidebar_width), self.cfg.info_panel.then_some(self.info_width));
+        if width - side_w.unwrap_or(0.0) - info_w.unwrap_or(0.0) >= PANE_MIN {
+            self.info_first = None;
+        }
+        let (sidebar, info) = narrow_panels(width, side_w, info_w, self.info_first);
+        self.panels_shown = (sidebar, info);
+        if sidebar {
             self.draw_sidebar(ui);
         }
-        if self.cfg.info_panel {
+        if info {
             self.draw_info(ui);
         }
         let mods = ctx.input(|i| i.modifiers);
@@ -2260,4 +2279,70 @@ fn direct(f: &Path) -> Option<PathBuf> {
         return Some(PathBuf::from(url));
     }
     crate::bridge::local(f).filter(|p| p.exists())
+}
+
+/// The room the files need: the toolbar's buttons and a path that can still be read.
+const PANE_MIN: f32 = 420.0;
+
+/// Which side panels are drawn in a window `width` wide, given those turned on and their
+/// widths: when the files would have less than [`PANE_MIN`], the panel asked for last stays
+/// (`info_first`), else the info panel goes first, then the sidebar.
+fn narrow_panels(width: f32, sidebar: Option<f32>, info: Option<f32>, info_first: Option<bool>) -> (bool, bool) {
+    let side_w = sidebar.unwrap_or(0.0);
+    if width - side_w - info.unwrap_or(0.0) >= PANE_MIN {
+        return (sidebar.is_some(), info.is_some());
+    }
+    match info_first {
+        Some(true) if info.is_some() => (false, true),
+        Some(false) if sidebar.is_some() => (true, false),
+        _ => {
+            let show_side = sidebar.is_some_and(|s| width - s >= PANE_MIN);
+            (show_side, sidebar.is_none() && info.is_some_and(|i| width - i >= PANE_MIN))
+        }
+    }
+}
+
+impl App {
+    /// The info panel's button and Ctrl+I: one left out for a narrow window is brought
+    /// back (the sidebar makes room), else turned on or off.
+    pub fn toggle_info(&mut self) {
+        if self.cfg.info_panel && !self.panels_shown.1 {
+            self.info_first = Some(true);
+        } else {
+            self.cfg.info_panel = !self.cfg.info_panel;
+            self.info_first = self.cfg.info_panel.then_some(true);
+        }
+    }
+
+    /// The sidebar's button and Ctrl+B, as [`App::toggle_info`].
+    pub fn toggle_sidebar(&mut self) {
+        if self.cfg.sidebar && !self.panels_shown.0 {
+            self.info_first = Some(false);
+        } else {
+            self.cfg.sidebar = !self.cfg.sidebar;
+            self.info_first = self.cfg.sidebar.then_some(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod narrow_tests {
+    use super::narrow_panels;
+
+    #[test]
+    fn panels_leave_in_order() {
+        // room for all
+        assert_eq!(narrow_panels(1200.0, Some(230.0), Some(290.0), None), (true, true));
+        // the info panel leaves first
+        assert_eq!(narrow_panels(800.0, Some(230.0), Some(290.0), None), (true, false));
+        // then the sidebar
+        assert_eq!(narrow_panels(600.0, Some(230.0), Some(290.0), None), (false, false));
+        // without a sidebar the info panel has its room
+        assert_eq!(narrow_panels(800.0, None, Some(290.0), None), (false, true));
+        // turned off stays off
+        assert_eq!(narrow_panels(1200.0, None, None, None), (false, false));
+        // the panel asked for last stays, the other one makes room
+        assert_eq!(narrow_panels(800.0, Some(230.0), Some(290.0), Some(true)), (false, true));
+        assert_eq!(narrow_panels(600.0, Some(230.0), Some(290.0), Some(false)), (true, false));
+    }
 }

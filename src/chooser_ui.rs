@@ -156,7 +156,7 @@ impl App {
         let cfg = self.cfg.clone();
         for t in &mut self.tabs {
             for p in &mut t.panes {
-                p.only = Some(only.clone());
+                p.set_only(Some(only.clone()));
                 // a folder still being read is filtered when it comes (a refresh now would
                 // drop the file to select in it)
                 if !p.loading {

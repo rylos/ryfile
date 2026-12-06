@@ -331,7 +331,7 @@ impl App {
         let sel_key: u64 = if multi { selection_key(p) } else { 0 };
         let entry = if !multi { p.cursor_entry().cloned() } else { None };
         let mut copied = false;
-        egui::Panel::right("info")
+        let resp = egui::Panel::right("info")
             .resizable(true)
             .default_size(290.0)
             .size_range(200.0..=500.0)
@@ -482,6 +482,7 @@ impl App {
                     let _ = Vec2::ZERO;
                 });
             });
+        self.info_width = resp.response.rect.width();
         if copied {
             self.toast(trf("Copied {} as text", &[&crate::app::plural(1, "path", "paths")]), false);
         }
