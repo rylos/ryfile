@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.6 (2026-12-06)
+
+- **Narrow windows keep the files usable**: below about 420 px for the files the info panel
+  steps aside, then the sidebar, and they come back when the window widens (the settings stay
+  as they are); the panel's button brings it back by moving the other one aside. Before, the
+  path bar could vanish under the info panel
+- **The path always shows the folder you are in**, its name cut short when it does not fit;
+  the **…** before it is a menu of the folders above. The view buttons go into the » menu
+  before the path gets too short to read
+- Open and Save dialogs open at the main window's size (1200×760), with room for the path
+- A folder's arrow follows the dialog's filter: a folder holding only PDFs has none while web
+  pages are asked for (it opened on nothing)
+
 ## 0.8.5 (2026-12-06)
 
 - **Open and Save dialogs for other apps**: `ryfile --chooser` is a file chooser for
