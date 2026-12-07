@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.10 (2026-12-07)
+
+- **Lines in the tree**: in the list, thin lines join the items of a folder to each other and
+  to the arrows of the folders opened in place, as in Dolphin
+
 ## 0.8.9 (2026-12-07)
 
 - **The list's columns can be resized**: drag the edge before a column's title, the name takes
