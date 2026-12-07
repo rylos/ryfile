@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.9 (2026-12-07)
+
+- **The list's columns can be resized**: drag the edge before a column's title, the name takes
+  or gives the room (it always keeps 150 px); a double click on the edge gives the column its
+  own width back. The widths are remembered
+- A column is never narrower than its title unless made so: "Dimensione" was cut short
+
 ## 0.8.8 (2026-12-07)
 
 - The sidebar's button in the tab bar is back where it was: centred on the tabs' titles its
