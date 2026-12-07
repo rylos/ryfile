@@ -152,6 +152,8 @@ pub struct Pane {
     pub tree: HashMap<PathBuf, Option<Vec<Entry>>>,
     /// how far in each entry is (by index in `entries`)
     depth: Vec<u16>,
+    /// the lines of the tree, for each visible row (tree.rs, `branches_of`)
+    branches: Vec<u8>,
     tree_gen: u64,
     tree_tx: Sender<tree::TreeMsg>,
     tree_rx: Receiver<tree::TreeMsg>,
@@ -227,6 +229,7 @@ impl Pane {
             top_len: 0,
             tree: HashMap::new(),
             depth: Vec::new(),
+            branches: Vec::new(),
             tree_gen: 0,
             tree_tx,
             tree_rx,
@@ -515,6 +518,7 @@ impl Pane {
                 })
                 .collect();
         }
+        self.branches = tree::branches_of(self.visible.iter().map(|&i| self.depth.get(i).copied().unwrap_or(0)));
         let names: HashSet<&PathBuf> = self.entries.iter().map(|e| &e.path).collect();
         self.selected.retain(|p| names.contains(p));
         if let Some(sel) = self.select_after.take() {
@@ -1215,7 +1219,7 @@ impl Pane {
         let mut x = rect.left() + 10.0;
         if self.tree_on(cfg) {
             // indented by level, never more than 6: deep trees ellipsize their names instead
-            x += self.depth_of(vis).min(6) as f32 * 16.0 + 16.0;
+            x += self.depth_of(vis).min(tree::MAX_INDENT) as f32 * 16.0 + 16.0;
         }
         let cy = rect.center().y;
         if cfg.icons {

@@ -6,6 +6,9 @@
 
 use super::*;
 
+/// The levels a row is moved in at most; deeper ones share the last.
+pub(super) const MAX_INDENT: usize = 6;
+
 pub(crate) struct TreeMsg {
     generation: u64,
     path: PathBuf,
@@ -193,30 +196,59 @@ impl Pane {
         self.tree = old.into_iter().map(|(p, v)| (p.strip_prefix(from).map(|rest| to.join(rest)).unwrap_or(p), v)).collect();
     }
 
-    /// The arrow before a folder's name (list view); the folder when it was clicked.
+    /// Whether the row has an arrow: a folder that opens in place and is not empty (once
+    /// counted; until then it has one, as Dolphin).
+    fn has_arrow(&mut self, vis: usize, cfg: &Config) -> bool {
+        let Some(e) = self.entry_at(vis) else { return false };
+        if !self.can_open(e, cfg) {
+            return false;
+        }
+        if self.tree.contains_key(&e.path) {
+            return true;
+        }
+        let path = e.path.clone();
+        let arrow = self.kids.get(&path).is_none_or(|&(shown, hidden)| shown || cfg.show_hidden && hidden);
+        if self.kids_asked.insert(path.clone()) {
+            self.kids_queue.push(path);
+        }
+        arrow
+    }
+
+    /// The lines that join the items of a folder, as Dolphin's: one down each level that
+    /// goes on below the row, and a tick to the row's own icon; they leave room for the arrow.
+    fn paint_branch(&self, ui: &egui::Ui, row: Rect, vis: usize, arrow: bool, pal: &Palette) {
+        let own = self.depth_of(vis).min(MAX_INDENT);
+        let below = self.branches.get(vis).copied().unwrap_or(0);
+        let stroke = Stroke::new(1.0, pal.border_strong.gamma_multiply(0.6));
+        let p = ui.painter();
+        // on to the next row, over the gap between the two
+        let (top, mid, bottom) = (row.top(), row.center().y, row.bottom() + ui.spacing().item_spacing.y);
+        for level in 0..own {
+            if below & (1 << level) != 0 {
+                p.vline(branch_x(row, level), top..=bottom, stroke);
+            }
+        }
+        let x = branch_x(row, own);
+        let gap = if arrow { 6.0 } else { 0.0 };
+        if vis > 0 {
+            p.vline(x, top..=mid - gap, stroke);
+        }
+        if below & (1 << own) != 0 {
+            p.vline(x, mid + gap..=bottom, stroke);
+        }
+        p.hline(x + gap.min(3.0)..=x + 8.0, mid, stroke);
+    }
+
+    /// The lines of the tree and the arrow before a folder's name (list view); the folder
+    /// when the arrow was clicked.
     pub(super) fn twisty(&mut self, ui: &mut egui::Ui, row: Rect, vis: usize, dc: &DrawCtx) -> Option<PathBuf> {
-        let e = self.entry_at(vis)?;
-        if !self.can_open(e, dc.cfg) {
+        let arrow = self.has_arrow(vis, dc.cfg);
+        self.paint_branch(ui, row, vis, arrow, dc.pal);
+        if !arrow {
             return None;
         }
-        // an empty folder has no arrow (once counted; until then it has one, as Dolphin)
-        if !self.tree.contains_key(&e.path) {
-            let path = e.path.clone();
-            if let Some(&(shown, hidden)) = self.kids.get(&path)
-                && !(shown || dc.cfg.show_hidden && hidden)
-            {
-                if self.kids_asked.insert(path.clone()) {
-                    self.kids_queue.push(path);
-                }
-                return None;
-            }
-            if self.kids_asked.insert(path.clone()) {
-                self.kids_queue.push(path);
-            }
-        }
         let e = self.entry_at(vis)?;
-        let indent = self.depth_of(vis).min(6) as f32 * 16.0;
-        let r = Rect::from_center_size(Pos2::new(row.left() + 10.0 + indent + 7.0, row.center().y), Vec2::splat(16.0));
+        let r = Rect::from_center_size(Pos2::new(branch_x(row, self.depth_of(vis).min(MAX_INDENT)), row.center().y), Vec2::splat(16.0));
         let resp = ui.interact(r, ui.scope_id().with(("twisty", &e.path)), Sense::click());
         let state = self.tree.get(&e.path);
         let pal = dc.pal;
@@ -305,6 +337,29 @@ impl Pane {
         }
         any && self.sort == SortKey::Size
     }
+}
+
+/// Where the arrows and the line of a level are.
+fn branch_x(row: Rect, level: usize) -> f32 {
+    row.left() + 17.0 + level as f32 * 16.0
+}
+
+/// For each row, given how far in they are, the levels that go on below it: bit `n` is set
+/// when the item it is in at level `n` (itself, at its own) has another one after it.
+pub(super) fn branches_of(depths: impl DoubleEndedIterator<Item = u16>) -> Vec<u8> {
+    let mut below = 0u8;
+    let mut out: Vec<u8> = depths
+        .rev()
+        .map(|d| {
+            let own = 1u8 << (d as usize).min(MAX_INDENT);
+            // what is further in below this row belongs to it, or to a row after it
+            let row = below & (own | (own - 1));
+            below = row | own;
+            row
+        })
+        .collect();
+    out.reverse();
+    out
 }
 
 /// The bytes of the files under `dir` (links not followed), and whether some of it could
@@ -397,5 +452,16 @@ mod tests {
         // a folder inside is always something to open
         std::fs::create_dir(d.path().join("sub")).unwrap();
         assert_eq!(kids_of(d.path(), Some(&html)).map(|k| k.0), Some(true));
+    }
+
+    #[test]
+    fn branches_follow_the_siblings() {
+        // a / b (b1 (b1x), b2) / c
+        assert_eq!(super::branches_of([0, 0, 1, 2, 1, 0].into_iter()), [0b1, 0b1, 0b11, 0b11, 0b1, 0b0]);
+        // the last folder open: nothing goes on at the first level
+        assert_eq!(super::branches_of([0, 1, 1].into_iter()), [0b0, 0b10, 0b0]);
+        // deeper than the indent: no overflow, the last level shared
+        assert_eq!(super::branches_of([0, 1, 2, 3, 4, 5, 6, 7, 40].into_iter())[6..], [64, 64, 0]);
+        assert!(super::branches_of([].into_iter()).is_empty());
     }
 }
