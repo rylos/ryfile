@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.8 (2026-12-07)
+
+- The sidebar's button in the tab bar is back where it was: centred on the tabs' titles its
+  lit box sat on the bar's line
+
 ## 0.8.7 (2026-12-07)
 
 - The tab bar's buttons (sidebar, new tab, transfers, menu, close) are centred on the tabs'
