@@ -1894,6 +1894,14 @@ impl App {
                 Event::Focus => {
                     self.tabs[tab].focus = side;
                 }
+                Event::ColWidths(widths) => {
+                    self.cfg.col_widths.extend(widths.into_iter().map(|(k, w)| (k.to_string(), w)));
+                }
+                Event::ColReset(key) => {
+                    self.cfg.col_widths.remove(key);
+                    self.cfg.save();
+                }
+                Event::ColDone => self.cfg.save(),
                 Event::Open(p) => {
                     self.tabs[tab].focus = side;
                     self.open_path(&p);

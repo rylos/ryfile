@@ -102,6 +102,8 @@ pub struct Config {
     pub col_kind: bool,
     pub col_perms: bool,
     pub col_owner: bool,
+    /// the widths given to the list's columns by dragging their edges, by `Col::key`
+    pub col_widths: std::collections::BTreeMap<String, f32>,
     pub view: ViewMode,
     pub grid_size: f32,
     pub sort: SortKey,
@@ -197,6 +199,7 @@ impl Default for Config {
             col_kind: false,
             col_perms: true,
             col_owner: false,
+            col_widths: Default::default(),
             view: ViewMode::List,
             grid_size: 96.0,
             sort: SortKey::Name,

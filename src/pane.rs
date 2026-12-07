@@ -86,6 +86,12 @@ pub enum Event {
     Drop { target: PathBuf, paths: Vec<PathBuf> },
     Focus,
     Preview(PathBuf),
+    /// the edge of a column dragged: the new widths, by `Col::key`
+    ColWidths(Vec<(&'static str, f32)>),
+    /// the column back to its own width
+    ColReset(&'static str),
+    /// the edge released: the widths are saved
+    ColDone,
 }
 
 enum LoadMsg {
@@ -1001,16 +1007,23 @@ impl Pane {
         }
     }
 
-    fn columns(&self, cfg: &Config, width: f32) -> Vec<(Col, f32)> {
+    /// The columns shown in a pane `width` wide, with their widths.
+    fn columns(&self, ui: &egui::Ui, cfg: &Config, width: f32) -> Vec<(Col, f32)> {
         let mut v = self.all_columns(cfg);
+        for (c, w) in &mut v {
+            // never narrower than its title, and the arrow of the sort next to it
+            let (label, key, _) = c.head();
+            let title = crate::widgets::caps(ui, tr(label), 11.0, 0.05, Color32::WHITE, false).size().x;
+            *w = w.max((title + if key.is_some() { 14.0 } else { 0.0 }).ceil());
+        }
         // a narrow pane keeps the name readable: columns go, the least useful first
-        let need = |v: &Vec<(Col, f32)>| v.iter().map(|(_, w)| w + 10.0).sum::<f32>() + 40.0;
         for drop in [Col::Owner, Col::Kind, Col::Perms, Col::Modified, Col::Size] {
-            if width - need(&v) >= (width * 0.4).max(150.0) {
+            if width - cols_need(&v) >= (width * 0.4).max(150.0) {
                 break;
             }
             v.retain(|(c, _)| *c != drop);
         }
+        fit_widths(&mut v, &cfg.col_widths, width);
         v
     }
 
@@ -1041,7 +1054,7 @@ impl Pane {
         v
     }
 
-    fn draw_header(&mut self, ui: &mut egui::Ui, dc: &DrawCtx, cols: &[(Col, f32)]) -> bool {
+    fn draw_header(&mut self, ui: &mut egui::Ui, dc: &DrawCtx, cols: &[(Col, f32)], events: &mut Vec<Event>) -> bool {
         // rynas's `.list-head`: 28 px, labels in small capitals (11 px, spaced .05 em), faint
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
         let p = ui.painter();
@@ -1049,16 +1062,12 @@ impl Pane {
         let mut changed = false;
         let mut x = rect.right() - 8.0;
         let mut cells: Vec<(Rect, &str, Option<SortKey>, Align2)> = Vec::new();
+        let mut edges = Vec::new();
         for (c, w) in cols.iter().rev() {
             let r = Rect::from_min_max(Pos2::new(x - w, rect.top()), Pos2::new(x, rect.bottom()));
-            let (label, key, align) = match c {
-                Col::Perms => ("Permissions", None, Align2::LEFT_CENTER),
-                Col::Owner => ("Owner", None, Align2::LEFT_CENTER),
-                Col::Size => ("Size", Some(SortKey::Size), Align2::RIGHT_CENTER),
-                Col::Kind => ("Kind", Some(SortKey::Kind), Align2::LEFT_CENTER),
-                Col::Modified => ("Modified", Some(SortKey::Modified), Align2::LEFT_CENTER),
-            };
+            let (label, key, align) = c.head();
             cells.push((r, label, key, align));
+            edges.push((*c, r));
             x -= w + 10.0;
         }
         let name_r = Rect::from_min_max(Pos2::new(rect.left() + 8.0, rect.top()), Pos2::new(x, rect.bottom()));
@@ -1090,12 +1099,43 @@ impl Pane {
                 changed = true;
             }
         }
+        // the left edge of each column, in the gap before it: dragged it follows the pointer
+        // and the name takes or gives the room; a double click gives the width back
+        let name_w = x - rect.left();
+        let over = ui.rect_contains_pointer(rect);
+        for (c, r) in edges {
+            let ex = r.left() - 5.0;
+            let grip = Rect::from_min_max(Pos2::new(ex - 5.0, r.top()), Pos2::new(ex + 5.0, r.bottom()));
+            let resp = ui.interact(grip, ui.scope_id().with(("hdr-edge", c.key())), Sense::click_and_drag());
+            let lit = resp.hovered() || resp.dragged();
+            if lit {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if lit || over {
+                let stroke = if lit { Stroke::new(2.0, dc.pal.accent) } else { Stroke::new(1.0, dc.pal.border_strong) };
+                ui.painter().vline(ex, (r.top() + 6.0)..=(r.bottom() - 6.0), stroke);
+            }
+            if resp.double_clicked() {
+                events.push(Event::ColReset(c.key()));
+            } else if resp.dragged()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                let most = (r.width() + name_w - NAME_MIN).max(c.min_width());
+                let w = (r.right() - p.x - 5.0).clamp(c.min_width(), most);
+                // the other widths as they are shown, so that nothing else moves
+                let shown = cols.iter().filter(|(o, _)| *o != c && dc.cfg.col_widths.contains_key(o.key())).map(|(o, w)| (o.key(), *w));
+                events.push(Event::ColWidths(shown.chain([(c.key(), w)]).collect()));
+            }
+            if resp.drag_stopped() {
+                events.push(Event::ColDone);
+            }
+        }
         changed
     }
 
     fn draw_list(&mut self, ui: &mut egui::Ui, dc: &mut DrawCtx, events: &mut Vec<Event>) {
-        let cols = self.columns(dc.cfg, ui.available_width());
-        if self.draw_header(ui, dc, &cols) {
+        let cols = self.columns(ui, dc.cfg, ui.available_width());
+        if self.draw_header(ui, dc, &cols, events) {
             self.refresh(dc.cfg);
         }
         let n = self.visible.len();
@@ -1236,6 +1276,8 @@ impl Pane {
         }
         let small = mono(col_px);
         for (c, r) in col_rects {
+            // a column made narrow does not run into the next one
+            let painter = painter.with_clip_rect(r.expand2(Vec2::new(4.0, 0.0)).intersect(painter.clip_rect()));
             match c {
                 Col::Perms => {
                     let s = fsx::mode_string(e.kind, e.mode);
@@ -1423,11 +1465,146 @@ impl Pane {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Col {
     Perms,
     Owner,
     Size,
     Kind,
     Modified,
+}
+
+impl Col {
+    /// Its name in the settings' `col_widths`.
+    fn key(self) -> &'static str {
+        match self {
+            Col::Perms => "perms",
+            Col::Owner => "owner",
+            Col::Size => "size",
+            Col::Kind => "kind",
+            Col::Modified => "modified",
+        }
+    }
+
+    /// Its title (in English: the id of the header cell), what it sorts by, its side.
+    fn head(self) -> (&'static str, Option<SortKey>, Align2) {
+        match self {
+            Col::Perms => ("Permissions", None, Align2::LEFT_CENTER),
+            Col::Owner => ("Owner", None, Align2::LEFT_CENTER),
+            Col::Size => ("Size", Some(SortKey::Size), Align2::RIGHT_CENTER),
+            Col::Kind => ("Kind", Some(SortKey::Kind), Align2::LEFT_CENTER),
+            Col::Modified => ("Modified", Some(SortKey::Modified), Align2::LEFT_CENTER),
+        }
+    }
+
+    /// A size cut short would read as another one: it keeps the room for its digits.
+    fn min_width(self) -> f32 {
+        if self == Col::Size { 60.0 } else { 36.0 }
+    }
+}
+
+/// What the name keeps, its icon included, however wide the columns are made.
+const NAME_MIN: f32 = 150.0;
+
+/// The room the columns take, with the gaps and the margins.
+fn cols_need(v: &[(Col, f32)]) -> f32 {
+    v.iter().map(|(_, w)| w + 10.0).sum::<f32>() + 40.0
+}
+
+/// Gives the columns the widths chosen by hand; in a pane too narrow for them the widened
+/// ones shrink back towards their own width, so that the name keeps [`NAME_MIN`].
+fn fit_widths(v: &mut [(Col, f32)], chosen: &std::collections::BTreeMap<String, f32>, width: f32) {
+    let mut extra = vec![0.0; v.len()];
+    for ((c, w), extra) in v.iter_mut().zip(&mut extra) {
+        if let Some(&to) = chosen.get(c.key()).filter(|w| w.is_finite()) {
+            let to = to.max(c.min_width());
+            *extra = (to - *w).max(0.0);
+            *w = w.min(to);
+        }
+    }
+    let total: f32 = extra.iter().sum();
+    // the margins: 8 px on the right, the name's on the left are its own
+    let room = (width - v.iter().map(|(_, w)| w + 10.0).sum::<f32>() - 8.0 - NAME_MIN).max(0.0);
+    let k = if total > room { room / total } else { 1.0 };
+    for ((_, w), extra) in v.iter_mut().zip(extra) {
+        *w += extra * k;
+    }
+}
+
+#[cfg(test)]
+mod col_tests {
+    use super::*;
+
+    fn widths(chosen: &[(&str, f32)], width: f32) -> Vec<f32> {
+        let mut v = vec![(Col::Perms, 92.0), (Col::Size, 66.0), (Col::Modified, 116.0)];
+        fit_widths(&mut v, &chosen.iter().map(|(k, w)| (k.to_string(), *w)).collect(), width);
+        v.into_iter().map(|(_, w)| w).collect()
+    }
+
+    #[test]
+    fn chosen_widths_apply() {
+        assert_eq!(widths(&[], 900.0), [92.0, 66.0, 116.0]);
+        assert_eq!(widths(&[("perms", 50.0), ("modified", 200.0)], 900.0), [50.0, 66.0, 200.0]);
+        // never below the least
+        assert_eq!(widths(&[("size", 5.0)], 900.0)[1], 60.0);
+    }
+
+    #[test]
+    fn the_name_keeps_its_room() {
+        let w = widths(&[("perms", 400.0), ("modified", 600.0)], 600.0);
+        let name = 600.0 - 8.0 - w.iter().map(|w| w + 10.0).sum::<f32>();
+        assert!((name - NAME_MIN).abs() < 0.01, "{name}");
+        assert!(w[0] > 92.0 && w[2] > 116.0);
+    }
+
+    /// One frame of an empty list 900 px wide, the events applied as the app does.
+    fn frame(ctx: &egui::Context, pane: &mut Pane, cfg: &mut Config, time: f64, events: Vec<egui::Event>) -> Vec<(Col, f32)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0))), time: Some(time), events, ..Default::default() };
+        let (mut out, mut cols) = (Vec::new(), Vec::new());
+        let mut thumbs = Thumbs::new(ctx.clone());
+        let _ = ctx.run_ui(input, |ui| {
+            cols = pane.columns(ui, cfg, ui.available_width());
+            let mut dc = DrawCtx { cfg, pal: &crate::theme::DARK, thumbs: &mut thumbs, focused: true, cut: &HashSet::new() };
+            out = pane.draw_body(ui, &mut dc);
+        });
+        for e in out {
+            match e {
+                Event::ColWidths(v) => cfg.col_widths.extend(v.into_iter().map(|(k, w)| (k.to_string(), w))),
+                Event::ColReset(k) => {
+                    cfg.col_widths.remove(k);
+                }
+                _ => {}
+            }
+        }
+        cols
+    }
+
+    #[test]
+    fn dragging_an_edge_resizes_the_column() {
+        let ctx = egui::Context::default();
+        let mut cfg = Config::default();
+        let mut pane = Pane::new(Loc::Recent, &cfg);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let before = frame(&ctx, &mut pane, &mut cfg, 0.0, vec![]);
+        let (col, w) = *before.last().unwrap();
+        assert_eq!(col, Col::Modified);
+        let at = Pos2::new(900.0 - 8.0 - w - 5.0, 14.0);
+        let to = at - Vec2::new(60.0, 0.0);
+        frame(&ctx, &mut pane, &mut cfg, 0.1, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut pane, &mut cfg, 0.2, vec![button(at, true)]);
+        frame(&ctx, &mut pane, &mut cfg, 0.3, vec![egui::Event::PointerMoved(to)]);
+        frame(&ctx, &mut pane, &mut cfg, 0.4, vec![egui::Event::PointerMoved(to)]);
+        frame(&ctx, &mut pane, &mut cfg, 0.5, vec![button(to, false)]);
+        let after = frame(&ctx, &mut pane, &mut cfg, 0.6, vec![]);
+        assert!((after.last().unwrap().1 - w - 60.0).abs() < 1.0, "{before:?} {after:?}");
+        // the others keep theirs, the sort too, and no selection band starts
+        assert_eq!(before[..before.len() - 1], after[..after.len() - 1]);
+        assert!(pane.sort == SortKey::Name && pane.rubber.is_none());
+        // a double click gives its own width back
+        for t in [2.0, 2.1] {
+            frame(&ctx, &mut pane, &mut cfg, t, vec![egui::Event::PointerMoved(to), button(to, true)]);
+            frame(&ctx, &mut pane, &mut cfg, t + 0.05, vec![button(to, false)]);
+        }
+        assert_eq!(frame(&ctx, &mut pane, &mut cfg, 3.0, vec![]), before);
+    }
 }
