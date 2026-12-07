@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.7 (2026-12-07)
+
+- The tab bar's buttons (sidebar, new tab, transfers, menu, close) are centred on the tabs'
+  titles: they sat 2.5 px higher
+
 ## 0.8.6 (2026-12-06)
 
 - **Narrow windows keep the files usable**: below about 420 px for the files the info panel
