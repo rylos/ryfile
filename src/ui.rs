@@ -73,7 +73,10 @@ impl App {
             ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, pal.border));
             // the bar's buttons are centred on the tabs' titles (16.5 px above the line)
             let btn = |x: f32| Rect::from_min_size(Pos2::new(x, bar.bottom() - 16.5 - 15.0), Vec2::splat(30.0));
-            if tool_button_at(ui, btn(bar.left() + 6.0), G_SIDEBAR, tr("Sidebar (Ctrl+B)"), self.panels_shown.0, &pal).clicked() {
+            // the sidebar's button, lit when the sidebar shows: centred in the bar, its box
+            // would sit on the line if it followed the tabs' titles
+            let side_r = Rect::from_min_size(Pos2::new(bar.left() + 6.0, bar.bottom() - 34.0), Vec2::splat(30.0));
+            if tool_button_at(ui, side_r, G_SIDEBAR, tr("Sidebar (Ctrl+B)"), self.panels_shown.0, &pal).clicked() {
                 self.toggle_sidebar();
             }
             // the right side: the close button where the window has no title bar of its
