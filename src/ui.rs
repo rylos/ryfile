@@ -71,7 +71,8 @@ impl App {
         egui::Panel::top("tabbar").exact_size(40.0).frame(egui::Frame::NONE.fill(pal.bg)).show(ui, |ui| {
             let bar = ui.max_rect();
             ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, pal.border));
-            let btn = |x: f32| Rect::from_min_size(Pos2::new(x, bar.bottom() - 34.0), Vec2::splat(30.0));
+            // the bar's buttons are centred on the tabs' titles (16.5 px above the line)
+            let btn = |x: f32| Rect::from_min_size(Pos2::new(x, bar.bottom() - 16.5 - 15.0), Vec2::splat(30.0));
             if tool_button_at(ui, btn(bar.left() + 6.0), G_SIDEBAR, tr("Sidebar (Ctrl+B)"), self.panels_shown.0, &pal).clicked() {
                 self.toggle_sidebar();
             }
@@ -129,7 +130,7 @@ impl App {
                         self.about_open = true;
                     }
                 });
-            let xfer_r = Rect::from_min_size(Pos2::new(menu_r.left() - 4.0 - 34.0, bar.center().y - 17.0), Vec2::splat(34.0));
+            let xfer_r = Rect::from_min_size(Pos2::new(menu_r.left() - 4.0 - 34.0, menu_r.center().y - 17.0), Vec2::splat(34.0));
             self.transfer_button(ui, xfer_r);
             // the tabs, each as wide as its title (90 to 280 px), narrower when they do not fit
             let left = bar.left() + 6.0 + 30.0 + 4.0;
@@ -247,7 +248,7 @@ impl App {
                 }
                 resp.on_hover_text(self.tabs[i].pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| tr("Trash").into()));
             }
-            if tool_button_at(ui, btn(x + 4.0), G_PLUS, tr("New tab (Ctrl+T)"), false, &pal).clicked() {
+            if tool_button_at(ui, btn(x + 6.0), G_PLUS, tr("New tab (Ctrl+T)"), false, &pal).clicked() {
                 self.new_tab_here();
             }
             if let Some(i) = select {
