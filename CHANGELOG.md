@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.12 (2026-12-08)
 
 - **Files dragged to and from other applications on Wayland**: out of the window to attach them
   in Telegram, a mail or a browser, the icon and the name following the pointer; only a copy is
