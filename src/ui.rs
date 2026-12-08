@@ -62,6 +62,18 @@ pub const G_REFRESH: &str = "@refresh";
 pub const G_EYE: &str = "@eye";
 pub const G_CHEVRON: &str = "@chev";
 
+/// The tabs' widths (90 to 280 px) and which of them also tell their server: `names` wide with
+/// the title alone, `extra` the server's name. The servers' names are the first to go when the
+/// tabs do not fit in `room`.
+fn tab_widths(names: &[f32], extra: &[f32], room: f32) -> (Vec<f32>, Vec<bool>) {
+    let told: Vec<bool> = names.iter().zip(extra).map(|(n, e)| *e > 0.0 && n + e <= 280.0).collect();
+    let full: Vec<f32> = names.iter().zip(extra).zip(&told).map(|((n, e), t)| (if *t { n + e } else { *n }).clamp(90.0, 280.0)).collect();
+    if full.iter().sum::<f32>() <= room {
+        return (full, told);
+    }
+    (names.iter().map(|n| n.clamp(90.0, 280.0)).collect(), vec![false; names.len()])
+}
+
 impl App {
     /// rynas's tab bar: 40 px on the page's background, the tabs standing on its bottom
     /// line (33 px, rounded on top), the one shown on the surface with an accent bar on
@@ -140,14 +152,13 @@ impl App {
             let right = xfer_r.left() - 8.0;
             let n = self.tabs.len();
             let font = FontId::proportional(14.0);
-            let mut widths: Vec<f32> = (0..n)
-                .map(|i| {
-                    let t = self.tabs[i].pane().title();
-                    let w = ui.painter().layout_no_wrap(t, font.clone(), pal.text).size().x;
-                    (12.0 + 14.0 + 7.0 + w + 7.0 + 20.0 + 6.0).clamp(90.0, 280.0)
-                })
-                .collect();
+            // a folder on a server says which one after its name, where there is room for it
+            let servers: Vec<Option<String>> = self.tabs.iter().map(|t| t.pane().loc.server().map(|s| format!(" · {s}"))).collect();
+            let wide = |t: String| ui.painter().layout_no_wrap(t, font.clone(), pal.text).size().x;
+            let names: Vec<f32> = self.tabs.iter().map(|t| 12.0 + 14.0 + 7.0 + wide(t.pane().title()) + 7.0 + 20.0 + 6.0).collect();
+            let extra: Vec<f32> = servers.iter().map(|s| s.clone().map_or(0.0, wide)).collect();
             let room = (right - left - 30.0 - 6.0 - 2.0 * n as f32).max(60.0);
+            let (mut widths, told) = tab_widths(&names, &extra, room);
             let total: f32 = widths.iter().sum();
             if total > room {
                 let k = room / total;
@@ -164,12 +175,23 @@ impl App {
                 let (glyph, tint) = match &self.tabs[i].pane().loc {
                     Loc::Trash => (if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL }, pal.t_blue),
                     Loc::Recent => (G_RECENT, pal.t_blue),
-                    Loc::Dir(p) => {
-                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
-                        // a folder's icon chosen by hand (iconpick.rs)
-                        (crate::icons::dir_glyph(p, auto), crate::icons::dir_color(p, &name, &pal).unwrap_or(pal.t_blue))
-                    }
+                    Loc::Dir(p) => match crate::vfs::split(p) {
+                        // on a server: the connection's icon, as in the sidebar
+                        Some((id, _)) => {
+                            let phone = crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
+                            let root = crate::conns::join(&id, &[]);
+                            (
+                                crate::icons::dir_glyph(&root, if phone { G_PHONE } else { G_NET }),
+                                crate::icons::dir_color(&root, "", &pal).unwrap_or(pal.t_blue),
+                            )
+                        }
+                        None => {
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
+                            // a folder's icon chosen by hand (iconpick.rs)
+                            (crate::icons::dir_glyph(p, auto), crate::icons::dir_color(p, &name, &pal).unwrap_or(pal.t_blue))
+                        }
+                    },
                 };
                 let active = i == self.cur;
                 let h = if active { 34.0 } else { 33.0 };
@@ -214,14 +236,17 @@ impl App {
                 }
                 let cy = rect.center().y + if active { 0.5 } else { 0.0 };
                 let painter = ui.painter_at(Rect::from_min_max(rect.min, Pos2::new(rect.right() - 28.0, rect.bottom())));
-                painter.text(Pos2::new(rect.left() + 12.0 + 7.0, cy), Align2::CENTER_CENTER, glyph, crate::widgets::icons(14.0), tint);
-                painter.text(
+                crate::widgets::glyph(&painter, Pos2::new(rect.left() + 12.0 + 7.0, cy), 14.0, glyph, tint);
+                let name = painter.text(
                     Pos2::new(rect.left() + 12.0 + 14.0 + 7.0, cy),
                     Align2::LEFT_CENTER,
                     title,
                     font.clone(),
                     if active || resp.hovered() { pal.text } else { pal.muted },
                 );
+                if let Some(s) = servers[i].as_ref().filter(|_| told[i]) {
+                    painter.text(Pos2::new(name.right(), cy), Align2::LEFT_CENTER, s, font.clone(), pal.subtle);
+                }
                 let xr = Rect::from_center_size(Pos2::new(rect.right() - 6.0 - 10.0, cy), Vec2::splat(20.0));
                 let xresp = ui.interact(xr, ui.scope_id().with(("tabx", i)), Sense::click());
                 if xresp.hovered() {
@@ -252,7 +277,8 @@ impl App {
                 if resp.dnd_hover_payload::<crate::pane::DragPayload>().is_some() {
                     select = Some(i);
                 }
-                resp.on_hover_text(self.tabs[i].pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| tr("Trash").into()));
+                let loc = &self.tabs[i].pane().loc;
+                resp.on_hover_text(loc.path().map(crate::vfs::display).unwrap_or_else(|| loc.title()));
             }
             if tool_button_at(ui, btn(x + 6.0), G_PLUS, tr("New tab (Ctrl+T)"), false, &pal).clicked() {
                 self.new_tab_here();
@@ -1634,4 +1660,17 @@ fn fit_font(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> String {
         if w(&t) <= width { lo = mid } else { hi = mid - 1 }
     }
     chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
+}
+
+#[cfg(test)]
+mod tab_tests {
+    #[test]
+    fn the_server_is_told_where_there_is_room() {
+        let w = super::tab_widths;
+        assert_eq!(w(&[120.0, 100.0], &[0.0, 60.0], 400.0), (vec![120.0, 160.0], vec![false, true]));
+        // not enough for all: the names alone
+        assert_eq!(w(&[120.0, 100.0], &[0.0, 60.0], 250.0), (vec![120.0, 100.0], vec![false, false]));
+        // a long name keeps the tab to itself
+        assert_eq!(w(&[260.0], &[60.0], 900.0), (vec![260.0], vec![false]));
+    }
 }

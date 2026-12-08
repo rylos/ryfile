@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Room beside the rows of the list**, as in Dolphin: an empty strip on the left and on the right
+  where a selection rectangle starts and a right click opens the folder's menu, also when the
+  list is long and leaves no space below
+- **A tab on a server says so**: the connection's icon in place of the folder's, and its name after
+  the folder's where there is room (“go · pc-work”); the tooltip shows the address
+- SFTP: a request sent in the instant the connection drops fails at once, instead of after a
+  minute (the last step of an upload could have waited for an hour)
+
 ## 0.8.14 (2026-12-08)
 
 - **The selection rectangle selects as it is dragged**: the items it covers light up at once, in

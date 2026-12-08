@@ -72,6 +72,13 @@ impl Loc {
             Loc::Recent => tr("Recent").into(),
         }
     }
+
+    /// The connection a folder is on, by name; not at its root, whose title is that name.
+    pub fn server(&self) -> Option<String> {
+        let p = self.path()?;
+        let (_, parts) = crate::vfs::split(p)?;
+        if parts.is_empty() { None } else { crate::vfs::conn_name(p) }
+    }
 }
 
 /// What is being dragged inside ryfile.
@@ -1080,6 +1087,8 @@ impl Pane {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
         let p = ui.painter();
         p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, dc.pal.border));
+        // the titles stand over the rows
+        let rect = rect.shrink2(Vec2::new(gutter(rect.width()), 0.0));
         let mut changed = false;
         let mut x = rect.right() - 8.0;
         let mut cells: Vec<(Rect, &str, Option<SortKey>, Align2)> = Vec::new();
@@ -1155,7 +1164,8 @@ impl Pane {
     }
 
     fn draw_list(&mut self, ui: &mut egui::Ui, dc: &mut DrawCtx, events: &mut Vec<Event>) {
-        let cols = self.columns(ui, dc.cfg, ui.available_width());
+        let side = gutter(ui.available_width());
+        let cols = self.columns(ui, dc.cfg, ui.available_width() - 2.0 * side);
         if self.draw_header(ui, dc, &cols, events) {
             self.refresh(dc.cfg);
         }
@@ -1182,7 +1192,9 @@ impl Pane {
         let out = sa.show_rows(ui, row_h, n, |ui, range| {
             let width = ui.available_width();
             for vis in range {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click_and_drag());
+                let (id, rect) = ui.allocate_space(Vec2::new(width, row_h));
+                let rect = rect.shrink2(Vec2::new(side, 0.0));
+                let resp = ui.interact(rect, id, Sense::click_and_drag());
                 self.band(rect, vis);
                 self.paint_row(ui, rect, &resp, vis, dc, &cols);
                 self.row_interact(ui, &resp, vis, events, dc);
@@ -1526,6 +1538,13 @@ impl Col {
     }
 }
 
+/// The empty strip on either side of the list's rows, as in Dolphin: a selection rectangle
+/// starts there and the folder's menu opens there also when the rows fill the pane. Less of it
+/// in a narrow pane.
+fn gutter(width: f32) -> f32 {
+    if width < 480.0 { 12.0 } else { 24.0 }
+}
+
 /// What the name keeps, its icon included, however wide the columns are made.
 const NAME_MIN: f32 = 150.0;
 
@@ -1587,7 +1606,7 @@ mod col_tests {
         let (mut out, mut cols) = (Vec::new(), Vec::new());
         let mut thumbs = Thumbs::new(ctx.clone());
         let mut full = ctx.run_ui(input, |ui| {
-            cols = pane.columns(ui, cfg, ui.available_width());
+            cols = pane.columns(ui, cfg, ui.available_width() - 2.0 * gutter(900.0));
             let mut dc = DrawCtx { cfg, pal: &crate::theme::DARK, thumbs: &mut thumbs, focused: true, cut: &HashSet::new() };
             out = pane.draw_body(ui, &mut dc);
         });
@@ -1614,7 +1633,7 @@ mod col_tests {
         let before = frame(&ctx, &mut pane, &mut cfg, 0.0, vec![]);
         let (col, w) = *before.last().unwrap();
         assert_eq!(col, Col::Modified);
-        let at = Pos2::new(900.0 - 8.0 - w - 5.0, 14.0);
+        let at = Pos2::new(900.0 - gutter(900.0) - 8.0 - w - 5.0, 14.0);
         let to = at - Vec2::new(60.0, 0.0);
         frame(&ctx, &mut pane, &mut cfg, 0.1, vec![egui::Event::PointerMoved(at)]);
         frame(&ctx, &mut pane, &mut cfg, 0.2, vec![button(at, true)]);
@@ -1677,6 +1696,54 @@ mod col_tests {
             frame(&mut pane, vec![egui::Event::PointerMoved(to)]);
             frame(&mut pane, vec![button(to, false)]);
             assert_eq!(frame(&mut pane, vec![]), (3, 3), "{view:?}");
+        }
+    }
+
+    /// With more rows than fit, the strips beside them still start a selection rectangle and
+    /// open the folder's menu; on a row both are the row's.
+    #[test]
+    fn the_strips_beside_the_rows_are_empty_space() {
+        let meta = std::fs::metadata("Cargo.toml").unwrap();
+        let cfg = Config::default();
+        for (x, empty) in [(10.0, true), (880.0, true), (450.0, false)] {
+            let ctx = egui::Context::default();
+            let mut pane = Pane::new(Loc::Dir("/nowhere".into()), &cfg);
+            pane.view = ViewMode::List;
+            pane.entries = (0..100).map(|i| Entry::from_meta(format!("/nowhere/{i}").into(), i.to_string(), &meta)).collect();
+            pane.top_len = 100;
+            pane.refresh(&cfg);
+            let mut thumbs = Thumbs::new(ctx.clone());
+            let mut time = 0.0;
+            let mut frame = |pane: &mut Pane, events: Vec<egui::Event>| {
+                time += 0.1;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = Vec::new();
+                let mut full = ctx.run_ui(input, |ui| {
+                    let mut dc = DrawCtx { cfg: &cfg, pal: &crate::theme::DARK, thumbs: &mut thumbs, focused: true, cut: &HashSet::new() };
+                    out = pane.draw_body(ui, &mut dc);
+                });
+                full.textures_delta.clear();
+                out
+            };
+            let press = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            let (at, to) = (Pos2::new(x, 100.0), Pos2::new(450.0, 200.0));
+            frame(&mut pane, vec![]);
+            frame(&mut pane, vec![egui::Event::PointerMoved(at)]);
+            frame(&mut pane, vec![press(at, egui::PointerButton::Secondary, true)]);
+            let out = frame(&mut pane, vec![press(at, egui::PointerButton::Secondary, false)]);
+            let menu = out.iter().find_map(|e| if let Event::Context(p) = e { Some(p.is_none()) } else { None });
+            assert_eq!(menu, Some(empty), "{x}");
+            pane.selected.clear();
+            frame(&mut pane, vec![press(at, egui::PointerButton::Primary, true)]);
+            frame(&mut pane, vec![egui::Event::PointerMoved(at + Vec2::new(0.0, 30.0))]);
+            frame(&mut pane, vec![egui::Event::PointerMoved(to)]);
+            assert_eq!(pane.rubber_rect.is_some(), empty, "{x}");
+            assert_eq!(pane.selected.len() > 2, empty, "{x}");
         }
     }
 }
