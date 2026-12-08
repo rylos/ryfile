@@ -28,7 +28,7 @@ use russh_sftp::extensions;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 use super::{Conn, Entry, Fs, Ident, Reader, Writer, errno};
 
@@ -121,11 +121,13 @@ struct Watch {
     waiting: AtomicUsize,
     /// bytes that left for the server, every packet counted
     written: AtomicU64,
+    /// closed once the stream has ended: nothing more will arrive
+    open: Semaphore,
 }
 
 impl Watch {
     fn new(limit: Duration) -> Self {
-        Self { limit, born: Instant::now(), last_ms: AtomicU64::new(0), waiting: AtomicUsize::new(0), written: AtomicU64::new(0) }
+        Self { limit, born: Instant::now(), last_ms: AtomicU64::new(0), waiting: AtomicUsize::new(0), written: AtomicU64::new(0), open: Semaphore::new(0) }
     }
 
     fn now_ms(&self) -> u64 {
@@ -156,6 +158,15 @@ impl Watch {
     }
 }
 
+impl Watch {
+    /// Ends when the stream has ended. russh-sftp fails the requests waiting then, but for a
+    /// moment still takes new ones, which nobody would ever answer.
+    async fn ended(&self) {
+        // no permits are ever added: this waits until it is closed
+        let _ = self.open.acquire().await;
+    }
+}
+
 struct Waiting<'a>(&'a Watch);
 
 impl Drop for Waiting<'_> {
@@ -171,13 +182,25 @@ struct Watched<S> {
     watch: Arc<Watch>,
 }
 
+/// The library has let go of the stream: also when it stopped by itself (a write that failed, a
+/// packet it could not read) before seeing the end.
+impl<S> Drop for Watched<S> {
+    fn drop(&mut self) {
+        self.watch.open.close();
+    }
+}
+
 impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let before = buf.filled().len();
+        let (before, asked) = (buf.filled().len(), buf.remaining() > 0);
         let result = Pin::new(&mut this.inner).poll_read(cx, buf);
-        if matches!(result, Poll::Ready(Ok(()))) && buf.filled().len() > before {
-            this.watch.mark();
+        match &result {
+            Poll::Ready(Ok(())) if buf.filled().len() > before => this.watch.mark(),
+            // the end: the replies before it have all been handed over
+            Poll::Ready(Ok(())) if asked => this.watch.open.close(),
+            Poll::Ready(Err(_)) => this.watch.open.close(),
+            _ => {}
         }
         result
     }
@@ -216,8 +239,23 @@ impl Link {
         tokio::select! {
             biased;
             result = request => result,
+            () = self.watch.ended() => Err(Self::gone()),
             () = self.watch.stalled() => Err(SftpError::Timeout),
         }
+    }
+
+    /// One request that may take long with nothing arriving: only the end of the stream cuts
+    /// it short (and the library's own limit).
+    async fn patient<T>(&self, request: impl Future<Output = Result<T, SftpError>>) -> Result<T, SftpError> {
+        tokio::select! {
+            biased;
+            result = request => result,
+            () = self.watch.ended() => Err(Self::gone()),
+        }
+    }
+
+    fn gone() -> SftpError {
+        SftpError::IO("the connection was closed".into())
     }
 }
 
@@ -1174,7 +1212,7 @@ impl Writer for SftpWriter {
             if fsync {
                 // not under the watchdog: nothing arrives while the server flushes, and a
                 // large file on a busy server can take minutes (the library's limit stands)
-                session.raw.fsync(handle.as_str()).await.map_err(|e| match e {
+                session.patient(session.raw.fsync(handle.as_str())).await.map_err(|e| match e {
                     SftpError::Timeout => super::stalled(FSYNC_LIMIT),
                     e => map(e),
                 })?;

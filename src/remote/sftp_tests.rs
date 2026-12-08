@@ -176,6 +176,21 @@ fn a_connection_lost_in_mid_window_is_the_connections() {
     assert!(start.elapsed() < Duration::from_secs(5));
 }
 
+/// A request sent as the connection goes may slip past the library, which then never answers
+/// it: it ends with the connection, not with the watchdog.
+#[test]
+fn a_request_nobody_will_answer_ends_with_the_connection() {
+    let sftp = connected(Script { data: file(8 << 20), drop_read_at: Some(4 << 20), ..Default::default() }, Seen::default());
+    let mut r = sftp.reader(&path()).unwrap();
+    assert!(read_all(&mut r).is_err());
+    let start = Instant::now();
+    let e = map(sftp.run(std::future::pending::<Result<(), SftpError>>()).unwrap_err());
+    assert!(super::super::retryable(&e), "{e}");
+    let e = map(sftp.rt.block_on(sftp.sftp.patient(std::future::pending::<Result<(), SftpError>>())).unwrap_err());
+    assert!(super::super::retryable(&e), "{e}");
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
 #[test]
 fn a_source_that_changed_shows_in_the_ident() {
     let a = connected(Script { data: file(1000), mtime: 10, ..Default::default() }, Seen::default());
