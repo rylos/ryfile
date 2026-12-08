@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.14 (2026-12-08)
 
 - **The selection rectangle selects as it is dragged**: the items it covers light up at once, in
   the list, the grid and the columns; they showed only once the button was released
