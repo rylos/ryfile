@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.15 (2026-12-09)
 
 - **Room beside the rows of the list**, as in Dolphin: an empty strip on the left and on the right
   where a selection rectangle starts and a right click opens the folder's menu, also when the
