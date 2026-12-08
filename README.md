@@ -204,7 +204,8 @@ Left out: on Wayland the dialog is attached to the application's window but not 
 | <kbd>+</kbd> · <kbd>-</kbd> · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> | select / deselect by pattern · select the differences between panes |
 | <kbd>Ctrl</kbd> <kbd>Z</kbd> · <kbd>Ctrl</kbd> <kbd>H</kbd> · <kbd>Ctrl</kbd> <kbd>I</kbd> · <kbd>F4</kbd> | undo · hidden files · info panel · terminal here |
 
-<kbd>F1</kbd> shows them all. Drag and drop moves on the same drive and copies to another;
+<kbd>F1</kbd> shows them all. Drag and drop works with other
+applications too (which get a copy); inside ryfile it moves on the same drive and copies to another;
 <kbd>Ctrl</kbd> copies, <kbd>Shift</kbd> moves, <kbd>Alt</kbd> asks.
 
 ## Building

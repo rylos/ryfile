@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Files dragged to and from other applications on Wayland**: out of the window to attach them
+  in Telegram, a mail or a browser, the icon and the name following the pointer; only a copy is
+  offered, so no application can take the files away. Files on a server go out too, through the
+  connection's local folder (needs `fuse3`). Files dragged in from other applications are copied
+  (Shift moves them) to the folder, tab or place under the pointer
+- **What a drop will do is said while the files are held there**: “Copy to”, “Move to” or “Move
+  to trash” at the bottom of the pane, following Ctrl, Shift and Alt
+
 ## 0.8.11 (2026-12-08)
 
 - **Ctrl+C and Ctrl+X in the text fields** (the path bar, the filter, the dialogs) reach the

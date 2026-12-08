@@ -1437,6 +1437,9 @@ fn item_ex(ui: &mut egui::Ui, mut it: Item, current: &Loc, pal: &Palette, clicks
         if resp.middle_clicked() {
             clicks.push(Click::NewTab(l.clone()));
         }
+        if hovering_drop && let Some(t) = &drop_target {
+            crate::dnd::over(&resp, t);
+        }
         if hovering_drop
             && let Some(t) = &drop_target
             && let Some(p) = resp.dnd_release_payload::<DragPayload>()

@@ -1066,4 +1066,13 @@ pub static IT: &[(&str, &str)] = &[
     ("Cancel (Esc)", "Annulla (Esc)"),
     ("Name (Alt+N): a path or ~/ goes to that folder", "Nome (Alt+N): un percorso o ~/ porta a quella cartella"),
     ("Choose this file (Enter)", "Scegli questo file (Invio)"),
+    ("Extract the files first: other applications cannot read inside an archive", "Estrai prima i file: le altre applicazioni non leggono dentro un archivio"),
+    (
+        "Copy the files to this computer first: without fuse3 other applications cannot read them on the server",
+        "Copia prima i file su questo computer: senza fuse3 le altre applicazioni non li leggono sul server",
+    ),
+    ("The files on the server cannot be handed to other applications", "I file sul server non si possono passare ad altre applicazioni"),
+    ("Move to “{}”", "Sposta in «{}»"),
+    ("Copy to “{}”", "Copia in «{}»"),
+    ("Copy or move to “{}”", "Copia o sposta in «{}»"),
 ];

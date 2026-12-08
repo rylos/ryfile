@@ -240,6 +240,9 @@ impl App {
                 } else if resp.clicked() {
                     select = Some(i);
                 }
+                if let Some(d) = self.tabs[i].pane().dir() {
+                    crate::dnd::over(&resp, d);
+                }
                 if let Some(p) = resp.dnd_release_payload::<crate::pane::DragPayload>()
                     && let Some(d) = self.tabs[i].pane().dir().map(Path::to_path_buf)
                 {
@@ -946,6 +949,9 @@ impl App {
             if resp.clicked() && !path.as_os_str().is_empty() {
                 go = Some(path.clone());
             }
+            if !path.as_os_str().is_empty() {
+                crate::dnd::over(&resp, path);
+            }
             if let Some(pl) = resp.dnd_release_payload::<crate::pane::DragPayload>()
                 && !path.as_os_str().is_empty()
             {
@@ -1317,6 +1323,35 @@ impl App {
                     });
             }
         });
+    }
+
+    /// What letting go of the files dragged over a folder would do, as Folio says it: at the
+    /// bottom of the pane, painted only (nothing under the pointer changes).
+    pub fn draw_drop_hint(&mut self, ctx: &egui::Context) {
+        let payload = egui::DragAndDrop::payload::<crate::pane::DragPayload>(ctx);
+        let (Some(p), Some(target)) = (payload, crate::dnd::target(ctx)) else {
+            self.drop_hint = None;
+            return;
+        };
+        let mods = ctx.input(|i| i.modifiers);
+        // worked out once for each place and key held: it looks at the drives
+        if !self.drop_hint.as_ref().is_some_and(|h| std::sync::Arc::ptr_eq(&h.0, &p) && h.1 == target && h.2 == mods) {
+            let text = self.drop_text(&target, &p.paths, mods);
+            self.drop_hint = Some((p, target, mods, text));
+        }
+        let Some((_, _, _, Some(text))) = &self.drop_hint else { return };
+        let pos = ctx.input(|i| i.pointer.latest_pos());
+        let under = pos.and_then(|p| self.pane_rects.iter().find(|(_, r)| r.contains(p)));
+        let Some((_, pane)) = under.or(self.pane_rects.first()) else { return };
+        let pal = &self.pal;
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drop-hint")));
+        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(14.0), pal.text);
+        // above the toasts when there are some
+        let up = if self.toasts.is_empty() { 24.0 } else { 72.0 };
+        let size = galley.size() + Vec2::new(28.0, 14.0);
+        let r = Rect::from_center_size(Pos2::new(pane.center().x, pane.bottom() - up - size.y / 2.0), size);
+        painter.rect(r, CornerRadius::same(10), pal.surface3, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+        painter.galley(r.min + Vec2::new(14.0, 7.0), galley, pal.text);
     }
 
     pub fn draw_space(&mut self, ctx: &egui::Context) {

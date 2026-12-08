@@ -27,6 +27,7 @@ mod config;
 mod conns;
 mod devices;
 mod dialogs;
+mod dnd;
 mod editor;
 mod fsx;
 mod heif;

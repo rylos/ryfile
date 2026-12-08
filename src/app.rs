@@ -153,6 +153,10 @@ pub struct Toast {
 }
 
 pub struct App {
+    /// files dragged to and from other applications (Wayland)
+    pub dnd: crate::dnd::Dnd,
+    /// the hint of a drag over a folder: the files, the folder, the keys held, what it says
+    pub drop_hint: Option<(std::sync::Arc<crate::pane::DragPayload>, PathBuf, Modifiers, Option<String>)>,
     pub editor: Option<crate::editor::Editor>,
     pub assoc: Option<crate::assoc_ui::Assoc>,
     pub cfg: Config,
@@ -273,6 +277,8 @@ impl App {
         crate::trace("fonts");
         let pal = if cfg.theme == ThemeChoice::Dark { theme::DARK } else { theme::LIGHT };
         let mut app = App {
+            dnd: crate::dnd::Dnd::attach(cc),
+            drop_hint: None,
             editor: None,
             assoc: None,
             pal,
@@ -1057,22 +1063,49 @@ impl App {
             self.toast(crate::arcfs::read_only_text(), false);
             return;
         }
-        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p != &target && p.parent() != Some(target.as_path()) || mods.ctrl).collect();
+        let Some((paths, op)) = self.drop_plan(&target, paths, mods) else { return };
+        match op {
+            Some(op) => self.start_job(Spec { op, sources: paths, dest: target, verify: false, policy: self.cfg.conflict }),
+            None => self.dialog = Dialog::DropMenu { target, paths },
+        }
+    }
+
+    /// What a drop on a folder does: the files it takes, and whether it copies or moves them
+    /// (None: it asks). Nothing when they are there already, or would go inside themselves.
+    fn drop_plan(&self, target: &Path, paths: Vec<PathBuf>, mods: Modifiers) -> Option<(Vec<PathBuf>, Option<Op>)> {
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p != target && p.parent() != Some(target) || mods.ctrl).collect();
         if paths.is_empty() || paths.iter().any(|p| target.starts_with(p)) {
-            return;
+            return None;
         }
-        if mods.alt {
-            self.dialog = Dialog::DropMenu { target, paths };
-            return;
-        }
-        let op = if mods.ctrl {
-            Op::Copy
-        } else if mods.shift || paths.iter().all(|p| same_place(p.parent().unwrap_or(p), &target)) {
-            Op::Move
+        // from another application: a copy, unless Shift asks for the move
+        let op = if mods.alt {
+            None
+        } else if mods.ctrl {
+            Some(Op::Copy)
+        } else if mods.shift || !self.dnd.external() && paths.iter().all(|p| same_place(p.parent().unwrap_or(p), target)) {
+            Some(Op::Move)
         } else {
-            Op::Copy
+            Some(Op::Copy)
         };
-        self.start_job(Spec { op, sources: paths, dest: target, verify: false, policy: self.cfg.conflict });
+        Some((paths, op))
+    }
+
+    /// [`App::drop_plan`] in words, for the hint shown while the files are held there.
+    pub fn drop_text(&self, target: &Path, paths: &[PathBuf], mods: Modifiers) -> Option<String> {
+        if target.as_os_str() == "trash:" {
+            return Some(tr("Move to trash").into());
+        }
+        // a file chooser goes where files from outside are, it copies nothing
+        if crate::arcfs::in_archive(target) || self.chooser.is_some() && self.dnd.external() {
+            return None;
+        }
+        let (_, op) = self.drop_plan(target, paths.to_vec(), mods)?;
+        let name = crate::dnd::short(&Loc::Dir(target.to_path_buf()).title(), 40);
+        Some(match op {
+            Some(Op::Move) => trf("Move to “{}”", &[&name]),
+            Some(_) => trf("Copy to “{}”", &[&name]),
+            None => trf("Copy or move to “{}”", &[&name]),
+        })
     }
 
     /// Whether the folder shown is an archive or inside one, said with rynas's toast.
@@ -1927,6 +1960,13 @@ impl App {
     }
 
     fn external_drops(&mut self, ctx: &egui::Context) {
+        // Wayland (dnd.rs): the place under the pointer takes them, but in a file chooser
+        if self.dnd.external_drop()
+            && self.chooser.is_some()
+            && let Some(p) = egui::DragAndDrop::take_payload::<crate::pane::DragPayload>(ctx)
+        {
+            self.chooser_drop(p.paths.clone());
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if dropped.is_empty() {
             return;
@@ -2145,6 +2185,7 @@ impl eframe::App for App {
         self.draw_transfers(&ctx);
         self.draw_settings(&ctx);
         self.draw_toasts(&ctx);
+        self.draw_drop_hint(&ctx);
         // a rename box left in another pane is confirmed too
         for t in 0..self.tabs.len() {
             for s in 0..self.tabs[t].panes.len() {
@@ -2159,9 +2200,34 @@ impl eframe::App for App {
             }
         }
         self.quit_guard(&ctx);
+        // dropped from another application on a pane that is no folder
+        if self.dnd.external_drop()
+            && egui::DragAndDrop::has_payload_of_type::<crate::pane::DragPayload>(&ctx)
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| self.pane_rects.iter().any(|(_, r)| r.contains(p)))
+            && self.pane().dir().is_none()
+        {
+            self.toast(tr("Drop the files on a folder, not on the trash"), true);
+        }
+        let (pal, entries) = (&self.pal, self.tabs[self.cur].panes.iter().flat_map(|p| &p.entries));
+        let label = |paths: &[PathBuf]| {
+            let e = paths.first().and_then(|f| entries.clone().find(|e| &e.path == f));
+            let icon = e.map(|e| (crate::icons::glyph(e), crate::icons::icon_color(e, pal.tint(crate::icons::tint(e)), pal)));
+            let text = match paths {
+                [one] => crate::dnd::short(&one.file_name().unwrap_or_default().to_string_lossy(), 32),
+                _ => plural(paths.len(), "item", "items"),
+            };
+            crate::dnd::Label { icon, text, color: pal.text, fill: pal.surface2, border: pal.accent }
+        };
+        if let Err(e) = self.dnd.leave(&ctx, label) {
+            self.toast(e, true);
+        }
+        if self.dnd.take_failed() {
+            self.toast(tr("The files on the server cannot be handed to other applications"), true);
+        }
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.dnd.feed(ctx, raw);
         // Wayland: the clipboard keys come as plain keys (see main.rs); made the clipboard
         // events egui and the code below expect, the paste with the clipboard's text
         if crate::clip::wayland() {
@@ -2260,6 +2326,18 @@ fn same_place(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The path of a file on an SMB share mounted on this computer (cifs, gvfs, autofs's /smb).
+pub fn mounted(f: &Path) -> Option<PathBuf> {
+    let (id, parts) = crate::vfs::split(f)?;
+    let c = crate::vfs::connection(&id)?;
+    if c.kind != crate::conns::Kind::Smb || parts.len() < 2 {
+        return None;
+    }
+    let mut local = crate::open::smb_local(&c.host, &parts[0])?;
+    local.extend(&parts[1..]);
+    local.exists().then_some(local)
+}
+
 /// A file on a server opened where it is, as Dolphin does: on an SMB share mounted on this
 /// computer (cifs, gvfs, autofs's /smb) its path there, whatever it is; sound and video
 /// played over the network (stream.rs); anything else from its path through the FUSE bridge
@@ -2268,18 +2346,10 @@ fn direct(f: &Path) -> Option<PathBuf> {
     if crate::arcfs::inside(f) {
         return None;
     }
-    let (id, parts) = crate::vfs::split(f)?;
+    let (id, _) = crate::vfs::split(f)?;
     let c = crate::vfs::connection(&id)?;
-    if c.kind == crate::conns::Kind::Smb
-        && parts.len() > 1
-        && let Some(mut local) = crate::open::smb_local(&c.host, &parts[0])
-    {
-        for p in &parts[1..] {
-            local.push(p);
-        }
-        if local.exists() {
-            return Some(local);
-        }
+    if let Some(local) = mounted(f) {
+        return Some(local);
     }
     if c.kind != crate::conns::Kind::Mtp
         && crate::stream::streams(f)

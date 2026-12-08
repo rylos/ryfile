@@ -901,6 +901,9 @@ impl Pane {
             self.rubber = None;
             self.rubber_rect = None;
         }
+        if let Some(dir) = self.dir() {
+            crate::dnd::over(&bg, dir);
+        }
         if let Some(dir) = self.dir()
             && let Some(p) = bg.dnd_release_payload::<DragPayload>()
         {
@@ -1000,6 +1003,9 @@ impl Pane {
                 self.cursor = vis;
             }
             resp.dnd_set_drag_payload(DragPayload { paths: self.targets() });
+        }
+        if dir_like {
+            crate::dnd::over(resp, &path);
         }
         if dir_like
             && let Some(p) = resp.dnd_release_payload::<DragPayload>()

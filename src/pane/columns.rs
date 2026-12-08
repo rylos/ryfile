@@ -223,6 +223,7 @@ impl Pane {
                 StrokeKind::Inside,
             );
         }
+        crate::dnd::over(&bg, dir);
         if let Some(p) = bg.dnd_release_payload::<DragPayload>() {
             events.push(Event::Drop { target: dir.to_path_buf(), paths: p.paths.clone() });
         }
@@ -284,6 +285,9 @@ impl Pane {
                     act = Some(ColAct::Open(e.path.clone()));
                 } else if resp.clicked() {
                     act = Some(ColAct::Go(dir.to_path_buf(), Some(e.path.clone())));
+                }
+                if dir_like {
+                    crate::dnd::over(&resp, &e.path);
                 }
                 if dir_like
                     && let Some(p) = resp.dnd_release_payload::<DragPayload>()
