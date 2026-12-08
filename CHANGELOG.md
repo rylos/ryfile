@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Ctrl+C and Ctrl+X in the text fields** (the path bar, the filter, the dialogs) reach the
+  system clipboard: the text stayed inside ryfile, on Wayland and on X11
+
 ## 0.8.10 (2026-12-07)
 
 - **Lines in the tree**: in the list, thin lines join the items of a folder to each other and

@@ -263,6 +263,7 @@ impl App {
     }
 
     fn build(cc: &eframe::CreationContext, start: Vec<PathBuf>, chooser: Option<Box<crate::chooser_ui::Chooser>>) -> Self {
+        crate::clip::attach(&cc.egui_ctx);
         crate::trace("window and GL ready");
         let ctx = cc.egui_ctx.clone();
         let cfg = Config::load();

@@ -4526,6 +4526,7 @@ dependencies = [
  "bytes",
  "crc32fast",
  "eframe",
+ "egui-winit",
  "egui_extras",
  "flate2",
  "fuser",

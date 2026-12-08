@@ -2,6 +2,7 @@
 //! Dolphin, Nautilus, Thunar and the rest, and the other way round
 //! (text/uri-list, x-special/gnome-copied-files, application/x-kde-cutselection).
 
+use eframe::egui;
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -35,11 +36,41 @@ pub fn offer(paths: &[PathBuf], cut: bool) {
 /// Text on the clipboard. On Wayland only the data-control offer, as the files' copy: egui's
 /// own selection set in the same frame raced it, and the paste got whichever the compositor
 /// kept last (at times none of the two). X11 has egui's alone.
-pub fn copy_text(ctx: &eframe::egui::Context, text: String) {
+pub fn copy_text(ctx: &egui::Context, text: String) {
     if wayland() {
         offer_text(text);
     } else {
         ctx.copy_text(text);
+    }
+}
+
+/// The copies of the text fields (Ctrl+C and Ctrl+X in the path bar, the dialogs…) on Wayland:
+/// egui hands them to its window layer, built here without a Wayland clipboard; they take the
+/// way of [`copy_text`] instead. The field says what is offered, `send` offers it.
+struct FieldCopies<F>(F);
+
+impl<F: FnMut(String) + Send + Sync + 'static> egui::Plugin for FieldCopies<F> {
+    fn debug_name(&self) -> &'static str {
+        "ryfile-field-copies"
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        output.platform_output.commands.retain_mut(|c| match c {
+            egui::OutputCommand::CopyText(text) => {
+                (self.0)(std::mem::take(text));
+                false
+            }
+            // the middle click's text would go to XWayland's alone
+            egui::OutputCommand::TextSelectionSettled(_) => false,
+            _ => true,
+        });
+    }
+}
+
+/// Makes the text fields copy to the system clipboard (on X11 egui's window layer does).
+pub fn attach(ctx: &egui::Context) {
+    if wayland() {
+        ctx.add_plugin(FieldCopies(offer_text));
     }
 }
 
@@ -93,4 +124,42 @@ pub fn files() -> Option<(Vec<PathBuf>, bool)> {
     }
     let paths: Vec<PathBuf> = list.iter().filter_map(|u| u.trim().strip_prefix("file://").map(crate::fsx::percent_decode_path)).collect();
     (!paths.is_empty()).then_some((paths, cut))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_fields_copy_is_offered_once() {
+        let ctx = egui::Context::default();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        ctx.add_plugin(FieldCopies(move |t| g.lock().unwrap().push(t)));
+        let mut text = "/home/marco/Musica".to_string();
+        let id = egui::Id::unique("path");
+        let mut frame = |events| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                if !r.has_focus() {
+                    // as the path bar: the whole text selected
+                    r.request_focus();
+                    let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(18))));
+                    st.store(ui.ctx(), id);
+                }
+            });
+            // nothing paints here, and egui wants to hear it
+            out.textures_delta.clear();
+            out
+        };
+        let _ = frame(vec![]);
+        let _ = frame(vec![]);
+        let out = frame(vec![egui::Event::Copy]);
+        assert!(out.platform_output.commands.is_empty());
+        let _ = frame(vec![]);
+        assert_eq!(*got.lock().unwrap(), ["/home/marco/Musica"]);
+    }
 }
