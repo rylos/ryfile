@@ -549,7 +549,10 @@ impl App {
         self.in_background(move || {
             let mut local = Vec::new();
             for f in &files {
-                if let Some(p) = direct(f) {
+                // a URL only for an application known to open the type: xdg-open would give it
+                // to the browser, which downloads it
+                let play = app.is_some() || !crate::open::apps_for(&crate::open::mime_of(f, false)).is_empty();
+                if let Some(p) = direct(f, play) {
                     local.push(p);
                     continue;
                 }
@@ -2342,7 +2345,7 @@ pub fn mounted(f: &Path) -> Option<PathBuf> {
 /// computer (cifs, gvfs, autofs's /smb) its path there, whatever it is; sound and video
 /// played over the network (stream.rs); anything else from its path through the FUSE bridge
 /// (an application saving it saves it on the server). None: it has to be fetched first.
-fn direct(f: &Path) -> Option<PathBuf> {
+fn direct(f: &Path, play: bool) -> Option<PathBuf> {
     if crate::arcfs::inside(f) {
         return None;
     }
@@ -2351,7 +2354,8 @@ fn direct(f: &Path) -> Option<PathBuf> {
     if let Some(local) = mounted(f) {
         return Some(local);
     }
-    if c.kind != crate::conns::Kind::Mtp
+    if play
+        && c.kind != crate::conns::Kind::Mtp
         && crate::stream::streams(f)
         && let Ok(url) = crate::stream::serve(f)
     {

@@ -229,24 +229,19 @@ pub fn order(mime: &str, apps: &[DesktopApp]) -> Vec<String> {
     let user = MimeApps::user();
     let lists: Vec<MimeApps> = std::iter::once(user).chain(other_lists().into_iter().map(MimeApps::at)).collect();
     let installed: HashSet<&str> = apps.iter().map(|a| a.id.as_str()).collect();
-    let removed: HashSet<String> = lists.iter().flat_map(|l| l.get(REMOVED, mime)).collect();
+    let names = crate::open::mime_names(mime);
+    let all = |section: &str| -> Vec<String> { names.iter().flat_map(|n| lists.iter().flat_map(|l| l.get(section, n))).collect() };
+    let removed: HashSet<String> = all(REMOVED).into_iter().collect();
     let mut out: Vec<String> = Vec::new();
     let push = |id: String, out: &mut Vec<String>| {
         if installed.contains(id.as_str()) && !removed.contains(&id) && !out.contains(&id) {
             out.push(id);
         }
     };
-    for l in &lists {
-        for id in l.get(DEFAULTS, mime) {
-            push(id, &mut out);
-        }
+    for id in all(DEFAULTS).into_iter().chain(all(ADDED)) {
+        push(id, &mut out);
     }
-    for l in &lists {
-        for id in l.get(ADDED, mime) {
-            push(id, &mut out);
-        }
-    }
-    for a in apps.iter().filter(|a| a.mimes.iter().any(|m| m == mime)) {
+    for a in apps.iter().filter(|a| a.mimes.iter().any(|m| names.contains(m))) {
         push(a.id.clone(), &mut out);
     }
     out
@@ -257,23 +252,29 @@ pub fn order(mime: &str, apps: &[DesktopApp]) -> Vec<String> {
 pub fn set_order(mime: &str, new: &[String], apps: &[DesktopApp]) -> std::io::Result<()> {
     let old = order(mime, apps);
     let mut m = MimeApps::user();
-    m.set(DEFAULTS, mime, &new[..new.len().min(1)]);
-    m.set(ADDED, mime, new);
-    let mut removed = m.get(REMOVED, mime);
-    removed.retain(|r| !new.contains(r));
-    for o in old {
+    // the type's other names the list already has say the same, or they would contradict it
+    let names: Vec<String> =
+        crate::open::mime_names(mime).into_iter().filter(|n| n == mime || [DEFAULTS, ADDED, REMOVED].iter().any(|s| !m.get(s, n).is_empty())).collect();
+    let mut removed: Vec<String> = Vec::new();
+    for o in names.iter().flat_map(|n| m.get(REMOVED, n)).chain(old) {
         if !new.contains(&o) && !removed.contains(&o) {
             removed.push(o);
         }
     }
-    m.set(REMOVED, mime, &removed);
+    for n in &names {
+        m.set(DEFAULTS, n, &new[..new.len().min(1)]);
+        m.set(ADDED, n, new);
+        m.set(REMOVED, n, &removed);
+    }
     m.save()?;
     // a desktop's own list would win over the user's: its entries for this type go
     for p in other_lists().into_iter().filter(|p| p.starts_with(config_home())) {
         if p.exists() {
             let mut d = MimeApps::at(p);
-            for s in [DEFAULTS, ADDED, REMOVED] {
-                d.set(s, mime, &[]);
+            for n in &names {
+                for s in [DEFAULTS, ADDED, REMOVED] {
+                    d.set(s, n, &[]);
+                }
             }
             d.save()?;
         }

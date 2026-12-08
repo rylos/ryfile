@@ -158,7 +158,22 @@ fn usage() {
     );
 }
 
-fn main() -> eframe::Result {
+fn main() {
+    let code = match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("ryfile: {e}");
+            1
+        }
+    };
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    // Ends at once, without taking down winit's event loop: that closes the Wayland connection
+    // while the threads listening on it (parent.rs, dnd.rs) still use it, and they crash.
+    // SAFETY: nothing is left to run; what has to be put away was when `run` returned
+    unsafe { libc::_exit(code) }
+}
+
+fn run() -> eframe::Result {
     trace("main");
     // the FUSE bridge's mounts go with the process
     let _bridge = bridge::ExitGuard;

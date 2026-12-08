@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A film on a server opens in the player again**: with shared-mime-info 2.5 an .mkv is
+  `video/matroska`, while players and `mimeapps.list` still say `video/x-matroska`; ryfile found
+  no application and the browser asked where to save the file. A type's old and new names now
+  count as one, also in the file associations, and a file on a server never goes to the browser
+  for want of an application
+- The Open and Save dialogs no longer crash while closing on Wayland (the answer had already been
+  given: only a crash report was left behind)
+
 ## 0.8.12 (2026-12-08)
 
 - **Files dragged to and from other applications on Wayland**: out of the window to attach them

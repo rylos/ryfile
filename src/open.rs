@@ -120,6 +120,25 @@ fn kinship() -> &'static Kinship {
     })
 }
 
+/// All the names of a type: `mime` as given, the canonical one, the old ones. An .mkv is
+/// video/matroska for shared-mime-info 2.5, while players and mimeapps.list may still say
+/// video/x-matroska.
+pub fn mime_names(mime: &str) -> Vec<String> {
+    names_among(mime, &kinship().aliases)
+}
+
+fn names_among(mime: &str, aliases: &HashMap<String, String>) -> Vec<String> {
+    let canon = aliases.get(mime).map(String::as_str).unwrap_or(mime);
+    let mut old: Vec<&str> = aliases.iter().filter(|(a, c)| *c == canon && *a != mime).map(|(a, _)| a.as_str()).collect();
+    old.sort_unstable();
+    let mut v = vec![mime.to_string()];
+    if canon != mime {
+        v.push(canon.to_string());
+    }
+    v.extend(old.into_iter().map(String::from));
+    v
+}
+
 /// Whether a file of type `mime` is one of `wanted`: the same type under any of its names,
 /// a kind of it (its parents, theirs and so on), or any type of a `major/*` pattern.
 /// Every file is an application/octet-stream.
@@ -316,14 +335,15 @@ pub fn apps_for(mime: &str) -> Vec<App> {
             ids.push(id.clone());
         }
     };
-    let mut kinds = vec![mime.to_string()];
+    let mut kinds = vec![mime_names(mime)];
     if mime.starts_with("text/") && mime != "text/plain" {
-        kinds.push("text/plain".into());
+        kinds.push(mime_names("text/plain"));
     }
-    for m in &kinds {
-        defaults.get(m).into_iter().flatten().for_each(&mut push);
-        added.get(m).into_iter().flatten().for_each(&mut push);
-        db.by_mime.get(m).into_iter().flatten().for_each(&mut push);
+    // a default under any of the type's names comes before what merely can open it
+    for names in &kinds {
+        for from in [&defaults, &added, &db.by_mime] {
+            names.iter().filter_map(|m| from.get(m)).flatten().for_each(&mut push);
+        }
     }
     ids.into_iter().filter_map(|id| db.apps.get(&id).cloned()).collect()
 }
@@ -657,6 +677,15 @@ mod tests {
         assert!(mime_is_a("text/x-csrc", "text/plain"));
         assert!(mime_is_a("application/pdf", "application/octet-stream"));
         assert!(!mime_is_a("application/pdf", "text/plain"));
+    }
+
+    #[test]
+    fn names_of_a_type() {
+        let a: HashMap<String, String> =
+            [("video/x-matroska", "video/matroska"), ("video/mkv", "video/matroska"), ("image/jpg", "image/jpeg")].map(|(a, c)| (a.into(), c.into())).into();
+        assert_eq!(names_among("video/matroska", &a), ["video/matroska", "video/mkv", "video/x-matroska"]);
+        assert_eq!(names_among("video/x-matroska", &a), ["video/x-matroska", "video/matroska", "video/mkv"]);
+        assert_eq!(names_among("image/png", &a), ["image/png"]);
     }
 
     #[test]
