@@ -336,6 +336,7 @@ impl Pane {
             let width = ui.available_width();
             for vis in range {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click_and_drag());
+                self.band(r, vis);
                 let Some(e) = self.entry_at(vis) else { continue };
                 let hover = e.is_dir_like() && resp.dnd_hover_payload::<DragPayload>().is_some_and(|p| !p.paths.contains(&e.path));
                 let path = e.path.clone();

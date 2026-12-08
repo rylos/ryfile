@@ -852,15 +852,29 @@ impl Pane {
     /// The list or the grid; returns what the app has to act on.
     pub fn draw_body(&mut self, ui: &mut egui::Ui, dc: &mut DrawCtx) -> Vec<Event> {
         let mut events = Vec::new();
-        // during a rubber band the selection is the one before it plus what the band covers
-        if self.rubber.is_some() && self.rubber_rect.is_some() {
-            self.selected = self.rubber_base.clone();
-        }
         let full = ui.available_rect_before_wrap();
         // the whole body: a drop target, a click on empty space, the context menu of the folder
         let bg = ui.interact(full, ui.scope_id().with("pane-bg"), Sense::click_and_drag());
         if bg.clicked() || bg.secondary_clicked() || bg.drag_started() {
             events.push(Event::Focus);
+        }
+        // rubber band selection: where it is now is known before the items are drawn, so those
+        // it covers show as selected while it is dragged (`band`)
+        if bg.drag_started() {
+            self.rubber = bg.interact_pointer_pos();
+            if !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
+                self.selected.clear();
+            }
+            self.rubber_base = self.selected.clone();
+        }
+        if let (Some(start), Some(now)) = (self.rubber, ui.input(|i| i.pointer.interact_pos()))
+            && bg.dragged()
+        {
+            self.rubber_rect = Some(Rect::from_two_pos(start, now));
+        }
+        // the selection is the one before the band plus what it covers
+        if self.rubber_rect.is_some() {
+            self.selected = self.rubber_base.clone();
         }
         // search results and flat views come from many folders: a list then
         let columns = self.view == ViewMode::Columns && self.search.is_none() && !self.flat && matches!(self.loc, Loc::Dir(_));
@@ -882,20 +896,10 @@ impl Pane {
             self.selected.clear();
             events.push(Event::Context(None));
         }
-        // rubber band selection
-        if bg.drag_started() {
-            self.rubber = bg.interact_pointer_pos();
-            if !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
-                self.selected.clear();
-            }
-            self.rubber_base = self.selected.clone();
-        }
-        if let (Some(start), Some(now)) = (self.rubber, ui.input(|i| i.pointer.interact_pos()))
+        if let Some(r) = self.rubber_rect
             && bg.dragged()
         {
-            let r = Rect::from_two_pos(start, now);
             ui.painter().rect(r, CornerRadius::same(2), dc.pal.accent.gamma_multiply(0.12), Stroke::new(1.0, dc.pal.accent), StrokeKind::Inside);
-            self.rubber_rect = Some(r);
         }
         if bg.drag_stopped() {
             self.rubber = None;
@@ -1013,10 +1017,14 @@ impl Pane {
         {
             events.push(Event::Drop { target: path.clone(), paths: p.paths.clone() });
         }
-        if let Some(r) = self.rubber_rect
-            && r.intersects(resp.rect)
+    }
+
+    /// Selects the item at `rect` when the rubber band covers it: before it is painted.
+    pub(crate) fn band(&mut self, rect: Rect, vis: usize) {
+        if self.rubber_rect.is_some_and(|r| r.intersects(rect))
+            && let Some(p) = self.entry_at(vis).map(|e| e.path.clone())
         {
-            self.selected.insert(path);
+            self.selected.insert(p);
         }
     }
 
@@ -1175,6 +1183,7 @@ impl Pane {
             let width = ui.available_width();
             for vis in range {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click_and_drag());
+                self.band(rect, vis);
                 self.paint_row(ui, rect, &resp, vis, dc, &cols);
                 self.row_interact(ui, &resp, vis, events, dc);
                 // the arrow that opens the folder in place, above the row
@@ -1407,6 +1416,7 @@ impl Pane {
                             break;
                         }
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click_and_drag());
+                        self.band(rect, vis);
                         self.paint_tile(ui, rect, &resp, vis, dc);
                         self.row_interact(ui, &resp, vis, events, dc);
                     }
@@ -1622,5 +1632,51 @@ mod col_tests {
             frame(&ctx, &mut pane, &mut cfg, t + 0.05, vec![button(to, false)]);
         }
         assert_eq!(frame(&ctx, &mut pane, &mut cfg, 3.0, vec![]), before);
+    }
+
+    /// The rubber band lights the items it covers in the very frame it reaches them, and lets
+    /// go of those it leaves.
+    #[test]
+    fn the_band_selects_as_it_is_dragged() {
+        let meta = std::fs::metadata("Cargo.toml").unwrap();
+        for view in [ViewMode::List, ViewMode::Grid, ViewMode::Columns] {
+            let ctx = egui::Context::default();
+            let cfg = Config::default();
+            let mut pane = Pane::new(Loc::Dir("/nowhere".into()), &cfg);
+            pane.view = view;
+            pane.entries = (0..3).map(|i| Entry::from_meta(format!("/nowhere/{i}").into(), i.to_string(), &meta)).collect();
+            pane.top_len = 3;
+            pane.refresh(&cfg);
+            let mut thumbs = Thumbs::new(ctx.clone());
+            let mut time = 0.0;
+            // how many are selected, and how many are painted so
+            let mut frame = |pane: &mut Pane, events: Vec<egui::Event>| {
+                time += 0.1;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut full = ctx.run_ui(input, |ui| {
+                    let mut dc = DrawCtx { cfg: &cfg, pal: &crate::theme::DARK, thumbs: &mut thumbs, focused: true, cut: &HashSet::new() };
+                    pane.draw_body(ui, &mut dc);
+                });
+                full.textures_delta.clear();
+                let lit = full.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == crate::theme::DARK.sel)).count();
+                (pane.selected.len(), lit)
+            };
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let (from, to) = (Pos2::new(890.0, 590.0), Pos2::new(2.0, 2.0));
+            frame(&mut pane, vec![]);
+            frame(&mut pane, vec![egui::Event::PointerMoved(from)]);
+            frame(&mut pane, vec![button(from, true)]);
+            frame(&mut pane, vec![egui::Event::PointerMoved(from - Vec2::splat(20.0))]);
+            assert_eq!(frame(&mut pane, vec![egui::Event::PointerMoved(to)]), (3, 3), "{view:?}");
+            assert_eq!(frame(&mut pane, vec![egui::Event::PointerMoved(from - Vec2::splat(20.0))]), (0, 0), "{view:?}");
+            frame(&mut pane, vec![egui::Event::PointerMoved(to)]);
+            frame(&mut pane, vec![button(to, false)]);
+            assert_eq!(frame(&mut pane, vec![]), (3, 3), "{view:?}");
+        }
     }
 }

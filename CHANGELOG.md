@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The selection rectangle selects as it is dragged**: the items it covers light up at once, in
+  the list, the grid and the columns; they showed only once the button was released
+
 ## 0.8.13 (2026-12-08)
 
 - **A film on a server opens in the player again**: with shared-mime-info 2.5 an .mkv is
