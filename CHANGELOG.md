@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.13 (2026-12-08)
 
 - **A film on a server opens in the player again**: with shared-mime-info 2.5 an .mkv is
   `video/matroska`, while players and `mimeapps.list` still say `video/x-matroska`; ryfile found
