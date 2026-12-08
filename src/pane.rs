@@ -83,7 +83,10 @@ pub struct DragPayload {
 pub enum Event {
     Open(PathBuf),
     Context(Option<PathBuf>),
-    Drop { target: PathBuf, paths: Vec<PathBuf> },
+    Drop {
+        target: PathBuf,
+        paths: Vec<PathBuf>,
+    },
     Focus,
     Preview(PathBuf),
     /// the edge of a column dragged: the new widths, by `Col::key`
@@ -1563,14 +1566,17 @@ mod col_tests {
 
     /// One frame of an empty list 900 px wide, the events applied as the app does.
     fn frame(ctx: &egui::Context, pane: &mut Pane, cfg: &mut Config, time: f64, events: Vec<egui::Event>) -> Vec<(Col, f32)> {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0))), time: Some(time), events, ..Default::default() };
+        let input =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0))), time: Some(time), events, ..Default::default() };
         let (mut out, mut cols) = (Vec::new(), Vec::new());
         let mut thumbs = Thumbs::new(ctx.clone());
-        let _ = ctx.run_ui(input, |ui| {
+        let mut full = ctx.run_ui(input, |ui| {
             cols = pane.columns(ui, cfg, ui.available_width());
             let mut dc = DrawCtx { cfg, pal: &crate::theme::DARK, thumbs: &mut thumbs, focused: true, cut: &HashSet::new() };
             out = pane.draw_body(ui, &mut dc);
         });
+        // nothing paints here, and egui wants to hear it
+        full.textures_delta.clear();
         for e in out {
             match e {
                 Event::ColWidths(v) => cfg.col_widths.extend(v.into_iter().map(|(k, w)| (k.to_string(), w))),
