@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.11 (2026-12-08)
 
 - **Ctrl+C and Ctrl+X in the text fields** (the path bar, the filter, the dialogs) reach the
   system clipboard: the text stayed inside ryfile, on Wayland and on X11
