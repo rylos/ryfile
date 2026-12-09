@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.16 (2026-12-09)
 
 - The numbers of a transfer change at the same pace in its window and in the transfers panel:
   with each new measurement, four times a second (the window held them for 600 ms, so the two
