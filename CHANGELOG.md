@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The speed limit menu of a transfer is as wide as its longest choice: “Nessun limite” was cut
+  short
+
 ## 0.8.16 (2026-12-09)
 
 - The numbers of a transfer change at the same pace in its window and in the transfers panel:

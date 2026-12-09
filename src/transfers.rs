@@ -517,7 +517,8 @@ impl App {
                             ui.add_sized([0.0, 34.0], egui::Label::new(RichText::new(tr("Limit")).size(12.0).color(pal.muted)));
                             let mut cur = job.limit.load(Ordering::Relaxed);
                             let opts: Vec<(u64, &str)> = LIMITS.iter().map(|(v, l)| (*v, tr(l))).collect();
-                            if widgets::select(ui, &pal, ("limit", id), &mut cur, &opts, 130.0) {
+                            let w = widgets::select_width(ui, &opts, 130.0);
+                            if widgets::select(ui, &pal, ("limit", id), &mut cur, &opts, w) {
                                 job.limit.store(cur, Ordering::Relaxed);
                                 self.limit = cur;
                             }

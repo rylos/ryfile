@@ -316,6 +316,16 @@ pub fn input(ui: &mut egui::Ui, pal: &Palette, edit: egui::TextEdit<'_>, width: 
     r
 }
 
+/// The width a [`select`] needs to show its longest option whole (the text at 14 px, the
+/// padding and the arrow: the same 46 px `select` leaves around it), never under `min`.
+pub fn select_width<T>(ui: &egui::Ui, options: &[(T, &str)], min: f32) -> f32 {
+    let widest = options
+        .iter()
+        .map(|(_, l)| ui.painter().layout_no_wrap((*l).to_owned(), egui::FontId::proportional(14.0), Color32::WHITE).size().x)
+        .fold(0.0, f32::max);
+    (widest.ceil() + 48.0).max(min)
+}
+
 /// A drop-down (`.field select`): the input's look, a list of choices. True when changed.
 pub fn select<T: PartialEq + Clone>(
     ui: &mut egui::Ui,
