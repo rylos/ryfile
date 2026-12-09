@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The numbers of a transfer change at the same pace in its window and in the transfers panel:
+  with each new measurement, four times a second (the window held them for 600 ms, so the two
+  showed different figures)
+
 ## 0.8.15 (2026-12-09)
 
 - **Room beside the rows of the list**, as in Dolphin: an empty strip on the left and on the right

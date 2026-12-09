@@ -41,11 +41,14 @@ fn clock_in(ms: f64) -> String {
 }
 
 /// The texts of the window, refreshed at a pace that can be read (rynas's `update`: at a
-/// change of state at once, else at most every 600 ms) while the chart takes every sample.
+/// change of state at once, else with each new sample, or every second while none comes) while
+/// the chart takes every sample.
 #[derive(Clone, Default)]
 pub struct Shown {
     key: String,
     at: f64,
+    /// the time of the newest sample the texts were worked out at
+    sample: u64,
     pct: String,
     done: String,
     of_total: String,
@@ -120,7 +123,7 @@ impl Shown {
             (tr("Remaining"), xferchart::remaining_text(st, finished, scanning), true),
             (tr("Expected end"), end, false),
         ];
-        Shown { key, at, pct: xferchart::pct_text(st.pct, finished), done, of_total, files, sub_l, sub_r: notes.join(" · "), cells }
+        Shown { key, at, sample: last_sample(p), pct: xferchart::pct_text(st.pct, finished), done, of_total, files, sub_l, sub_r: notes.join(" · "), cells }
     }
 }
 
@@ -267,11 +270,12 @@ impl App {
         let st = xferchart::stats(&p, &job.spec.op, job.spec.verify);
         let finished = p.status.finished();
         let cancelling = job.cancel.load(Ordering::SeqCst) && !finished;
-        // the chart takes every sample, the numbers change at a pace that can be read
+        // the chart takes every sample; the numbers change with each sample (every
+        // SAMPLE_EVERY), as in the drawer's card, or at least every second while stalled
         let key = format!("{:?}/{}/{}", std::mem::discriminant(&p.status), p.paused, cancelling);
         let wall = ctx.input(|i| i.time) * 1000.0;
         let view = &mut self.job_view;
-        if view.shown.as_ref().is_none_or(|s| s.key != key || wall - s.at >= 600.0) {
+        if view.shown.as_ref().is_none_or(|s| s.key != key || s.sample != last_sample(&p) || wall - s.at >= TEXTS_AT_LEAST) {
             view.shown = Some(Shown::of(&p, &st, key, wall, cancelling));
         }
         let shown = view.shown.clone().unwrap_or_default();
@@ -717,11 +721,26 @@ fn cmp_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, w: f32, title: &str,
         });
 }
 
+/// The time of a job's newest sample (0 before the first): the texts of the window and of the
+/// drawer's card change when it does, so the two always show the same numbers.
+fn last_sample(p: &Progress) -> u64 {
+    p.samples.last().map_or(0, |s| s[0])
+}
+
+/// While no sample comes (a stalled copy), the texts are worked out again this often (ms).
+const TEXTS_AT_LEAST: f64 = 1000.0;
+
 /// A transfer's card in the drawer (`.jcard`); true when clicked.
 fn job_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, j: &Job) -> bool {
     let p = j.snapshot();
     let st = xferchart::stats(&p, &j.spec.op, j.spec.verify);
     let finished = p.status.finished();
+    // the texts under the bar change with each sample, like the window's
+    let texts_id = egui::Id::unique(("jcard-texts", j.id));
+    let texts_key = (std::mem::discriminant(&p.status), p.paused, j.cancel.load(Ordering::SeqCst), last_sample(&p));
+    let wall = ui.ctx().input(|i| i.time) * 1000.0;
+    let kept = ui.ctx().data(|d| d.get_temp::<(String, f64, String, String)>(texts_id));
+    let key_text = format!("{texts_key:?}");
     // under the bar: the data and the speed while running, the state and the percentage
     // while held up, when and how long once over
     let (meta_l, meta_r) = if !finished {
@@ -756,6 +775,13 @@ fn job_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, j: &Job) -> bool {
             _ => String::new(),
         };
         (ended, why)
+    };
+    let (meta_l, meta_r) = match kept {
+        Some((k, at, l, r)) if k == key_text && wall - at < TEXTS_AT_LEAST => (l, r),
+        _ => {
+            ui.ctx().data_mut(|d| d.insert_temp(texts_id, (key_text, wall, meta_l.clone(), meta_r.clone())));
+            (meta_l, meta_r)
+        }
     };
     let id = ui.scope_id().with(("jcard", j.id));
     let hovered = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
