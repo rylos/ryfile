@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.22 (2026-12-10)
+
+- Deleting files in the trash (Delete) no longer closes ryfile: the new, shorter list was read with the rows of the old one
+
 ## 0.8.21 (2026-12-10)
 
 - The chart of a transfer moves at 30 frames a second, not at the screen's rate: on a 144 Hz screen the window was drawn again 144 times a second, half a core for the whole copy

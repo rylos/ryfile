@@ -481,6 +481,13 @@ impl Pane {
                     continue;
                 }
                 if self.keep_old {
+                    // the rows point at the old list: the cursor's item is kept by its path,
+                    // and no row is left pointing past the new one (a shorter trash after a
+                    // delete closed ryfile)
+                    if self.restore_cursor.is_none() {
+                        self.restore_cursor = self.cursor_entry().map(|e| e.path.clone());
+                    }
+                    self.visible.clear();
                     self.entries.clear();
                     self.top_len = 0;
                     self.keep_old = false;
@@ -568,11 +575,11 @@ impl Pane {
     }
 
     pub fn cursor_entry(&self) -> Option<&Entry> {
-        self.visible.get(self.cursor).map(|&i| &self.entries[i])
+        self.visible.get(self.cursor).and_then(|&i| self.entries.get(i))
     }
 
     pub fn entry_at(&self, vis: usize) -> Option<&Entry> {
-        self.visible.get(vis).map(|&i| &self.entries[i])
+        self.visible.get(vis).and_then(|&i| self.entries.get(i))
     }
 
     /// What an action applies to: the selection, or the item under the cursor.
@@ -1760,6 +1767,30 @@ mod col_tests {
             frame(&mut pane, vec![button(to, false)]);
             assert_eq!(frame(&mut pane, vec![]), (3, 3), "{view:?}");
         }
+    }
+
+    /// A reload that brings fewer items (the trash after a delete) with the cursor on one of
+    /// the gone ones: the old rows pointed past the new list and closed ryfile.
+    #[test]
+    fn a_shorter_reload_under_the_cursor() {
+        let meta = std::fs::metadata("Cargo.toml").unwrap();
+        let ctx = egui::Context::default();
+        let cfg = Config::default();
+        let mut pane = Pane::new(Loc::Dir("/nowhere".into()), &cfg);
+        let entry = |i: usize| Entry::from_meta(format!("/nowhere/{i}").into(), i.to_string(), &meta);
+        pane.entries = (0..5).map(entry).collect();
+        pane.top_len = 5;
+        pane.refresh(&cfg);
+        pane.cursor = 4;
+        let (tx, rx) = channel();
+        pane.rx = Some(rx);
+        pane.keep_old = true;
+        pane.loading = true;
+        tx.send(LoadMsg::Batch { generation: pane.generation, entries: (0..2).map(entry).collect(), done: true, error: None }).unwrap();
+        pane.poll(&cfg, &ctx);
+        assert_eq!(pane.visible.len(), 2);
+        assert_eq!(pane.cursor, 1);
+        assert_eq!(pane.cursor_entry().map(|e| e.name.as_str()), Some("1"));
     }
 
     /// With more rows than fit, the strips beside them still start a selection rectangle and
