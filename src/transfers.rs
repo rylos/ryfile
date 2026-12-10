@@ -303,20 +303,16 @@ impl App {
                     // the percentage, big, the data and items on the right (`.xf-pct`)
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.label(RichText::new(&shown.pct).font(widgets::bold(22.0)).color(pal.text));
+                        ui.label(RichText::new(&shown.pct).font(widgets::tnum_bold(22.0)).color(pal.text));
                         ui.label(RichText::new("%").font(widgets::bold(12.0)).color(pal.muted));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
                             ui.vertical(|ui| {
                                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                                     let mut job = egui::text::LayoutJob::default();
-                                    job.append(&shown.done, 0.0, egui::TextFormat { font_id: widgets::bold(12.5), color: pal.text, ..Default::default() });
-                                    job.append(
-                                        &shown.of_total,
-                                        4.0,
-                                        egui::TextFormat { font_id: FontId::proportional(12.5), color: pal.muted, ..Default::default() },
-                                    );
+                                    job.append(&shown.done, 0.0, egui::TextFormat { font_id: widgets::tnum_bold(12.5), color: pal.text, ..Default::default() });
+                                    job.append(&shown.of_total, 4.0, egui::TextFormat { font_id: widgets::tnum(12.5), color: pal.muted, ..Default::default() });
                                     ui.label(job);
-                                    ui.label(RichText::new(&shown.files).size(11.0).color(pal.muted));
+                                    ui.label(RichText::new(&shown.files).font(widgets::tnum(11.0)).color(pal.muted));
                                 });
                             });
                         });
@@ -339,9 +335,9 @@ impl App {
                     // `.xf-substate`: what holds it up on the left, the notes on the right
                     if !shown.sub_l.is_empty() || !shown.sub_r.is_empty() {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&shown.sub_l).size(11.0).color(pal.muted));
+                            ui.label(RichText::new(&shown.sub_l).font(widgets::tnum(11.0)).color(pal.muted));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(&shown.sub_r).size(11.0).color(pal.muted));
+                                ui.label(RichText::new(&shown.sub_r).font(widgets::tnum(11.0)).color(pal.muted));
                             });
                         });
                     }
@@ -693,7 +689,7 @@ fn stat(ui: &mut egui::Ui, pal: &crate::theme::Palette, w: f32, k: &str, v: &str
     let g = widgets::caps(ui, k, 9.0, 0.05, pal.subtle, false);
     ui.painter().galley(rect.left_top() + Vec2::new(7.0, 4.0), g, pal.subtle);
     let painter = ui.painter_at(rect.shrink(2.0));
-    painter.text(rect.left_top() + Vec2::new(7.0, 18.0), Align2::LEFT_TOP, v, widgets::bold(12.5), if hl { pal.accent } else { pal.text });
+    painter.text(rect.left_top() + Vec2::new(7.0, 18.0), Align2::LEFT_TOP, v, widgets::tnum_bold(12.5), if hl { pal.accent } else { pal.text });
 }
 
 /// One side of a name conflict (`.cmp > div`): its size and date, "newer" in green.
@@ -822,9 +818,9 @@ fn job_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, j: &Job) -> bool {
             widgets::pbar(ui, pal, bar, st.pct as f32, bar_state(&p));
             ui.add_space(5.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(meta_l).size(11.5).color(pal.muted));
+                ui.label(RichText::new(meta_l).font(widgets::tnum(11.5)).color(pal.muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(meta_r).size(11.5).color(pal.muted)).truncate());
+                    ui.add(egui::Label::new(RichText::new(meta_r).font(widgets::tnum(11.5)).color(pal.muted)).truncate());
                 });
             });
         });
@@ -1153,7 +1149,7 @@ fn chart(ui: &mut egui::Ui, view: &mut JobView, p: &Progress, st: &Stats, active
         let pct = if st.total_work > 0.0 { (best.w / st.total_work * 100.0).round() } else { 0.0 };
         let v = if st.by_bytes { speed(best.v) } else { trf("{}/s", &[&xferchart::per_second(best.v)]) };
         let text = format!("{} · {} · {}%", xferchart::fmt_time(best.t), v, pct);
-        let g = painter.layout_no_wrap(text, FontId::proportional(11.5), pal.text);
+        let g = painter.layout_no_wrap(text, widgets::tnum(11.5), pal.text);
         let tw = g.size().x + 16.0;
         let left = (x - tw / 2.0).clamp(rect.left() + 4.0, rect.right() - tw - 4.0);
         let tip = Rect::from_min_size(Pos2::new(left, rect.top() + 4.0), Vec2::new(tw, g.size().y + 8.0));

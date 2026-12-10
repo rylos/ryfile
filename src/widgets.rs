@@ -164,6 +164,17 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
+/// Inter with all its digits as wide (rynas's `tabular-nums`): numbers that change in place
+/// keep their width and do not shake.
+pub fn tnum(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("tnum".into()))
+}
+
+/// `tnum` at the bold weight.
+pub fn tnum_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("tnum-bold".into()))
+}
+
 /// Text in small capitals: upper-cased, spaced by `spacing` em (rynas's `text-transform:
 /// uppercase; letter-spacing`), for the side titles, the list header, the chips.
 pub fn caps(ui: &egui::Ui, text: &str, size: f32, spacing: f32, color: Color32, strong: bool) -> std::sync::Arc<egui::Galley> {
@@ -811,4 +822,24 @@ pub fn menu_row(ui: &mut egui::Ui, pal: &Palette, glyph_name: &str, label: &str,
 pub fn menu_sep(ui: &mut egui::Ui, pal: &Palette) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::hover());
     ui.painter().hline(r.x_range().shrink(6.0), r.center().y, Stroke::new(1.0, pal.border));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabular_digits_are_all_as_wide() {
+        let ctx = egui::Context::default();
+        crate::setup_fonts(&ctx);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let width = |text: &str, font: FontId| ctx.fonts_mut(|f| f.layout_no_wrap(text.into(), font, Color32::WHITE).size().x);
+        for font in [tnum(12.5), tnum_bold(22.0)] {
+            assert!((width("1111", font.clone()) - width("8888", font.clone())).abs() < 0.01);
+            // the letters are Inter's own
+            assert!((width("GiB", font.clone()) - width("GiB", FontId::proportional(font.size))).abs() < 1.0);
+        }
+        // the plain font keeps its narrow 1
+        assert!(width("1111", FontId::proportional(12.5)) < width("8888", FontId::proportional(12.5)) - 1.0);
+    }
 }

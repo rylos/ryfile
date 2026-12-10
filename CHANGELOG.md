@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The numbers of a transfer (percentage, data, speed, the panel's card, the chart's tip) have digits all as wide, as rynas's `tabular-nums`: they no longer shake while they change
+
 ## 0.8.19 (2026-12-10)
 
 - Files dragged out are handed to the system as soon as the drag starts, as Dolphin does: a window over ryfile (Telegram) takes them, where before the pointer had to leave ryfile's window

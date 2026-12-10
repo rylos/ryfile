@@ -98,6 +98,9 @@ pub fn trace(what: &str) {
 /// rynas's fonts, in the binary: Inter (variable, 400-700) and JetBrains Mono, Latin and
 /// Cyrillic (OFL); the system's own fonts follow for every other script.
 const INTER_LATIN: &[u8] = include_bytes!("../assets/fonts/Inter-latin.ttf");
+/// Inter's digits all as wide (its `tnum` glyphs, made the plain ones): rynas's
+/// `font-variant-numeric: tabular-nums`, for numbers that change in place
+const INTER_TNUM: &[u8] = include_bytes!("../assets/fonts/Inter-tnum-digits.ttf");
 const INTER_CYRILLIC: &[u8] = include_bytes!("../assets/fonts/Inter-cyrillic.ttf");
 const MONO_LATIN: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-latin.ttf");
 const MONO_CYRILLIC: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-cyrillic.ttf");
@@ -114,6 +117,8 @@ pub fn setup_fonts(ctx: &egui::Context) {
     // eza's bold names: Inter at 600, crisper than 700 at 14 px (700 fills the counters)
     put(&mut fonts, "inter-bold", INTER_LATIN, weight(600.0));
     put(&mut fonts, "inter-bold-cyr", INTER_CYRILLIC, weight(600.0));
+    put(&mut fonts, "inter-tnum", INTER_TNUM, weight(400.0));
+    put(&mut fonts, "inter-tnum-bold", INTER_TNUM, weight(600.0));
     put(&mut fonts, "mono", MONO_LATIN, FontTweak::default());
     put(&mut fonts, "mono-cyr", MONO_CYRILLIC, FontTweak::default());
     fonts.font_data.insert("icons".into(), Arc::new(FontData::from_static(ICONS)));
@@ -140,6 +145,8 @@ pub fn setup_fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Proportional, fam(&["inter", "inter-cyr"]));
     fonts.families.insert(FontFamily::Monospace, fam(&["mono", "mono-cyr", "inter", "inter-cyr"]));
     fonts.families.insert(FontFamily::Name("bold".into()), fam(&["inter-bold", "inter-bold-cyr"]));
+    fonts.families.insert(FontFamily::Name("tnum".into()), fam(&["inter-tnum", "inter", "inter-cyr"]));
+    fonts.families.insert(FontFamily::Name("tnum-bold".into()), fam(&["inter-tnum-bold", "inter-bold", "inter-bold-cyr"]));
     let mut icons = vec!["icons".to_string()];
     icons.extend(fam(&["inter", "inter-cyr"]));
     fonts.families.insert(FontFamily::Name("icons".into()), icons);
