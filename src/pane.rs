@@ -126,6 +126,10 @@ pub struct Pane {
     pub filter: String,
     pub filter_open: bool,
     pub filter_focus: bool,
+    /// The filter box searches the subfolders (its icon is lit), as SynoFile's and rynas's do
+    pub sub_mode: bool,
+    /// When the search of what was typed starts (a pause in the typing)
+    pub search_due: Option<Instant>,
     pub search: Option<String>,
     pub flat: bool,
     pub view: ViewMode,
@@ -209,6 +213,8 @@ impl Pane {
             filter: String::new(),
             filter_open: false,
             filter_focus: false,
+            sub_mode: false,
+            search_due: None,
             search: None,
             flat: false,
             view: cfg.view,
@@ -287,6 +293,8 @@ impl Pane {
         self.selected.clear();
         self.filter.clear();
         self.filter_open = false;
+        self.sub_mode = false;
+        self.search_due = None;
         self.search = None;
         self.flat = false;
         self.cursor = 0;
@@ -333,6 +341,10 @@ impl Pane {
         if self.search.is_some() || self.flat {
             self.search = None;
             self.flat = false;
+            self.sub_mode = false;
+            self.search_due = None;
+            self.filter.clear();
+            self.filter_open = false;
             self.reload(ctx);
             return;
         }
@@ -513,7 +525,8 @@ impl Pane {
         self.sort_entries(&mut own, cfg);
         self.entries = own;
         let in_search = self.search.is_some() || self.flat || matches!(self.loc, Loc::Trash | Loc::Recent);
-        let filter = self.filter.trim().to_string();
+        // what the box searches the subfolders for does not also filter the results
+        let filter = if self.sub_mode { String::new() } else { self.filter.trim().to_string() };
         self.depth.clear();
         self.depth.resize(self.top_len, 0);
         if self.tree_on(cfg) && !self.tree.is_empty() {
@@ -672,12 +685,62 @@ impl Pane {
         self.flat = false;
         self.filter.clear();
         self.filter_open = false;
+        self.sub_mode = false;
+        self.search_due = None;
         self.entries.clear();
         self.top_len = 0;
         self.visible.clear();
         self.selected.clear();
         self.cursor = 0;
         self.reload(ctx);
+    }
+
+    /// Can the filter box search the subfolders here (a folder, not the trash or recent files)?
+    pub fn can_search(&self) -> bool {
+        matches!(self.loc, Loc::Dir(_))
+    }
+
+    /// Lights or puts out the box's search of the subfolders. Lit, what is typed is searched
+    /// for at once; put out, it filters the folder again.
+    pub fn set_sub_mode(&mut self, on: bool, cfg: &Config, ctx: &egui::Context) {
+        if on && !self.can_search() {
+            return;
+        }
+        self.sub_mode = on;
+        self.filter_open = true;
+        self.filter_focus = true;
+        if on {
+            self.run_sub_search(ctx);
+        } else {
+            self.search_due = None;
+            if self.search.take().is_some() {
+                self.reset_listing();
+                self.reload(ctx);
+            }
+            self.refresh(cfg);
+        }
+    }
+
+    /// Searches the subfolders for what is in the filter box, which stays as it is; an
+    /// empty box shows the folder again.
+    pub fn run_sub_search(&mut self, ctx: &egui::Context) {
+        self.search_due = None;
+        let q = Some(self.filter.trim().to_string()).filter(|q| !q.is_empty());
+        if q == self.search && !self.flat {
+            return;
+        }
+        self.search = q;
+        self.flat = false;
+        self.reset_listing();
+        self.reload(ctx);
+    }
+
+    fn reset_listing(&mut self) {
+        self.entries.clear();
+        self.top_len = 0;
+        self.visible.clear();
+        self.selected.clear();
+        self.cursor = 0;
     }
 
     pub fn set_flat(&mut self, flat: bool, ctx: &egui::Context) {

@@ -9,7 +9,7 @@ use crate::i18n::{tr, trf};
 use crate::jobs::Op;
 use crate::pane::{DrawCtx, Event, Loc};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The room a folder's icon chosen by hand takes in its crumb of the path bar.
 const CRUMB_ICON: f32 = 19.0;
@@ -40,6 +40,8 @@ pub const G_GRID: &str = "@grid";
 pub const G_COLUMNS: &str = "@columns";
 pub const G_FLAT: &str = "@layers";
 pub const G_SUBFOLDERS: &str = "@folder-search";
+/// The pause in the typing after which the filter box searches the subfolders (SynoFile's)
+const SEARCH_PAUSE: Duration = Duration::from_millis(220);
 pub const G_SPLIT: &str = "@split";
 pub const G_INFO: &str = "@info";
 pub const G_MENU: &str = "@more";
@@ -701,13 +703,15 @@ impl App {
                         if focused_box { pal.text } else { pal.muted },
                     );
                     let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(if p.filter_open { 48.0 } else { 30.0 }, 0.0));
-                    // searches the subfolders for the typed text, as Enter does
+                    // lights the search of the subfolders (SynoFile's and rynas's toggle)
                     let sr = Rect::from_center_size(Pos2::new(rect.right() - if p.filter_open { 35.0 } else { 15.0 }, rect.center().y), Vec2::splat(20.0));
-                    let can_search = p.loc != Loc::Trash;
+                    let can_search = p.can_search();
                     let sresp = ui
                         .interact(sr, id.with("subfolders"), if can_search { Sense::click() } else { Sense::hover() })
-                        .on_hover_text(tr("Search all the subfolders (Enter)"));
-                    if sresp.hovered() && can_search {
+                        .on_hover_text(tr("Search all the subfolders: words in the name, or *.mkv"));
+                    if p.sub_mode {
+                        ui.painter().rect_filled(sr, CornerRadius::same(4), pal.accent.gamma_multiply(0.18));
+                    } else if sresp.hovered() && can_search {
                         ui.painter().rect_filled(sr, CornerRadius::same(4), pal.surface3);
                     }
                     crate::widgets::glyph(
@@ -715,21 +719,26 @@ impl App {
                         sr.center(),
                         14.0,
                         G_SUBFOLDERS,
-                        if !can_search {
-                            pal.subtle
-                        } else if sresp.hovered() {
+                        if p.sub_mode || sresp.hovered() && can_search {
                             pal.accent
+                        } else if !can_search {
+                            pal.subtle
                         } else {
                             pal.muted
                         },
                     );
                     if sresp.clicked() {
-                        let q = p.filter.clone();
-                        if p.filter_open && !q.trim().is_empty() {
-                            p.set_search(Some(q), &ctx);
+                        let on = !p.sub_mode;
+                        let cfg = self.cfg.clone();
+                        p.set_sub_mode(on, &cfg, &ctx);
+                    }
+                    // the search starts at a pause in the typing
+                    if let Some(due) = p.search_due {
+                        let now = Instant::now();
+                        if now >= due {
+                            p.run_sub_search(&ctx);
                         } else {
-                            p.filter_open = true;
-                            p.filter_focus = true;
+                            ui.ctx().request_repaint_after(due - now);
                         }
                     }
                     if p.filter_open {
@@ -738,7 +747,10 @@ impl App {
                             .id(id)
                             .frame(egui::Frame::NONE)
                             .margin(Vec2::new(0.0, 2.0))
-                            .hint_text(crate::widgets::placeholder(&pal, tr("Filter")))
+                            .hint_text(crate::widgets::placeholder(
+                                &pal,
+                                &if p.sub_mode { trf("Search in {}", &[&p.loc.title()]) } else { tr("Filter").to_owned() },
+                            ))
                             .desired_width(text_rect.width())
                             .font(FontId::proportional(14.0));
                         let r = child.add(edit);
@@ -750,14 +762,22 @@ impl App {
                             events.push(Event::Focus);
                         }
                         if r.changed() {
-                            let cfg = self.cfg.clone();
-                            p.refresh(&cfg);
-                            p.cursor = 0;
+                            if p.sub_mode {
+                                p.search_due = Some(Instant::now() + SEARCH_PAUSE);
+                            } else {
+                                let cfg = self.cfg.clone();
+                                p.refresh(&cfg);
+                                p.cursor = 0;
+                            }
                         }
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            let q = p.filter.clone();
-                            if !q.trim().is_empty() && p.loc != Loc::Trash {
-                                p.set_search(Some(q), &ctx);
+                        // Enter searches the subfolders at once, lighting the icon
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !p.filter.trim().is_empty() && p.can_search() {
+                            if p.sub_mode {
+                                p.run_sub_search(&ctx);
+                                p.filter_focus = true;
+                            } else {
+                                let cfg = self.cfg.clone();
+                                p.set_sub_mode(true, &cfg, &ctx);
                             }
                         }
                         // closes the filter, as Esc does
@@ -767,7 +787,9 @@ impl App {
                             ui.painter().rect_filled(xr, CornerRadius::same(4), pal.surface3);
                         }
                         crate::widgets::glyph(ui.painter(), xr.center(), 12.0, G_CLOSE, if xresp.hovered() { pal.text } else { pal.subtle });
-                        if xresp.clicked() {
+                        if xresp.clicked() && p.sub_mode {
+                            p.set_search(None, &ctx);
+                        } else if xresp.clicked() {
                             p.filter_open = false;
                             p.filter.clear();
                             let cfg = self.cfg.clone();
@@ -781,7 +803,7 @@ impl App {
                             FontId::proportional(14.0),
                             pal.subtle,
                         );
-                        if resp.on_hover_text(tr("Filter (Ctrl+F) · Enter searches the subfolders")).clicked() {
+                        if resp.on_hover_text(tr("Filter (Ctrl+F)")).clicked() {
                             p.filter_open = true;
                             p.filter_focus = true;
                         }

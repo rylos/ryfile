@@ -1608,7 +1608,10 @@ impl App {
             if k(none, Key::Escape) {
                 let p = self.pane_mut();
                 p.path_edit = None;
-                if p.filter_open {
+                if p.sub_mode {
+                    // empties the box and puts out the search of the subfolders (SynoFile's)
+                    p.set_search(None, ctx);
+                } else if p.filter_open {
                     p.filter.clear();
                     p.filter_open = false;
                     let cfg = self.cfg.clone();
@@ -1744,10 +1747,14 @@ impl App {
             let cfg = self.cfg.clone();
             let p = self.pane_mut();
             p.filter.pop();
-            if p.filter.is_empty() {
-                p.filter_open = false;
+            if p.sub_mode {
+                p.search_due = Some(Instant::now());
+            } else {
+                if p.filter.is_empty() {
+                    p.filter_open = false;
+                }
+                p.refresh(&cfg);
             }
-            p.refresh(&cfg);
         } else if k(alt, Key::ArrowUp) || k(none, Key::Backspace) {
             let c = ctx.clone();
             self.pane_mut().go_up(&c);
@@ -1783,7 +1790,7 @@ impl App {
             let ctx2 = ctx.clone();
             let chooser = self.chooser.is_some();
             let p = self.pane_mut();
-            if p.search.is_some() || p.flat {
+            if p.search.is_some() || p.flat || p.sub_mode {
                 p.set_search(None, &ctx2);
             } else if !p.filter.is_empty() {
                 p.filter.clear();
