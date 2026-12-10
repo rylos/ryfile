@@ -713,8 +713,8 @@ fn cmp_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, w: f32, title: &str,
                 }
             });
             ui.add_space(3.0);
-            ui.label(RichText::new(fsx::human(size)).size(12.5).color(pal.text));
-            ui.label(RichText::new(fsx::iso_date(mtime)).size(12.5).color(if newer { pal.ok } else { pal.text }));
+            ui.label(RichText::new(fsx::human(size)).font(widgets::tnum(12.5)).color(pal.text));
+            ui.label(RichText::new(fsx::iso_date(mtime)).font(widgets::tnum(12.5)).color(if newer { pal.ok } else { pal.text }));
         });
 }
 
