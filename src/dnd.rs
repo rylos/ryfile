@@ -2,9 +2,12 @@
 //! drop at all: objects of our own on its connection (as parent.rs), a thread listening to
 //! them, and `App::raw_input_hook` taking what they say.
 //!
-//! - Out: a drag is egui's own as long as it stays in the window. Once the pointer leaves with
-//!   the button down it is handed to the compositor (`wl_data_device.start_drag`), which takes
-//!   the pointer from egui: the button stays down for it until the drag ends. Only a copy is
+//! - Out: a drag of files is handed to the compositor as soon as it starts
+//!   (`wl_data_device.start_drag`), as Dolphin's and Folio's are: a window over ours (a floating
+//!   Telegram) takes it, though the pointer never leaves our rectangle. The compositor takes the
+//!   pointer from egui, the button stays down for it until the drag ends, and over our own
+//!   window the drag comes back as below. Files no other application can open (a server's)
+//!   stay egui's until the pointer leaves the window, and are refused there. Only a copy is
 //!   offered: no application may take the files away.
 //! - In: what the compositor says of a drag over the window becomes egui's pointer, with the
 //!   files as its payload; every place that takes a drag of ours takes these too. A drag of
@@ -160,9 +163,9 @@ impl Dnd {
         cancel
     }
 
-    /// After each frame: a drag of ours whose pointer has left the window (or is at its very
-    /// edge, all there is of "outside" for a window as large as the screen) goes out. An error
-    /// is a message for the user, given once for each drag.
+    /// After each frame: a drag of ours goes out at once. One that cannot is refused once its
+    /// pointer leaves the window (or is at its very edge, all there is of "outside" for a window
+    /// as large as the screen), with a message for the user, given once for each drag.
     pub fn leave(&mut self, ctx: &egui::Context, label: impl FnOnce(&[PathBuf]) -> Label) -> Result<(), &'static str> {
         let Some(link) = &self.link else { return Ok(()) };
         let Some(p) = DragAndDrop::payload::<DragPayload>(ctx) else {
@@ -170,10 +173,14 @@ impl Dnd {
             return Ok(());
         };
         let (down, pos, rect) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos(), i.viewport_rect()));
-        if self.out || self.external || self.refused || !down || pos.is_some_and(|p| rect.shrink(1.0).contains(p)) {
+        if self.out || self.external || self.refused || !down {
             return Ok(());
         }
         if let Err(e) = can_go_out(&p.paths, crate::bridge::available()) {
+            // inside the window it is a drag like any other
+            if pos.is_some_and(|p| rect.shrink(1.0).contains(p)) {
+                return Ok(());
+            }
             self.refused = true;
             return Err(e);
         }

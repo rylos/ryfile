@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Files dragged out are handed to the system as soon as the drag starts, as Dolphin does: a window over ryfile (Telegram) takes them, where before the pointer had to leave ryfile's window
+
 ## 0.8.18 (2026-12-10)
 
 - The filter box looks like SynoFile's: the same subfolder icon and colours, “Cerca in” names the folder itself, and the text sits in the middle of the box as the icons do (it was 3 px high)
