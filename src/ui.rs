@@ -39,7 +39,7 @@ pub const G_LIST: &str = "@list";
 pub const G_GRID: &str = "@grid";
 pub const G_COLUMNS: &str = "@columns";
 pub const G_FLAT: &str = "@layers";
-pub const G_SUBFOLDERS: &str = "@folder-search";
+pub const G_SUBFOLDERS: &str = "@subfolders";
 /// The pause in the typing after which the filter box searches the subfolders (SynoFile's)
 const SEARCH_PAUSE: Duration = Duration::from_millis(220);
 pub const G_SPLIT: &str = "@split";
@@ -704,27 +704,28 @@ impl App {
                     );
                     let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(if p.filter_open { 48.0 } else { 30.0 }, 0.0));
                     // lights the search of the subfolders (SynoFile's and rynas's toggle)
-                    let sr = Rect::from_center_size(Pos2::new(rect.right() - if p.filter_open { 35.0 } else { 15.0 }, rect.center().y), Vec2::splat(20.0));
+                    let sr = Rect::from_center_size(Pos2::new(rect.right() - if p.filter_open { 35.0 } else { 15.0 }, rect.center().y), Vec2::splat(22.0));
                     let can_search = p.can_search();
                     let sresp = ui
                         .interact(sr, id.with("subfolders"), if can_search { Sense::click() } else { Sense::hover() })
                         .on_hover_text(tr("Search all the subfolders: words in the name, or *.mkv"));
+                    // SynoFile's colours: lit on the soft accent, hovered on surface 3
                     if p.sub_mode {
-                        ui.painter().rect_filled(sr, CornerRadius::same(4), pal.accent.gamma_multiply(0.18));
+                        ui.painter().rect_filled(sr, CornerRadius::same(5), pal.accent_soft());
                     } else if sresp.hovered() && can_search {
-                        ui.painter().rect_filled(sr, CornerRadius::same(4), pal.surface3);
+                        ui.painter().rect_filled(sr, CornerRadius::same(5), pal.surface3);
                     }
                     crate::widgets::glyph(
                         ui.painter(),
                         sr.center(),
-                        14.0,
+                        15.0,
                         G_SUBFOLDERS,
-                        if p.sub_mode || sresp.hovered() && can_search {
+                        if p.sub_mode {
                             pal.accent
-                        } else if !can_search {
-                            pal.subtle
+                        } else if sresp.hovered() && can_search {
+                            pal.text
                         } else {
-                            pal.muted
+                            pal.subtle
                         },
                     );
                     if sresp.clicked() {
@@ -742,15 +743,23 @@ impl App {
                         }
                     }
                     if p.filter_open {
+                        // the search names the folder itself, as SynoFile's does ("Cerca in home")
+                        let hint = if p.sub_mode {
+                            let name = p.dir().and_then(|d| d.file_name()).map_or_else(|| p.loc.title(), |n| n.to_string_lossy().into_owned());
+                            trf("Search in {}", &[&name])
+                        } else {
+                            tr("Filter").to_owned()
+                        };
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
                         let edit = egui::TextEdit::singleline(&mut p.filter)
                             .id(id)
                             .frame(egui::Frame::NONE)
-                            .margin(Vec2::new(0.0, 2.0))
-                            .hint_text(crate::widgets::placeholder(
-                                &pal,
-                                &if p.sub_mode { trf("Search in {}", &[&p.loc.title()]) } else { tr("Filter").to_owned() },
-                            ))
+                            .margin(Vec2::ZERO)
+                            .hint_text(crate::widgets::placeholder(&pal, &hint))
+                            // the whole height of the box, the text in its middle: as the
+                            // closed box's label and the icons on both sides
+                            .min_size(text_rect.size())
+                            .align(Align2::LEFT_CENTER)
                             .desired_width(text_rect.width())
                             .font(FontId::proportional(14.0));
                         let r = child.add(edit);

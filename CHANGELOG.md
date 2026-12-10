@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The filter box looks like SynoFile's: the same subfolder icon and colours, “Cerca in” names the folder itself, and the text sits in the middle of the box as the icons do (it was 3 px high)
+
 ## 0.8.17 (2026-12-10)
 
 - The filter box has an icon that lights the search of the subfolders, as in SynoFile and rynas: lit, what is typed is searched for after a short pause (Enter at once), and Esc puts it out; it was only Enter. The text of the box no longer moves when the cursor is in it

@@ -27,8 +27,8 @@ pub static ICONS: &[(&str, &str)] = &[
     ("search", r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>"#),
     ("filter", r#"<path d="M3 5h18l-7 8v6l-4 2v-8z"/>"#),
     (
-        "folder-search",
-        r#"<path d="M10.7 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v4.1"/><circle cx="17" cy="17" r="3"/><path d="m21 21-1.5-1.5"/>"#,
+        "subfolders",
+        r#"<path d="M5 3v13a2 2 0 0 0 2 2h5"/><path d="M5 7h7"/><rect x="13" y="4" width="8" height="6" rx="1.5"/><rect x="13" y="15" width="8" height="6" rx="1.5"/>"#,
     ),
     (
         "settings",
