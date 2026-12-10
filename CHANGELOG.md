@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.17 (2026-12-10)
 
 - The filter box has an icon that lights the search of the subfolders, as in SynoFile and rynas: lit, what is typed is searched for after a short pause (Enter at once), and Esc puts it out; it was only Enter. The text of the box no longer moves when the cursor is in it
 - The speed limit menu of a transfer is as wide as its longest choice: “Nessun limite” was cut
