@@ -779,6 +779,10 @@ impl App {
                                 p.cursor = 0;
                             }
                         }
+                        // an empty box closes when the focus leaves it, unless for its own icons
+                        if r.lost_focus() && p.filter.is_empty() && !p.sub_mode && !ui.rect_contains_pointer(rect) {
+                            p.filter_open = false;
+                        }
                         // Enter searches the subfolders at once, lighting the icon
                         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !p.filter.trim().is_empty() && p.can_search() {
                             if p.sub_mode {

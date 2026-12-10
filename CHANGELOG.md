@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The filter box looks like SynoFile's: the same subfolder icon and colours, “Cerca in” names the folder itself, and the text sits in the middle of the box as the icons do (it was 3 px high)
+- An empty filter box closes when you click elsewhere, instead of keeping its cross
 
 ## 0.8.17 (2026-12-10)
 
