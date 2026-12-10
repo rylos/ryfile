@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.20 (2026-12-10)
 
 - The numbers of a transfer (percentage, data, speed, the panel's card, the chart's tip) have digits all as wide, as rynas's `tabular-nums`: they no longer shake while they change
 
