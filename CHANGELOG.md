@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.19 (2026-12-10)
 
 - Files dragged out are handed to the system as soon as the drag starts, as Dolphin does: a window over ryfile (Telegram) takes them, where before the pointer had to leave ryfile's window
 
