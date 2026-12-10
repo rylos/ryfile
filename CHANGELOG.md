@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The chart of a transfer moves at 30 frames a second, not at the screen's rate: on a 144 Hz screen the window was drawn again 144 times a second, half a core for the whole copy
+
 ## 0.8.20 (2026-12-10)
 
 - The numbers of a transfer (percentage, data, speed, the panel's card, the chart's tip) have digits all as wide, as rynas's `tabular-nums`: they no longer shake while they change

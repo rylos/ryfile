@@ -727,6 +727,9 @@ fn last_sample(p: &Progress) -> u64 {
 /// While no sample comes (a stalled copy), the texts are worked out again this often (ms).
 const TEXTS_AT_LEAST: f64 = 1000.0;
 
+/// How often the chart moves while its head walks or its scale glides: 30 frames a second.
+const GLIDE_FRAME: Duration = Duration::from_millis(33);
+
 /// A transfer's card in the drawer (`.jcard`); true when clicked.
 fn job_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, j: &Job) -> bool {
     let p = j.snapshot();
@@ -1156,9 +1159,11 @@ fn chart(ui: &mut egui::Ui, view: &mut JobView, p: &Progress, st: &Stats, active
         painter.rect(tip, CornerRadius::same(6), pal.surface3, Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
         painter.galley(tip.min + Vec2::new(8.0, 4.0), g, pal.text);
     }
-    // the head walking to the newest sample, the scale gliding: drawn again at the next frame
+    // the head walking to the newest sample, the scale gliding: drawn again soon, at 30 frames
+    // a second (smooth enough for a chart; at the screen's rate, 144 Hz, the whole window was
+    // drawn again 144 times a second, half a core for the duration of a copy)
     if gliding || view.y_moving {
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(GLIDE_FRAME);
     }
     view.curve = pts;
     toggled
