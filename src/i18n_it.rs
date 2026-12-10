@@ -31,7 +31,7 @@ pub static IT: &[(&str, &str)] = &[
     ("Grid (Ctrl+2)", "Griglia (Ctrl+2)"),
     ("List (Ctrl+1)", "Elenco (Ctrl+1)"),
     ("Filter (Ctrl+F) · Enter searches the subfolders", "Filtro (Ctrl+F) · Invio cerca nelle sottocartelle"),
-    ("Filter · ⏎ search", "Filtro · ⏎ cerca"),
+    ("Search all the subfolders (Enter)", "Cerca in tutte le sottocartelle (Invio)"),
     ("Trash", "Cestino"),
     ("all files", "tutti i file"),
     ("Home", "Home"),

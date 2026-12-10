@@ -39,6 +39,7 @@ pub const G_LIST: &str = "@list";
 pub const G_GRID: &str = "@grid";
 pub const G_COLUMNS: &str = "@columns";
 pub const G_FLAT: &str = "@layers";
+pub const G_SUBFOLDERS: &str = "@folder-search";
 pub const G_SPLIT: &str = "@split";
 pub const G_INFO: &str = "@info";
 pub const G_MENU: &str = "@more";
@@ -699,13 +700,45 @@ impl App {
                         "@filter",
                         if focused_box { pal.text } else { pal.muted },
                     );
-                    let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(if p.filter_open { 24.0 } else { 6.0 }, 0.0));
+                    let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(if p.filter_open { 48.0 } else { 30.0 }, 0.0));
+                    // searches the subfolders for the typed text, as Enter does
+                    let sr = Rect::from_center_size(Pos2::new(rect.right() - if p.filter_open { 35.0 } else { 15.0 }, rect.center().y), Vec2::splat(20.0));
+                    let can_search = p.loc != Loc::Trash;
+                    let sresp = ui
+                        .interact(sr, id.with("subfolders"), if can_search { Sense::click() } else { Sense::hover() })
+                        .on_hover_text(tr("Search all the subfolders (Enter)"));
+                    if sresp.hovered() && can_search {
+                        ui.painter().rect_filled(sr, CornerRadius::same(4), pal.surface3);
+                    }
+                    crate::widgets::glyph(
+                        ui.painter(),
+                        sr.center(),
+                        14.0,
+                        G_SUBFOLDERS,
+                        if !can_search {
+                            pal.subtle
+                        } else if sresp.hovered() {
+                            pal.accent
+                        } else {
+                            pal.muted
+                        },
+                    );
+                    if sresp.clicked() {
+                        let q = p.filter.clone();
+                        if p.filter_open && !q.trim().is_empty() {
+                            p.set_search(Some(q), &ctx);
+                        } else {
+                            p.filter_open = true;
+                            p.filter_focus = true;
+                        }
+                    }
                     if p.filter_open {
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
                         let edit = egui::TextEdit::singleline(&mut p.filter)
                             .id(id)
                             .frame(egui::Frame::NONE)
-                            .hint_text(crate::widgets::placeholder(&pal, tr("Filter · ⏎ search")))
+                            .margin(Vec2::new(0.0, 2.0))
+                            .hint_text(crate::widgets::placeholder(&pal, tr("Filter")))
                             .desired_width(text_rect.width())
                             .font(FontId::proportional(14.0));
                         let r = child.add(edit);

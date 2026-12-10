@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The filter box shows the search of the subfolders as a small icon next to the cross, with a tooltip (it was only Enter); its text no longer moves when the cursor is in it
 - The speed limit menu of a transfer is as wide as its longest choice: “Nessun limite” was cut
   short
 
