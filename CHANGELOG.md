@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.23 (2026-12-16)
 
 - Ctrl+V with an image on the clipboard (a screenshot, an image copied in a browser) saves it as a file in the folder, with the extension of its type (PNG, JPEG, WebP…): its name is asked first. On a server too (Wayland)
 - The Owner column shows user:group, the group dimmer; in a narrow column the user alone, then cut short with “…”
