@@ -2004,6 +2004,18 @@ impl App {
                     self.cfg.save();
                 }
                 Event::ColDone => self.cfg.save(),
+                Event::ColToggle(key) => {
+                    let c = &mut self.cfg;
+                    let on = match key {
+                        "perms" => &mut c.col_perms,
+                        "owner" => &mut c.col_owner,
+                        "size" => &mut c.col_size,
+                        "kind" => &mut c.col_kind,
+                        _ => &mut c.col_modified,
+                    };
+                    *on = !*on;
+                    self.cfg.save();
+                }
                 Event::Open(p) => {
                     self.tabs[tab].focus = side;
                     self.open_path(&p);

@@ -102,6 +102,8 @@ pub enum Event {
     ColReset(&'static str),
     /// the edge released: the widths are saved
     ColDone,
+    /// a column shown or hidden from the header's menu, by `Col::key`
+    ColToggle(&'static str),
 }
 
 enum LoadMsg {
@@ -1174,6 +1176,7 @@ impl Pane {
         cells.push((name_r, "Name", Some(SortKey::Name), Align2::LEFT_CENTER));
         for (r, label, key, align) in cells {
             let resp = ui.interact(r, ui.scope_id().with(("hdr", label)), Sense::click());
+            column_menu(&resp, dc, events);
             let active = key == Some(self.sort);
             let color = if resp.hovered() && key.is_some() { dc.pal.text } else { dc.pal.subtle };
             // the English label is the id of the header cell: translated only here
@@ -1207,6 +1210,7 @@ impl Pane {
             let ex = r.left() - 5.0;
             let grip = Rect::from_min_max(Pos2::new(ex - 5.0, r.top()), Pos2::new(ex + 5.0, r.bottom()));
             let resp = ui.interact(grip, ui.scope_id().with(("hdr-edge", c.key())), Sense::click_and_drag());
+            column_menu(&resp, dc, events);
             let lit = resp.hovered() || resp.dragged();
             if lit {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -1644,6 +1648,23 @@ fn fit_widths(v: &mut [(Col, f32)], chosen: &std::collections::BTreeMap<String, 
     for ((_, w), extra) in v.iter_mut().zip(extra) {
         *w += extra * k;
     }
+}
+
+/// The header's menu (right click): the columns to show, as in Settings.
+fn column_menu(resp: &egui::Response, dc: &DrawCtx, events: &mut Vec<Event>) {
+    resp.context_menu(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let c = dc.cfg;
+        for (col, on) in
+            [(Col::Perms, c.col_perms), (Col::Owner, c.col_owner), (Col::Size, c.col_size), (Col::Kind, c.col_kind), (Col::Modified, c.col_modified)]
+        {
+            let (label, _, _) = col.head();
+            if crate::widgets::menu_row(ui, dc.pal, if on { "@check" } else { "" }, tr(label), "", false).clicked() {
+                events.push(Event::ColToggle(col.key()));
+                ui.close();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
