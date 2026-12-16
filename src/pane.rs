@@ -1137,7 +1137,7 @@ impl Pane {
             v.push((Col::Perms, 92.0));
         }
         if cfg.col_owner && !remote {
-            v.push((Col::Owner, 84.0));
+            v.push((Col::Owner, 130.0));
         }
         if cfg.col_size {
             v.push((Col::Size, 66.0));
@@ -1395,8 +1395,11 @@ impl Pane {
                     }
                 }
                 Col::Owner => {
-                    let col = if e.uid == fsx::my_uid() { pal.t_yellow } else { pal.subtle };
-                    painter.text(r.left_center(), Align2::LEFT_CENTER, fsx::user_name(e.uid), small.clone(), col);
+                    // user:group, the group dimmer
+                    let col = if e.uid == fsx::my_uid() { pal.t_yellow } else { pal.muted };
+                    let u = painter.text(r.left_center(), Align2::LEFT_CENTER, fsx::user_name(e.uid), small.clone(), col);
+                    let g = format!(":{}", fsx::group_name(e.gid));
+                    painter.text(Pos2::new(u.right(), r.center().y), Align2::LEFT_CENTER, g, small.clone(), pal.subtle);
                 }
                 Col::Size => {
                     if let Some((b, partial)) = self.dir_sizes.get(&e.path).filter(|_| e.is_dir_like()) {
