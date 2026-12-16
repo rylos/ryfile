@@ -52,6 +52,13 @@ pub enum Dialog {
         file: bool,
         fresh: bool,
     },
+    /// an image on the clipboard saved as a file: its name asked first
+    PasteImage {
+        dir: PathBuf,
+        name: String,
+        fresh: bool,
+        bytes: Vec<u8>,
+    },
     ConfirmDelete {
         paths: Vec<PathBuf>,
     },
@@ -211,6 +218,9 @@ pub struct App {
     pub quitting: bool,
     /// paths of an external clipboard offer already pasted (cut) or cancelled
     pub spent_clip: Option<Vec<PathBuf>>,
+    /// the image on the system clipboard when ryfile copied a server's items: older than
+    /// them, it does not take their place at the paste
+    pub spent_image: Option<u64>,
     pub pane_rects: Vec<(usize, egui::Rect)>,
     pub side_rx: Option<std::sync::mpsc::Receiver<SideInfo>>,
     pub side_busy: bool,
@@ -324,6 +334,7 @@ impl App {
             confirm_quit: false,
             quitting: false,
             spent_clip: None,
+            spent_image: None,
             pane_rects: Vec::new(),
             side_rx: None,
             side_busy: false,
@@ -727,6 +738,7 @@ impl App {
             // a server's items (and an archive's) are ryfile's alone: what the system clipboard holds now must
             // not take their place at the paste
             self.spent_clip = crate::clip::files().map(|(p, _)| p);
+            self.spent_image = crate::clip::image().map(|(b, _)| image_key(&b));
             if !crate::clip::wayland() {
                 // X11: egui-winit turns Ctrl+V into a paste only when the clipboard holds
                 // text; the paths as text (not file:// URIs: nothing to read there) keep it so
@@ -782,7 +794,16 @@ impl App {
         let Some(dest) = into.or_else(|| self.pane().dir().map(Path::to_path_buf)) else { return };
         // what another application put on the clipboard wins over an older copy of ours
         let mut clip = self.clip.clone();
-        if let Some((paths, cut)) = crate::clip::files() {
+        let files = crate::clip::files();
+        // an image another application copied (a screenshot) becomes a file, its name asked
+        if files.is_none()
+            && let Some((bytes, ext)) = crate::clip::image()
+            && self.spent_image != Some(image_key(&bytes))
+        {
+            self.paste_image(dest, bytes, ext);
+            return;
+        }
+        if let Some((paths, cut)) = files {
             let ours = clip.as_ref().map(|c| c.paths == paths).unwrap_or(false);
             // a cut already pasted, or one cancelled with Esc, is not pasted again
             let spent = self.spent_clip.as_ref() == Some(&paths);
@@ -812,6 +833,43 @@ impl App {
             self.spent_clip = Some(c.paths.clone());
             self.clip = None;
             self.cut_set.clear();
+        }
+    }
+
+    fn paste_image(&mut self, dir: PathBuf, bytes: Vec<u8>, ext: &str) {
+        if crate::arcfs::in_archive(&dir) {
+            self.toast(crate::arcfs::read_only_text(), false);
+            return;
+        }
+        let stem = tr("Pasted image");
+        let name = (1..1000)
+            .map(|n| if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") })
+            .find(|n| crate::vfs::stat(&dir.join(n)).is_err())
+            .unwrap_or_else(|| format!("{stem}.{ext}"));
+        self.dialog = Dialog::PasteImage { dir, name, fresh: true, bytes };
+    }
+
+    pub fn save_image(&mut self, dir: PathBuf, name: String, bytes: &[u8]) {
+        let name = name.trim().to_string();
+        if name.is_empty() || name.contains('/') {
+            self.toast(tr("Not a valid name"), true);
+            return;
+        }
+        let path = dir.join(&name);
+        let remote = crate::vfs::is_remote(&path);
+        if remote && let Err(e) = crate::conns::valid_name(&name) {
+            self.toast(e, true);
+            return;
+        }
+        match crate::vfs::write_new(&path, bytes) {
+            Ok(()) => {
+                if !remote {
+                    self.undo.push(Undo::Created(vec![path.clone()]));
+                }
+                self.pane_mut().select_after = Some(vec![path]);
+                self.reload_remote();
+            }
+            Err(e) => self.toast(trf("Cannot create “{}”: {}", &[&name, &crate::vfs::describe(&e)]), true),
         }
     }
 
@@ -2413,6 +2471,14 @@ impl App {
             self.info_first = self.cfg.sidebar.then_some(false);
         }
     }
+}
+
+/// Tells one clipboard image from another.
+fn image_key(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
 }
 
 #[cfg(test)]

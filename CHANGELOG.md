@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Ctrl+V with an image on the clipboard (a screenshot, an image copied in a browser) saves it as a file in the folder, with the extension of its type (PNG, JPEG, WebP…): its name is asked first. On a server too (Wayland)
+
 ## 0.8.22 (2026-12-10)
 
 - Deleting files in the trash (Delete) no longer closes ryfile: the new, shorter list was read with the rows of the old one

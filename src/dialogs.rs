@@ -154,6 +154,7 @@ pub const G_ARCHIVE: &str = "@archive";
 pub const G_FILTER: &str = "@filter";
 pub const G_SERVER: &str = "@server";
 pub const G_COPY: &str = "@copy";
+pub const G_PASTE: &str = "@paste";
 pub const G_MOVE: &str = "@move";
 pub const G_OPEN_WITH: &str = "@external";
 pub const G_RENAME: &str = "@rename";
@@ -195,7 +196,7 @@ impl App {
         let mut done = Done::Keep;
         let width = match &dialog {
             Dialog::BatchRename(_) => widgets::DLG_WIDE,
-            Dialog::OpenWith { .. } | Dialog::NewFolder { .. } | Dialog::SelectPattern { .. } => 480.0,
+            Dialog::OpenWith { .. } | Dialog::NewFolder { .. } | Dialog::PasteImage { .. } | Dialog::SelectPattern { .. } => 480.0,
             _ => widgets::DLG_W,
         };
         let modal = widgets::modal(ctx, egui::Id::unique("dialog"), &pal, width, |ui| {
@@ -222,6 +223,32 @@ impl App {
                             if widgets::button(ui, &pal, tr("Create"), Btn::Primary).clicked() || ok {
                                 let (d, n, f) = (dir.clone(), name.clone(), *file);
                                 self.create(d, n, f);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
+                Dialog::PasteImage { dir, name, fresh, bytes } => {
+                    widgets::head(ui, &pal, G_PASTE, tr("Paste image"), Tone::Accent);
+                    let ok = widgets::body(ui, |ui| {
+                        let kind = crate::fsx::split_ext(name).1.trim_start_matches('.').to_uppercase();
+                        widgets::para(ui, &pal, &trf("{} image, {}: it is saved as a file here.", &[&kind, &crate::fsx::human(bytes.len() as u64)]));
+                        ui.add_space(8.0);
+                        widgets::field(ui, &pal, tr("Name"), |ui| {
+                            let r = name_field(ui, &pal, name, fresh, true, "");
+                            r.lost_focus() && enter(ui)
+                        })
+                    });
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::button(ui, &pal, tr("Save"), Btn::Primary).clicked() || ok {
+                                let (d, n) = (dir.clone(), name.clone());
+                                self.save_image(d, n, bytes);
                                 done = Done::Close;
                             }
                             if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
@@ -842,6 +869,7 @@ impl App {
         let typed = matches!(
             dialog,
             Dialog::NewFolder { .. }
+                | Dialog::PasteImage { .. }
                 | Dialog::Compress { .. }
                 | Dialog::CopyTo { .. }
                 | Dialog::BatchRename(_)

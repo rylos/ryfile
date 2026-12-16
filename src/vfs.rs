@@ -230,14 +230,28 @@ pub fn mkdir(path: &Path) -> io::Result<()> {
 
 /// An empty new file; fails when the name is taken.
 pub fn create_file(path: &Path) -> io::Result<()> {
+    write_new(path, &[])
+}
+
+/// A new file holding `data`; fails when the name is taken.
+pub fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
     match split(path) {
         Some((id, parts)) => with(&id, |fs| {
             if fs.stat(&parts).is_ok() {
                 return Err(io::Error::from_raw_os_error(libc::EEXIST));
             }
-            fs.writer(&parts, None)?.finish()
+            let mut w = fs.writer(&parts, None)?;
+            w.write_all(data)?;
+            w.finish()
         }),
-        None => std::fs::OpenOptions::new().write(true).create_new(true).open(path).map(|_| ()),
+        None => {
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+            // half a file is not left behind
+            f.write_all(data).inspect_err(|_| {
+                let _ = std::fs::remove_file(path);
+            })
+        }
     }
 }
 
@@ -377,4 +391,20 @@ pub fn start_of(id: &str) -> io::Result<PathBuf> {
         *pool().conns.write().unwrap() = all;
     }
     Ok(crate::conns::join(id, &home))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_file_never_takes_a_used_name() {
+        let dir = std::env::temp_dir().join(format!("ryfile-vfs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("Pasted image.png");
+        write_new(&p, b"\x89PNG one").unwrap();
+        assert_eq!(write_new(&p, b"two").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&p).unwrap(), b"\x89PNG one");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

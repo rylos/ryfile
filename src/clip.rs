@@ -101,6 +101,36 @@ pub fn text() -> Option<String> {
     Some(s.replace("\r\n", "\n"))
 }
 
+/// The image types an application may put on the clipboard, best first, with their extension.
+const IMAGE_TYPES: &[(&str, &str)] = &[
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/webp", "webp"),
+    ("image/avif", "avif"),
+    ("image/gif", "gif"),
+    ("image/bmp", "bmp"),
+    ("image/tiff", "tiff"),
+    ("image/svg+xml", "svg"),
+];
+
+/// An image another application put on the clipboard (a screenshot, an image copied in a
+/// browser): its bytes and the extension of its type. The caller asks for files first.
+pub fn image() -> Option<(Vec<u8>, &'static str)> {
+    if !wayland() {
+        return None;
+    }
+    use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents, get_mime_types};
+    let types = get_mime_types(ClipboardType::Regular, Seat::Unspecified).ok()?;
+    let &(mime, ext) = IMAGE_TYPES.iter().find(|(m, _)| types.contains(*m))?;
+    let (mut pipe, got) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Specific(mime)).ok()?;
+    if got != mime {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).ok()?;
+    (!bytes.is_empty()).then_some((bytes, ext))
+}
+
 /// Files another application put on the clipboard: the paths and whether they were cut.
 pub fn files() -> Option<(Vec<PathBuf>, bool)> {
     if !wayland() {
