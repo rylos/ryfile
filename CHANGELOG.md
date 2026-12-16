@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Ctrl+V with an image on the clipboard (a screenshot, an image copied in a browser) saves it as a file in the folder, with the extension of its type (PNG, JPEG, WebP…): its name is asked first. On a server too (Wayland)
-- The Owner column shows user:group, the group dimmer
+- The Owner column shows user:group, the group dimmer; in a narrow column the user alone, then cut short with “…”
+- A narrow pane first makes the Owner and Kind columns narrower, then hides the columns starting from Kind (the icon already tells it): the owner stays longer
 - A right click on the list's header shows or hides the columns, as in Settings
 
 ## 0.8.22 (2026-12-10)

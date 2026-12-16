@@ -1110,15 +1110,26 @@ impl Pane {
     /// The columns shown in a pane `width` wide, with their widths.
     fn columns(&self, ui: &egui::Ui, cfg: &Config, width: f32) -> Vec<(Col, f32)> {
         let mut v = self.all_columns(cfg);
-        for (c, w) in &mut v {
-            // never narrower than its title, and the arrow of the sort next to it
+        // never narrower than its title, and the arrow of the sort next to it
+        let title = |c: Col| {
             let (label, key, _) = c.head();
-            let title = crate::widgets::caps(ui, tr(label), 11.0, 0.05, Color32::WHITE, false).size().x;
-            *w = w.max((title + if key.is_some() { 14.0 } else { 0.0 }).ceil());
+            let t = crate::widgets::caps(ui, tr(label), 11.0, 0.05, Color32::WHITE, false).size().x;
+            (t + if key.is_some() { 14.0 } else { 0.0 }).ceil()
+        };
+        for (c, w) in &mut v {
+            *w = w.max(title(*c));
         }
-        // a narrow pane keeps the name readable: columns go, the least useful first
-        for drop in [Col::Owner, Col::Kind, Col::Perms, Col::Modified, Col::Size] {
-            if width - cols_need(&v) >= (width * 0.4).max(150.0) {
+        // a narrow pane keeps the name readable: the columns that can say less get narrower
+        // first (the owner without its group, the kind cut short), then they go, the least
+        // useful first (the icon already tells the kind, as in Folio)
+        let roomy = |v: &[(Col, f32)]| width - cols_need(v) >= (width * 0.4).max(150.0);
+        if !roomy(&v) {
+            for (c, w) in &mut v {
+                *w = w.min(c.compact().max(title(*c)));
+            }
+        }
+        for drop in [Col::Kind, Col::Perms, Col::Owner, Col::Modified, Col::Size] {
+            if roomy(&v) {
                 break;
             }
             v.retain(|(c, _)| *c != drop);
@@ -1399,11 +1410,20 @@ impl Pane {
                     }
                 }
                 Col::Owner => {
-                    // user:group, the group dimmer
+                    // user:group, the group dimmer; in a narrow column the user alone, then cut
+                    // short with "…" (Dolphin)
                     let col = if e.uid == fsx::my_uid() { pal.t_yellow } else { pal.muted };
-                    let u = painter.text(r.left_center(), Align2::LEFT_CENTER, fsx::user_name(e.uid), small.clone(), col);
-                    let g = format!(":{}", fsx::group_name(e.gid));
-                    painter.text(Pos2::new(u.right(), r.center().y), Align2::LEFT_CENTER, g, small.clone(), pal.subtle);
+                    let user = painter.layout_no_wrap(fsx::user_name(e.uid), small.clone(), col);
+                    let group = painter.layout_no_wrap(format!(":{}", fsx::group_name(e.gid)), small.clone(), pal.subtle);
+                    let y = r.center().y - user.size().y / 2.0;
+                    if user.size().x + group.size().x <= r.width() {
+                        let gx = r.left() + user.size().x;
+                        painter.galley(Pos2::new(r.left(), y), user, col);
+                        painter.galley(Pos2::new(gx, y), group, pal.subtle);
+                    } else {
+                        let g = elided(&painter, fsx::user_name(e.uid), small.clone(), col, r.width());
+                        painter.galley(Pos2::new(r.left(), y), g, col);
+                    }
                 }
                 Col::Size => {
                     if let Some((b, partial)) = self.dir_sizes.get(&e.path).filter(|_| e.is_dir_like()) {
@@ -1420,7 +1440,8 @@ impl Pane {
                     }
                 }
                 Col::Kind => {
-                    painter.text(r.left_center(), Align2::LEFT_CENTER, icons::kind_label(e), FontId::proportional(col_px - 0.5), pal.subtle);
+                    let g = elided(&painter, icons::kind_label(e).to_string(), FontId::proportional(col_px - 0.5), pal.subtle, r.width());
+                    painter.galley(Pos2::new(r.left(), r.center().y - g.size().y / 2.0), g, pal.subtle);
                 }
                 Col::Modified => {
                     let text = match &e.trash {
@@ -1610,6 +1631,17 @@ impl Col {
     }
 
     /// A size cut short would read as another one: it keeps the room for its digits.
+    /// The width it shrinks to in a narrow pane before it goes.
+    fn compact(self) -> f32 {
+        match self {
+            Col::Owner => 72.0,
+            Col::Kind => 90.0,
+            Col::Perms => 92.0,
+            Col::Size => 66.0,
+            Col::Modified => f32::INFINITY,
+        }
+    }
+
     fn min_width(self) -> f32 {
         if self == Col::Size { 60.0 } else { 36.0 }
     }
@@ -1620,6 +1652,13 @@ impl Col {
 /// in a narrow pane.
 fn gutter(width: f32) -> f32 {
     if width < 480.0 { 12.0 } else { 24.0 }
+}
+
+/// `text` on one line, cut short with "…" past `width`.
+fn elided(painter: &egui::Painter, text: String, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    painter.layout_job(job)
 }
 
 /// What the name keeps, its icon included, however wide the columns are made.
