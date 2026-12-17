@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.8.24 (2026-12-17)
 
 - Quick look shows PDFs: every page, drawn by poppler as it comes into view, Ctrl+wheel and + − 0 zoom, the page in view at the bottom; the thumbnails and the info panel show the first page (needs poppler: pdftoppm, pdfinfo)
 - Quick look on text: the mouse selects what is under it after scrolling (it was off by the lines scrolled)
-
+- Quick look on videos: the audio track and the subtitles to choose (buttons by the volume, # and V), Italian then English first
+- Batch rename: presets of its own (photos by date taken, music, numbers and dates before the name, spaces and underscores, brackets, case); a find or replace holding only spaces says so
+- The info panel's button says what it does: Play for videos and songs, View for pictures, Preview for the rest
+- Number fields are typed in, with the text cursor (no more dragging to change them)
+- The closed filter box in a narrow bar shows its funnel alone, not under the subfolders toggle
 - Commands in the filter box, as in Directory Opus: `>command` runs it in the folder (Enter in a terminal, Shift+Enter silently, with its exit status told), `]name` lists favorites, recent folders and subfolders to jump to (arrows, Enter), `/pattern/` filters with a regular expression (the box turns red when it is not valid), `*.mkv` with a glob, `=2*(3+4)` works out a sum (Enter copies it). Ctrl+Enter selects what the filter matches. Typing `>`, `]` or `=` in the list opens the box with it; the box's icon tells all this on hover
 - Navigation lock (Ctrl+Shift+L, the lock in the toolbar of two panes, the menu), as in Directory Opus: the other pane follows into the same-named subfolder, up, back and forward, on servers too; where the folder is missing it stays and says so in its path bar. Folder pairs in Settings (e.g. `~/dev/app` ↔ a server's backup of it): “Open the paired folder” takes the other pane to the same place under the other side, by itself while the lock is on. The lock is kept per tab in the session
 - More list columns, off by default (the header's right-click menu, Settings): Created, Accessed, Dimensions (pictures and videos), Duration (songs and videos), read in the background, and Git (M modified, A added, ? untracked, I ignored, from one `git status` per folder). Sortable by the dates, pixels and length
