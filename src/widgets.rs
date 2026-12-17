@@ -721,7 +721,12 @@ pub fn number<N: egui::emath::Numeric>(ui: &mut egui::Ui, pal: &Palette, value: 
         v.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent);
         v.selection.stroke = Stroke::new(1.0, pal.accent);
         ui.spacing_mut().button_padding = Vec2::new(6.0, 4.0);
-        ui.add_sized([width, 28.0], egui::DragValue::new(value).range(range))
+        // a field to type in, not dragged: no ↔ cursor, the text one
+        let r = ui.add_sized([width, 28.0], egui::DragValue::new(value).range(range).speed(0.0));
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        r
     })
     .inner
 }
