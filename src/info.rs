@@ -530,9 +530,7 @@ impl App {
                             ("@eye", tr("Preview"))
                         };
                         if !e.is_dir_like()
-                            && crate::widgets::btn(ui, &pal, Some(look_g), look_l, crate::widgets::Btn::Normal, true, true)
-                                .on_hover_text(tr("Space"))
-                                .clicked()
+                            && crate::widgets::btn(ui, &pal, Some(look_g), look_l, crate::widgets::Btn::Normal, true, true).on_hover_text(tr("Space")).clicked()
                         {
                             act = Some(InfoAct::Preview(e.path.clone()));
                         }
