@@ -4534,6 +4534,7 @@ dependencies = [
  "image",
  "libc",
  "md-5 0.10.6",
+ "memchr",
  "nom-exif",
  "notify",
  "nusb",

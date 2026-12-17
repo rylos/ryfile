@@ -59,6 +59,7 @@ mod recent;
 #[allow(dead_code)]
 mod remote;
 mod rename;
+mod search;
 mod settings;
 mod sidebar;
 mod sideorder;

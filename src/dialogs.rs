@@ -27,6 +27,20 @@ pub struct ConnForm {
     pub focus: bool,
 }
 
+/// The form of the advanced search (Ctrl+Alt+F), in the folder `root`.
+pub struct AdvForm {
+    pub c: crate::search::Criteria,
+    pub root: PathBuf,
+    /// a server or an archive: no text search there
+    pub remote: bool,
+    /// the saved search picked in the list, and the name to save under
+    pub picked: String,
+    pub save_name: String,
+    pub error: Option<String>,
+    /// the name field takes the keyboard on the next frame
+    pub focus: bool,
+}
+
 impl ConnForm {
     pub fn new(c: Option<crate::conns::Conn>) -> Self {
         let editing = c.is_some();
@@ -160,6 +174,7 @@ pub const G_OPEN_WITH: &str = "@external";
 pub const G_RENAME: &str = "@rename";
 pub const G_SHIELD: &str = "@shield";
 pub const G_ALERT: &str = "@alert";
+pub const G_SEARCH: &str = "@search";
 
 /// The name field of a dialog, focused on opening with the name (or its stem) selected.
 fn name_field(ui: &mut egui::Ui, pal: &crate::theme::Palette, text: &mut String, fresh: &mut bool, select_stem: bool, hint: &str) -> egui::Response {
@@ -680,6 +695,11 @@ impl App {
                         done = Done::Close;
                     }
                 }
+                Dialog::AdvSearch(f) => {
+                    if self.adv_form(ui, f) {
+                        done = Done::Close;
+                    }
+                }
                 Dialog::CopyTo { op, paths, dest, verify, fresh } => {
                     let copy = *op == Op::Copy;
                     widgets::head(ui, &pal, if copy { G_COPY } else { G_MOVE }, if copy { tr("Copy to") } else { tr("Move to") }, Tone::Accent);
@@ -1045,6 +1065,7 @@ impl App {
                 | Dialog::BatchRename(_)
                 | Dialog::SelectPattern { .. }
                 | Dialog::Connect(_)
+                | Dialog::AdvSearch(_)
                 | Dialog::RenameFavorite { .. }
                 | Dialog::RenameSection { .. }
                 | Dialog::Describe { .. }
@@ -1062,6 +1083,199 @@ impl App {
                 self.dialog = dialog;
             }
         }
+    }
+
+    /// Opens the advanced search for the folder of the pane, with the last criteria (or
+    /// what is in the filter box as the name).
+    pub fn open_adv_search(&mut self) {
+        let p = self.pane();
+        if !p.can_search() {
+            return;
+        }
+        let Some(root) = p.dir().map(|d| d.to_path_buf()) else { return };
+        let remote = crate::vfs::is_remote(&root) || crate::arcfs::in_archive(&root);
+        let mut c = self.adv_last.clone();
+        if !p.filter.trim().is_empty() && p.adv.is_none() {
+            c.name = p.filter.trim().to_string();
+        }
+        self.dialog = Dialog::AdvSearch(Box::new(AdvForm { c, root, remote, picked: String::new(), save_name: String::new(), error: None, focus: true }));
+    }
+
+    /// The advanced search's form: name, text inside, size, date, type, folders to skip;
+    /// the saved searches above, saving on the left of the foot. True when it closes.
+    fn adv_form(&mut self, ui: &mut egui::Ui, f: &mut AdvForm) -> bool {
+        use crate::search::{DateRange, KindFilter, NameMode};
+        let pal = self.pal;
+        let mut close = false;
+        let folder = f.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| crate::vfs::display(&f.root));
+        widgets::head(ui, &pal, G_SEARCH, &trf("Search in {}", &[&folder]), Tone::Accent);
+        let mut go = false;
+        widgets::body(ui, |ui| {
+            if !self.cfg.saved_searches.is_empty() {
+                widgets::field(ui, &pal, tr("Saved searches"), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let mut opts: Vec<(String, &str)> = vec![(String::new(), tr("Choose…"))];
+                        opts.extend(self.cfg.saved_searches.iter().map(|s| (s.name.clone(), s.name.as_str())));
+                        let w = ui.available_width() - 90.0;
+                        if widgets::select(ui, &pal, "adv-saved", &mut f.picked, &opts, w)
+                            && let Some(s) = self.cfg.saved_searches.iter().find(|s| s.name == f.picked)
+                        {
+                            f.c = s.criteria.clone();
+                            f.save_name = s.name.clone();
+                            f.error = None;
+                        }
+                        if widgets::btn(ui, &pal, None, tr("Delete"), Btn::Danger, !f.picked.is_empty(), false).clicked() {
+                            self.cfg.saved_searches.retain(|s| s.name != f.picked);
+                            self.cfg.save();
+                            f.picked.clear();
+                        }
+                    });
+                });
+            }
+            widgets::field(ui, &pal, tr("Name"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let id = ui.scope_id().with("adv-name");
+                    let hint = match f.c.name_mode {
+                        NameMode::Words => tr("any name"),
+                        NameMode::Glob => "*.mkv; *.srt",
+                        NameMode::Regex => "^IMG_\\d+\\.jpe?g$",
+                    };
+                    let r = widgets::input(
+                        ui,
+                        &pal,
+                        egui::TextEdit::singleline(&mut f.c.name).id(id).hint_text(widgets::placeholder(&pal, hint)),
+                        ui.available_width() - 200.0,
+                    );
+                    if f.focus {
+                        f.focus = false;
+                        r.request_focus();
+                    }
+                    go |= r.lost_focus() && enter(ui);
+                    let modes = [(NameMode::Words, tr("Words")), (NameMode::Glob, tr("Wildcards")), (NameMode::Regex, tr("Regex"))];
+                    widgets::seg_sized(ui, &pal, &mut f.c.name_mode, &modes, 13.0, 9.0, 34.0);
+                });
+            });
+            ui.add_space(4.0);
+            widgets::hint(
+                ui,
+                &pal,
+                match f.c.name_mode {
+                    NameMode::Words => tr("Every word somewhere in the name, in any case."),
+                    NameMode::Glob => tr("Wildcards * and ?, several patterns separated by ;"),
+                    NameMode::Regex => tr("A regular expression, in any case."),
+                },
+            );
+            widgets::field(ui, &pal, tr("Text inside the files"), |ui| {
+                ui.add_enabled_ui(!f.remote, |ui| {
+                    let r = widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.c.content), 0.0);
+                    go |= r.lost_focus() && enter(ui);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        widgets::check(ui, &pal, &mut f.c.match_case, tr("Match case"));
+                        ui.add_space(12.0);
+                        widgets::inline_label(ui, &pal, tr("Skip files over (MB)"));
+                        widgets::number(ui, &pal, &mut f.c.content_max_mb, 1..=100_000, 70.0);
+                    });
+                });
+            });
+            widgets::hint(
+                ui,
+                &pal,
+                if f.remote { tr("The text inside is searched in local folders only: here, name, size and date.") } else { tr("Binary files are skipped.") },
+            );
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let w = (ui.available_width() - 10.0) / 2.0;
+                for (label, text, hint) in [(tr("Size at least"), &mut f.c.size_min, "100 kB"), (tr("Size at most"), &mut f.c.size_max, "1.5 GiB")] {
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        widgets::field(ui, &pal, label, |ui| {
+                            let r = widgets::input(ui, &pal, egui::TextEdit::singleline(text).hint_text(widgets::placeholder(&pal, hint)), w);
+                            go |= r.lost_focus() && enter(ui);
+                        });
+                    });
+                }
+            });
+            widgets::field(ui, &pal, tr("Modified"), |ui| {
+                let opts = [
+                    (DateRange::Any, tr("Any time")),
+                    (DateRange::Today, tr("Today")),
+                    (DateRange::Last7, tr("In the last 7 days")),
+                    (DateRange::Last30, tr("In the last 30 days")),
+                    (DateRange::ThisYear, tr("This year")),
+                    (DateRange::Between, tr("Between two dates")),
+                ];
+                widgets::select(ui, &pal, "adv-date", &mut f.c.date, &opts, 0.0);
+            });
+            if f.c.date == DateRange::Between {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let w = (ui.available_width() - 10.0) / 2.0;
+                    for (label, text) in [(tr("From day"), &mut f.c.after), (tr("To day"), &mut f.c.before)] {
+                        ui.vertical(|ui| {
+                            ui.set_width(w);
+                            widgets::field(ui, &pal, label, |ui| {
+                                widgets::input(ui, &pal, egui::TextEdit::singleline(text).hint_text(widgets::placeholder(&pal, "YYYY-MM-DD")), w);
+                            });
+                        });
+                    }
+                });
+            }
+            widgets::field(ui, &pal, tr("Type"), |ui| {
+                let opts = [(KindFilter::Both, tr("Files and folders")), (KindFilter::Files, tr("Files")), (KindFilter::Folders, tr("Folders"))];
+                widgets::seg_sized(ui, &pal, &mut f.c.kind, &opts, 13.0, 12.0, 30.0);
+            });
+            widgets::field(ui, &pal, tr("Folders to skip"), |ui| {
+                widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.c.exclude).hint_text(widgets::placeholder(&pal, ".git, node_modules, target")), 0.0);
+            });
+            widgets::check(ui, &pal, &mut f.c.hidden, tr("Hidden files and folders too"));
+            if let Some(e) = &f.error {
+                result_line(ui, e, pal.crit);
+            }
+        });
+        let mut save = false;
+        widgets::foot(
+            ui,
+            |ui| {
+                widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.save_name).hint_text(widgets::placeholder(&pal, tr("Name to save as"))), 150.0);
+                save = widgets::btn(ui, &pal, None, tr("Save"), Btn::Normal, !f.save_name.trim().is_empty(), false).clicked();
+            },
+            |ui| {
+                go |= widgets::button(ui, &pal, tr("Search"), Btn::Primary).clicked();
+                if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                    close = true;
+                }
+            },
+        );
+        if f.remote {
+            f.c.content.clear();
+        }
+        if save {
+            let name = f.save_name.trim().to_string();
+            let saved = crate::search::SavedSearch { name: name.clone(), criteria: f.c.clone() };
+            match self.cfg.saved_searches.iter_mut().find(|s| s.name == name) {
+                Some(s) => *s = saved,
+                None => self.cfg.saved_searches.push(saved),
+            }
+            self.cfg.save();
+            f.picked = name;
+            self.toast(tr("Search saved"), false);
+        }
+        if go {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            match crate::search::Matcher::new(&f.c, now) {
+                Ok(m) => {
+                    self.adv_last = f.c.clone();
+                    let ctx = ui.ctx().clone();
+                    self.pane_mut().set_adv_search(f.c.label(), m, &ctx);
+                    close = true;
+                }
+                Err(e) => f.error = Some(e),
+            }
+        }
+        close
     }
 
     /// The form of a connection, as rynas's (conns.js): the kind, the server's address (an

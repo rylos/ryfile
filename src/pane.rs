@@ -17,7 +17,7 @@ use notify::Watcher;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -133,6 +133,11 @@ pub struct Pane {
     /// When the search of what was typed starts (a pause in the typing)
     pub search_due: Option<Instant>,
     pub search: Option<String>,
+    /// the advanced search (search.rs) the results come from; `search` holds its label
+    pub adv: Option<Arc<crate::search::Matcher>>,
+    /// stops the advanced search's thread; the items it has looked at
+    adv_cancel: Arc<AtomicBool>,
+    pub adv_seen: Arc<AtomicUsize>,
     pub flat: bool,
     pub view: ViewMode,
     pub sort: SortKey,
@@ -218,6 +223,9 @@ impl Pane {
             sub_mode: false,
             search_due: None,
             search: None,
+            adv: None,
+            adv_cancel: Arc::new(AtomicBool::new(false)),
+            adv_seen: Arc::new(AtomicUsize::new(0)),
             flat: false,
             view: cfg.view,
             sort: cfg.sort,
@@ -298,6 +306,7 @@ impl Pane {
         self.sub_mode = false;
         self.search_due = None;
         self.search = None;
+        self.adv = None;
         self.flat = false;
         self.cursor = 0;
         self.anchor = None;
@@ -342,6 +351,7 @@ impl Pane {
     pub fn go_up(&mut self, ctx: &egui::Context) {
         if self.search.is_some() || self.flat {
             self.search = None;
+            self.adv = None;
             self.flat = false;
             self.sub_mode = false;
             self.search_due = None;
@@ -394,6 +404,11 @@ impl Pane {
         let search = self.search.clone();
         let flat = self.flat;
         let c = ctx.clone();
+        // a search still running for the last load stops
+        self.adv_cancel.store(true, Ordering::Relaxed);
+        self.adv_cancel = Arc::new(AtomicBool::new(false));
+        self.adv_seen = Arc::new(AtomicUsize::new(0));
+        let adv = if search.is_some() { self.adv.clone().map(|m| (m, self.adv_cancel.clone(), self.adv_seen.clone())) } else { None };
         self.watch(ctx);
         self.reload_tree(ctx);
         if self.view == ViewMode::Columns
@@ -406,6 +421,11 @@ impl Pane {
             self.free = if crate::vfs::is_remote(d) || crate::arcfs::in_archive(d) || crate::arcfs::locate(d).is_some() { None } else { fsx::space(d) };
         }
         std::thread::spawn(move || {
+            if let (Loc::Dir(d), Some((m, cancel, seen))) = (&loc, adv) {
+                walk_adv(d, &m, &cancel, &seen, generation, &tx, &c);
+                c.request_repaint();
+                return;
+            }
             match (&loc, search, flat) {
                 (Loc::Trash, _, _) => {
                     let _ = tx.send(LoadMsg::Batch { generation, entries: crate::trash::list(), done: true, error: None });
@@ -691,6 +711,7 @@ impl Pane {
 
     pub fn set_search(&mut self, q: Option<String>, ctx: &egui::Context) {
         self.search = q.filter(|s| !s.trim().is_empty());
+        self.adv = None;
         self.flat = false;
         self.filter.clear();
         self.filter_open = false;
@@ -718,6 +739,7 @@ impl Pane {
         self.sub_mode = on;
         self.filter_open = true;
         self.filter_focus = true;
+        self.adv = None;
         if on {
             self.run_sub_search(ctx);
         } else {
@@ -735,11 +757,26 @@ impl Pane {
     pub fn run_sub_search(&mut self, ctx: &egui::Context) {
         self.search_due = None;
         let q = Some(self.filter.trim().to_string()).filter(|q| !q.is_empty());
-        if q == self.search && !self.flat {
+        if q == self.search && !self.flat && self.adv.is_none() {
             return;
         }
         self.search = q;
+        self.adv = None;
         self.flat = false;
+        self.reset_listing();
+        self.reload(ctx);
+    }
+
+    /// Runs the advanced search here: its results stream in as the subfolder search's do,
+    /// under `label`; Esc goes back to the folder.
+    pub fn set_adv_search(&mut self, label: String, m: crate::search::Matcher, ctx: &egui::Context) {
+        self.search = Some(label);
+        self.adv = Some(Arc::new(m));
+        self.flat = false;
+        self.filter.clear();
+        self.filter_open = false;
+        self.sub_mode = false;
+        self.search_due = None;
         self.reset_listing();
         self.reload(ctx);
     }
@@ -754,6 +791,7 @@ impl Pane {
 
     pub fn set_flat(&mut self, flat: bool, ctx: &egui::Context) {
         self.flat = flat;
+        self.adv = None;
         // a list of files from many folders: never in columns
         if flat && self.view == ViewMode::Columns {
             self.view = ViewMode::List;
@@ -907,6 +945,33 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
         }
     }
     let _ = tx.send(LoadMsg::Batch { generation, entries: batch, done: true, error: None });
+}
+
+/// The advanced search's walk (search.rs), sent in batches as `walk` sends its results.
+fn walk_adv(root: &Path, m: &crate::search::Matcher, cancel: &AtomicBool, seen: &AtomicUsize, generation: u64, tx: &Sender<LoadMsg>, ctx: &egui::Context) {
+    let mut last_send = Instant::now();
+    let mut batch = Vec::new();
+    let mut total = 0usize;
+    let mut error = None;
+    crate::search::walk(root, m, cancel, seen, |mut e, dir| {
+        let rel = dir.strip_prefix(root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+        e.rel = Some(if rel.is_empty() { ".".into() } else { rel });
+        batch.push(e);
+        total += 1;
+        if total >= SEARCH_LIMIT {
+            error = Some(trf("Stopped at {} results", &[&SEARCH_LIMIT]));
+            return false;
+        }
+        if last_send.elapsed() > Duration::from_millis(250) {
+            if tx.send(LoadMsg::Batch { generation, entries: std::mem::take(&mut batch), done: false, error: None }).is_err() {
+                return false;
+            }
+            ctx.request_repaint();
+            last_send = Instant::now();
+        }
+        true
+    });
+    let _ = tx.send(LoadMsg::Batch { generation, entries: batch, done: true, error });
 }
 
 // ---- drawing ----

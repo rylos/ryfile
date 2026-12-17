@@ -31,6 +31,8 @@ png = "0.18"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# the advanced search (src/search.rs): names by regular expression, text inside files
+memchr = "2"
 toml = "1"
 libc = "0.2"
 # Compress to .tar.zst in this process, as rynas does: zstd (built in, multithreaded) and tar

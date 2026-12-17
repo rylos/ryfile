@@ -146,6 +146,12 @@ impl App {
                     self.keys_open = true;
                 }
                 menu_sep(ui, &pal);
+                let can_search = self.pane().can_search();
+                ui.add_enabled_ui(can_search, |ui| {
+                    if menu_row(ui, &pal, crate::dialogs::G_SEARCH, tr("Advanced search…"), "Ctrl+Alt+F", false).clicked() {
+                        self.open_adv_search();
+                    }
+                });
                 let (g, l) = if self.cfg.show_hidden { ("@eyeOff", tr("Hide hidden files")) } else { ("@eye", tr("Show hidden files")) };
                 if menu_row(ui, &pal, g, l, "Ctrl+H", false).clicked() {
                     self.toggle_hidden();
@@ -373,6 +379,12 @@ impl App {
                 {
                     ui.label(small(e, pal.warn));
                 }
+                if p.adv.is_some() && p.loading {
+                    // the items looked at so far, counted by the search's thread
+                    let seen = p.adv_seen.load(std::sync::atomic::Ordering::Relaxed);
+                    ui.label(small(&trf("Searching… {} looked at", &[&fsx::human_count(seen as u64)]), pal.subtle));
+                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                }
                 if p.search.is_some() || p.flat {
                     ui.label(small(tr("Esc to go back to the folder"), pal.subtle));
                 }
@@ -418,6 +430,7 @@ impl App {
         let mut want_new: Option<u8> = None;
         // a view chosen from the » menu: list, grid, columns, flat
         let mut want_over: Option<u8> = None;
+        let mut want_adv = false;
         let bar = egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -732,7 +745,10 @@ impl App {
                         "@filter",
                         if focused_box { pal.text } else { pal.muted },
                     );
-                    let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(if p.filter_open { 48.0 } else { 30.0 }, 0.0));
+                    // the advanced search's icon where the box has room for it
+                    let adv_icon = filter_w >= 150.0;
+                    let icons_w = if p.filter_open { 48.0 } else { 30.0 } + if adv_icon { 24.0 } else { 0.0 };
+                    let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(icons_w, 0.0));
                     // lights the search of the subfolders (SynoFile's and rynas's toggle)
                     let sr = Rect::from_center_size(Pos2::new(rect.right() - if p.filter_open { 35.0 } else { 15.0 }, rect.center().y), Vec2::splat(22.0));
                     let can_search = p.can_search();
@@ -758,6 +774,28 @@ impl App {
                             pal.subtle
                         },
                     );
+                    // the advanced search, left of the toggle: lit while its results show
+                    if adv_icon {
+                        let ar = sr.translate(Vec2::new(-24.0, 0.0));
+                        let aresp = ui
+                            .interact(ar, id.with("advanced"), if can_search { Sense::click() } else { Sense::hover() })
+                            .on_hover_text(tr("Advanced search: name, text inside, size, date (Ctrl+Alt+F)"));
+                        let adv_on = p.adv.is_some();
+                        if adv_on {
+                            ui.painter().rect_filled(ar, CornerRadius::same(5), pal.accent_soft());
+                        } else if aresp.hovered() && can_search {
+                            ui.painter().rect_filled(ar, CornerRadius::same(5), pal.surface3);
+                        }
+                        let c = if adv_on {
+                            pal.accent
+                        } else if aresp.hovered() && can_search {
+                            pal.text
+                        } else {
+                            pal.subtle
+                        };
+                        crate::widgets::glyph(ui.painter(), ar.center(), 15.0, crate::dialogs::G_SEARCH, c);
+                        want_adv = aresp.clicked();
+                    }
                     if sresp.clicked() {
                         let on = !p.sub_mode;
                         let cfg = self.cfg.clone();
@@ -854,6 +892,10 @@ impl App {
                 });
             });
         });
+        if want_adv {
+            self.tabs[tab].focus = side;
+            self.open_adv_search();
+        }
         if let Some(w) = want_over {
             let cfg = self.cfg.clone();
             let p = &mut self.tabs[tab].panes[side];
@@ -1551,6 +1593,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Letters", "Jump to the name starting like this"),
             ("j k h l, gg, G", "Vim keys (if on)"),
             ("Ctrl+Shift+F", "Flat view: every file of the subfolders"),
+            ("Ctrl+Alt+F", "Advanced search: name, text inside, size, date"),
             ("Space", "Quick preview"),
             ("Ctrl+1 / 2 / 3", "List / grid / columns"),
         ],

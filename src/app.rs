@@ -113,6 +113,8 @@ pub enum Dialog {
         fresh: bool,
     },
     Connect(Box<crate::dialogs::ConnForm>),
+    /// the advanced search (Ctrl+Alt+F)
+    AdvSearch(Box<crate::dialogs::AdvForm>),
     /// a favorite's name in the sidebar
     RenameFavorite {
         path: PathBuf,
@@ -221,6 +223,8 @@ pub struct App {
     pub settings_open: bool,
     pub keys_open: bool,
     pub about_open: bool,
+    /// the advanced search's last criteria: the dialog opens with them
+    pub adv_last: crate::search::Criteria,
     pub drawer_open: bool,
     pub job_window: Option<u64>,
     /// the transfer window's chart state and texts between frames
@@ -347,6 +351,7 @@ impl App {
             settings_open: false,
             keys_open: false,
             about_open: false,
+            adv_last: Default::default(),
             drawer_open: false,
             job_window: None,
             job_view: Default::default(),
@@ -1740,6 +1745,9 @@ impl App {
             let p = self.pane_mut();
             let f = !p.flat;
             p.set_flat(f, &ctx2);
+        }
+        if k(ctrl | alt, Key::F) {
+            self.open_adv_search();
         }
         if k(ctrl, Key::F) {
             let p = self.pane_mut();

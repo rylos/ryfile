@@ -177,6 +177,8 @@ pub struct Config {
     pub folder_icons: crate::iconpick::FolderIcons,
     /// the batch rename's saved settings
     pub rename_presets: Vec<crate::rename::Preset>,
+    /// the advanced search's criteria saved under a name
+    pub saved_searches: Vec<crate::search::SavedSearch>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -284,6 +286,7 @@ impl Default for Config {
             layout_before: None,
             folder_icons: Default::default(),
             rename_presets: Vec::new(),
+            saved_searches: Vec::new(),
         }
     }
 }
