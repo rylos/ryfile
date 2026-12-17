@@ -923,10 +923,13 @@ impl App {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                             widgets::inline_label(ui, &pal, tr("Preset"));
                             let names: Vec<String> = presets.rename_presets.iter().map(|p| p.name.clone()).collect();
+                            // the user's first, then ryfile's own (not the ones a saved preset shadows)
+                            let builtin: Vec<crate::rename::Preset> = crate::rename::builtin().into_iter().filter(|b| !names.contains(&b.name)).collect();
                             let mut opts: Vec<(String, &str)> = vec![(String::new(), tr("No preset"))];
                             opts.extend(names.iter().map(|n| (n.clone(), n.as_str())));
-                            if widgets::select(ui, &pal, "rename-preset", &mut br.preset, &opts, 200.0)
-                                && let Some(p) = presets.rename_presets.iter().find(|p| p.name == br.preset).cloned()
+                            opts.extend(builtin.iter().map(|b| (b.name.clone(), b.name.as_str())));
+                            if widgets::select(ui, &pal, "rename-preset", &mut br.preset, &opts, 260.0)
+                                && let Some(p) = presets.rename_presets.iter().chain(builtin.iter()).find(|p| p.name == br.preset).cloned()
                             {
                                 br.load(&p);
                             }
@@ -1253,8 +1256,12 @@ impl App {
                 ui.add_enabled_ui(!f.remote, |ui| {
                     let r = widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.c.content), 0.0);
                     go |= r.lost_focus() && enter(ui);
-                    ui.horizontal(|ui| {
+                    // one line: the box, its label and the field centred on it
+                    ui.add_space(6.0);
+                    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        // the check box's own 6 px goes before it here: lined up with the field above
+                        ui.add_space(-6.0);
                         widgets::check(ui, &pal, &mut f.c.match_case, tr("Match case"));
                         ui.add_space(12.0);
                         widgets::inline_label(ui, &pal, tr("Skip files over (MB)"));
@@ -1270,7 +1277,7 @@ impl App {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let w = (ui.available_width() - 10.0) / 2.0;
-                for (label, text, hint) in [(tr("Size at least"), &mut f.c.size_min, "100 kB"), (tr("Size at most"), &mut f.c.size_max, "1.5 GiB")] {
+                for (label, text, hint) in [(tr("Size at least"), &mut f.c.size_min, "100 kB"), (tr("Size at most"), &mut f.c.size_max, "1.5 GB")] {
                     ui.vertical(|ui| {
                         ui.set_width(w);
                         widgets::field(ui, &pal, label, |ui| {
@@ -1321,7 +1328,7 @@ impl App {
         widgets::foot(
             ui,
             |ui| {
-                widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.save_name).hint_text(widgets::placeholder(&pal, tr("Name to save as"))), 150.0);
+                widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.save_name).hint_text(widgets::placeholder(&pal, tr("Name to save as"))), 160.0);
                 save = widgets::btn(ui, &pal, None, tr("Save"), Btn::Normal, !f.save_name.trim().is_empty(), false).clicked();
             },
             |ui| {

@@ -58,6 +58,37 @@ pub struct Preset {
     pub opts: Opts,
 }
 
+/// The presets that come with ryfile (Directory Opus has its own): listed after the user's,
+/// their names translated; they cannot be deleted.
+pub fn builtin() -> Vec<Preset> {
+    let p = |name: &str, f: &dyn Fn(&mut Opts)| {
+        let mut opts = Opts::default();
+        f(&mut opts);
+        Preset { name: tr(name).to_string(), opts }
+    };
+    vec![
+        p("Photos: date and time taken", &|o| o.mask = "[exif_date] [exif_time].[E]".into()),
+        p("Photos: folder name and number", &|o| o.mask = "[P] [C].[E]".into()),
+        p("Music: track - artist - title", &|o| o.mask = "[track] - [artist] - [title].[E]".into()),
+        p("Date before the name", &|o| o.mask = "[D] [N].[E]".into()),
+        p("Number before the name", &|o| o.mask = "[C] - [N].[E]".into()),
+        p("Spaces to underscores", &|o| {
+            o.find = " ".into();
+            o.replace = "_".into();
+        }),
+        p("Underscores to spaces", &|o| {
+            o.find = "_".into();
+            o.replace = " ".into();
+        }),
+        p("Remove what is in brackets", &|o| {
+            o.find = r"\s*[\(\[][^\)\]]*[\)\]]".into();
+            o.regex = true;
+        }),
+        p("All lowercase", &|o| o.case = Case::Lower),
+        p("Capitalised Words", &|o| o.case = Case::Title),
+    ]
+}
+
 /// The tokens of the files' details, read on a thread when the mask has one.
 pub const DETAILS: &[&str] = &["exif_date", "exif_time", "camera", "width", "height", "artist", "album", "title", "track"];
 
@@ -361,6 +392,18 @@ mod tests {
         }
         let items = names.iter().map(|n| Entry::read(&base.join(n)).unwrap()).collect();
         (base.clone(), BatchRename::new(base, items))
+    }
+
+    #[test]
+    fn the_builtin_presets_compile() {
+        for p in builtin() {
+            if p.opts.regex {
+                assert!(regex::Regex::new(&p.opts.find).is_ok(), "{}", p.name);
+            }
+            for tok in p.opts.mask.split('[').skip(1).filter_map(|t| t.split(']').next()) {
+                assert!(["N", "E", "C", "D", "P"].contains(&tok) || DETAILS.contains(&tok), "{}: [{tok}]", p.name);
+            }
+        }
     }
 
     #[test]
