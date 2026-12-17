@@ -385,11 +385,14 @@ impl Player {
         }
         if let (Some(w), Some(h)) = (get("video-params/w"), get("video-params/h")) {
             let mut t = format!("{w} × {h}");
-            if let Some(pf) = get("video-params/pixelformat") {
+            // decoded on the card the format is the card's memory ("cuda"): the real one is hw-pixelformat
+            if let Some(pf) = get("video-params/hw-pixelformat").or_else(|| get("video-params/pixelformat")) {
                 t.push_str(&format!(" · {pf}"));
             }
-            if let Some(g) = get("video-params/gamma").filter(|g| g != "auto" && g != "bt.1886") {
-                t.push_str(&format!(" · {g}"));
+            match get("video-params/gamma").as_deref() {
+                Some("pq") => t.push_str(" · HDR10 (PQ)"),
+                Some("hlg") => t.push_str(" · HDR (HLG)"),
+                _ => {}
             }
             out.push(("Picture", t));
         }
