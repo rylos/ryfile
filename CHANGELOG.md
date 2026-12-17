@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Videos and songs play inside the quick look (Space), drawn by the system libmpv (loaded only when needed; without it, their facts as before). Controls under the picture: play/pause, the time, a seek bar, the volume (kept for the next file), full screen. Keys: Space or K pause, Shift+←/→ 5 s, J/L 10 s, M mute, F full screen; a click on the picture pauses, a double click fills the screen. Files on servers play where they are, songs show their tags
+
 ## 0.8.23 (2026-12-16)
 
 - Ctrl+V with an image on the clipboard (a screenshot, an image copied in a browser) saves it as a file in the folder, with the extension of its type (PNG, JPEG, WebP…): its name is asked first. On a server too (Wayland)

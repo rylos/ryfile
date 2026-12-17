@@ -43,6 +43,7 @@ mod lineicons_data;
 mod media;
 mod menus;
 mod mimeassoc;
+mod mpv;
 #[allow(dead_code)]
 mod mtp;
 mod open;

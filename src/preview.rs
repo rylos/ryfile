@@ -32,6 +32,16 @@ pub enum Content {
     Nothing(String),
     /// an archive: what is inside, at a glance (rynas's `.ql-archive`); Enter opens it
     Archive(ArchiveLook),
+    /// a video or a song, played by libmpv (mpv.rs)
+    Media(Box<MediaLook>),
+}
+
+/// A video or a song in the quick look: the player and, for a song, its facts.
+pub struct MediaLook {
+    player: crate::mpv::Player,
+    facts: String,
+    /// the seek bar held: where it was let go is sought exactly
+    seeking: std::cell::Cell<Option<f64>>,
 }
 
 /// The first items of an archive (folders first) and its totals: files, folders, bytes.
@@ -46,7 +56,12 @@ enum Loaded {
     Text(Vec<Line>, bool),
     Nothing(String),
     Archive(ArchiveLook),
+    /// what mpv opens (a path, or a stream's address) and the file's facts
+    Media(String, String),
 }
+
+/// The volume of the last video or song, for the next one (mpv's scale, 0–130).
+static VOLUME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x4059_0000_0000_0000); // 100.0
 
 pub struct Preview {
     pub path: PathBuf,
@@ -102,6 +117,13 @@ impl Preview {
                 Loaded::Text(lines, truncated) => Content::Text { lines, truncated },
                 Loaded::Nothing(s) => Content::Nothing(s),
                 Loaded::Archive(a) => Content::Archive(a),
+                Loaded::Media(url, facts) => {
+                    let volume = f64::from_bits(VOLUME.load(std::sync::atomic::Ordering::Relaxed));
+                    match crate::mpv::Player::open(&url, ctx, volume) {
+                        Some(player) => Content::Media(Box::new(MediaLook { player, facts, seeking: Default::default() })),
+                        None => Content::Nothing(if facts.is_empty() { tr("This file cannot be played").into() } else { facts }),
+                    }
+                }
             };
             self.rx = None;
         }
@@ -198,6 +220,11 @@ const QL_SEL: Color32 = Color32::from_rgba_premultiplied(0x1d, 0x3e, 0x76, 0x80)
 const G_ZOOM_OUT: &str = "@zoomOut";
 const G_ZOOM_IN: &str = "@zoomIn";
 const G_FIT: &str = "@fit";
+const G_PLAY: &str = "@play";
+const G_PAUSE: &str = "@pause";
+const G_VOLUME: &str = "@volume";
+const G_MUTE: &str = "@mute";
+const G_FULLSCREEN: &str = "@fullscreen";
 const G_EXTERNAL: &str = "@external";
 const G_PREV: &str = "@back";
 const G_NEXT: &str = "@forward";
@@ -268,6 +295,37 @@ impl App {
             }
         }
         let pressed = |key: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        // a video or a song: Space and K pause, M mutes, F fills the screen, Shift+←/→ and
+        // J/L go back or on (5 and 10 s); Esc leaves the full screen first
+        if let Some(pv) = &self.preview
+            && let Content::Media(m) = &pv.content
+        {
+            let p = &m.player;
+            if pressed(Key::Space) || pressed(Key::K) {
+                p.toggle_pause();
+            }
+            if pressed(Key::M) {
+                p.toggle_mute();
+            }
+            if pressed(Key::J) {
+                p.seek_by(-10.0);
+            }
+            if pressed(Key::L) {
+                p.seek_by(10.0);
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::ArrowLeft)) {
+                p.seek_by(-5.0);
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::ArrowRight)) {
+                p.seek_by(5.0);
+            }
+            if pressed(Key::F) {
+                self.toggle_media_fullscreen();
+            }
+            if self.media_fullscreen && pressed(Key::Escape) {
+                self.toggle_media_fullscreen();
+            }
+        }
         if pressed(Key::Escape) || pressed(Key::Space) {
             self.preview = None;
             return;
@@ -303,7 +361,16 @@ impl App {
         }
     }
 
+    /// The window full screen for a video, and back.
+    pub fn toggle_media_fullscreen(&mut self) {
+        self.media_fullscreen = !self.media_fullscreen;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.media_fullscreen));
+    }
+
     pub fn draw_preview(&mut self, ctx: &egui::Context) {
+        if !matches!(self.preview.as_ref().map(|p| &p.content), Some(Content::Media(_))) && self.media_fullscreen {
+            self.toggle_media_fullscreen();
+        }
         if self.preview.is_none() {
             return;
         }
@@ -335,6 +402,7 @@ impl App {
         let mut close = false;
         let mut step = 0;
         let mut open = false;
+        let mut fullscreen = false;
         let name = pv.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let open_tip = match &self.chooser {
             Some(_) => tr("Choose this file (Enter)"),
@@ -558,6 +626,11 @@ impl App {
                         open = true;
                     }
                 }
+                Content::Media(m) => {
+                    if media_look(&mut child, body, m, pv.entry.as_ref()) {
+                        fullscreen = true;
+                    }
+                }
                 Content::Nothing(s) => {
                     let glyph = pv.entry.as_ref().map(crate::icons::glyph).unwrap_or("\u{f0214}");
                     let c = body.center();
@@ -587,6 +660,9 @@ impl App {
         if text_copy {
             pv.copy_selection(ctx);
         }
+        if fullscreen {
+            self.toggle_media_fullscreen();
+        }
         if close {
             self.preview = None;
         } else if open {
@@ -601,6 +677,140 @@ impl App {
 
 /// What an archive holds, as rynas's quick look shows it: the totals, an "Open as folder"
 /// button (true when clicked), the first 400 items.
+/// "1:05" or "1:02:05".
+fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// A bar of the media controls: the track, filled to `frac`, with a knob under the pointer;
+/// the fraction pointed at while it is pressed or dragged.
+fn bar(ui: &mut egui::Ui, rect: Rect, id: &str, frac: f32) -> (egui::Response, Option<f32>) {
+    let r = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 4.0));
+    let p = ui.painter();
+    p.rect_filled(track, CornerRadius::same(2), Color32::from_white_alpha(46));
+    let x = track.left() + track.width() * frac.clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), CornerRadius::same(2), QL_TEXT);
+    if r.hovered() || r.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        p.circle_filled(Pos2::new(x, track.center().y), 6.0, Color32::WHITE);
+    }
+    let at = (r.dragged() || r.clicked() || r.drag_stopped())
+        .then(|| r.interact_pointer_pos().map(|q| ((q.x - track.left()) / track.width()).clamp(0.0, 1.0)))
+        .flatten();
+    (r, at)
+}
+
+/// A video (fitted, a click pauses, a double click fills the screen) or a song (its icon and
+/// facts), with the controls under it. True: the full screen asked for.
+fn media_look(ui: &mut egui::Ui, body: Rect, m: &MediaLook, entry: Option<&Entry>) -> bool {
+    let mut fullscreen = false;
+    m.player.drain();
+    let p = &m.player;
+    let controls = Rect::from_min_max(Pos2::new(body.left(), body.bottom() - 44.0), body.max);
+    let area = Rect::from_min_max(body.min, Pos2::new(body.right(), controls.top() - 10.0));
+    match p.video_size() {
+        Some((w, h)) => {
+            let k = (area.width() / w as f32).min(area.height() / h as f32);
+            let r = Rect::from_center_size(area.center(), Vec2::new(w as f32 * k, h as f32 * k));
+            ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::BLACK);
+            p.paint(ui.painter(), r);
+            let resp = ui.interact(r, ui.scope_id().with("ql-video"), Sense::click());
+            if resp.double_clicked() {
+                fullscreen = true;
+            } else if resp.clicked() {
+                p.toggle_pause();
+            }
+        }
+        None if p.loading() => {
+            ui.put(Rect::from_center_size(area.center(), Vec2::splat(24.0)), egui::Spinner::new().color(QL_ICON));
+        }
+        None => {
+            let glyph = entry.map(crate::icons::glyph).unwrap_or("\u{f0214}");
+            let c = area.center();
+            ui.painter().text(c - Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, glyph, icon_font(96.0), QL_ICON);
+            let g = ui.painter().layout(m.facts.clone(), FontId::proportional(14.0), QL_ICON, area.width() * 0.8);
+            ui.painter().galley(Pos2::new(c.x - g.size().x / 2.0, c.y + 24.0), g, QL_ICON);
+        }
+    }
+    // the controls: play, time, the seek bar, length, volume, full screen
+    ui.painter().rect_filled(controls, CornerRadius::same(10), Color32::from_white_alpha(14));
+    let row = controls.shrink2(Vec2::new(8.0, 7.0));
+    let btn = |x: f32| Rect::from_center_size(Pos2::new(x + 15.0, row.center().y), Vec2::splat(30.0));
+    let paused = p.paused() || p.at_end();
+    let mut x = row.left();
+    if head_button(ui, btn(x), if paused { G_PLAY } else { G_PAUSE }, &format!("{} (K)", if paused { tr("Play") } else { tr("Pause") }), "ql-play") {
+        p.toggle_pause();
+    }
+    x += 38.0;
+    let font = crate::widgets::tnum(12.0);
+    let dur = p.duration();
+    let pos = m.seeking.get().unwrap_or_else(|| p.position());
+    let now = ui.painter().text(Pos2::new(x, row.center().y), Align2::LEFT_CENTER, clock(pos), font.clone(), QL_TEXT);
+    let mut right = row.right();
+    if head_button(
+        ui,
+        Rect::from_center_size(Pos2::new(right - 15.0, row.center().y), Vec2::splat(30.0)),
+        G_FULLSCREEN,
+        &format!("{} (F)", tr("Full screen")),
+        "ql-fs",
+    ) {
+        fullscreen = true;
+    }
+    right -= 38.0;
+    // the volume: 0 to 100, remembered for the next file
+    let vol_r = Rect::from_min_max(Pos2::new(right - 80.0, row.top()), Pos2::new(right, row.bottom()));
+    let muted = p.muted();
+    let vol = if muted { 0.0 } else { p.volume() };
+    let (_, at) = bar(ui, vol_r, "ql-vol", (vol / 100.0) as f32);
+    if let Some(f) = at {
+        let v = f64::from(f) * 100.0;
+        p.set_volume(v);
+        VOLUME.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+    right = vol_r.left() - 4.0;
+    if head_button(
+        ui,
+        Rect::from_center_size(Pos2::new(right - 15.0, row.center().y), Vec2::splat(30.0)),
+        if muted || vol == 0.0 { G_MUTE } else { G_VOLUME },
+        &format!("{} (M)", if muted { tr("Sound on") } else { tr("Mute") }),
+        "ql-mute",
+    ) {
+        p.toggle_mute();
+    }
+    right -= 42.0;
+    let len = ui.painter().text(Pos2::new(right, row.center().y), Align2::RIGHT_CENTER, dur.map(clock).unwrap_or_default(), font, QL_SMALL);
+    let seek_r = Rect::from_min_max(Pos2::new(now.right() + 14.0, row.top()), Pos2::new(len.left() - 14.0, row.bottom()));
+    if let Some(d) = dur
+        && seek_r.width() > 20.0
+    {
+        let (r, at) = bar(ui, seek_r, "ql-seek", (pos / d) as f32);
+        if let Some(hover) = r.hover_pos() {
+            let f = ((hover.x - seek_r.left()) / seek_r.width()).clamp(0.0, 1.0);
+            r.clone().on_hover_text_at_pointer(clock(f64::from(f) * d));
+        }
+        if let Some(f) = at {
+            let t = f64::from(f) * d;
+            if r.drag_stopped() || r.clicked() {
+                p.seek_exact(t);
+                m.seeking.set(None);
+            } else {
+                // while dragging: keyframes, quick
+                if m.seeking.get().is_none_or(|s| (s - t).abs() > 0.2) {
+                    p.seek_to(t);
+                }
+                m.seeking.set(Some(t));
+            }
+        }
+    }
+    // the clock moves even when no frame comes (a song)
+    if !paused {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    fullscreen
+}
+
 fn archive_look(ui: &mut egui::Ui, body: Rect, a: &ArchiveLook, entry: Option<&Entry>) -> bool {
     let mut clicked = false;
     let w = body.width().min(640.0);
@@ -711,6 +921,13 @@ fn load_remote(path: &Path, dark: bool) -> Loaded {
             None => Loaded::Nothing(trf("Folder with {} items", &[&l.entries.len()])),
         };
     }
+    if crate::stream::streams(path) && crate::mpv::available() {
+        // played where it is, as by the external players
+        return match crate::stream::serve(path) {
+            Ok(url) => Loaded::Media(url, song_facts(path, &name)),
+            Err(err) => Loaded::Nothing(crate::vfs::describe(&err)),
+        };
+    }
     if crate::icons::is_image(&name) {
         if e.size > 256 << 20 {
             return Loaded::Nothing(format!("{} · {}", crate::fsx::human(e.size), crate::open::mime_of(path, false)));
@@ -763,6 +980,9 @@ fn load(path: &Path, dark: bool) -> Loaded {
         }
         return Loaded::Nothing(tr("This image cannot be decoded").into());
     }
+    if crate::media::is_av(&crate::fsx::ext(&name)) && crate::mpv::available() {
+        return Loaded::Media(path.to_string_lossy().into_owned(), song_facts(path, &name));
+    }
     // text: anything that reads as UTF-8 in its first megabyte
     let mut buf = Vec::new();
     if let Ok(f) = std::fs::File::open(path) {
@@ -782,6 +1002,14 @@ fn load(path: &Path, dark: bool) -> Loaded {
     } else {
         Loaded::Nothing(facts.into_iter().map(|(k, v)| format!("{}: {v}", tr(&k))).collect::<Vec<_>>().join("\n"))
     }
+}
+
+/// What is shown under a song's icon (a video shows itself): its tags and format.
+fn song_facts(path: &Path, name: &str) -> String {
+    if crate::icons::is_video(name) {
+        return String::new();
+    }
+    crate::media::describe(path).into_iter().map(|(k, v)| format!("{}: {v}", tr(&k))).collect::<Vec<_>>().join("\n")
 }
 
 pub fn highlight(text: &str, name: &str, dark: bool) -> Vec<Line> {

@@ -175,6 +175,8 @@ pub struct App {
     pub handled_jobs: HashSet<u64>,
     pub thumbs: Thumbs,
     pub preview: Option<Preview>,
+    /// the window made full screen for a video of the quick look: given back when it closes
+    pub media_fullscreen: bool,
     pub clip: Option<Clip>,
     pub cut_set: HashSet<PathBuf>,
     pub undo: Vec<Undo>,
@@ -299,6 +301,7 @@ impl App {
             handled_jobs: HashSet::new(),
             thumbs: Thumbs::new(ctx.clone()),
             preview: None,
+            media_fullscreen: false,
             clip: None,
             cut_set: HashSet::new(),
             undo: Vec::new(),
