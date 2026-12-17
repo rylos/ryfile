@@ -446,7 +446,8 @@ unsafe fn render(g: &mut Gl, mpv: &Mpv, gl: &Arc<glow::Context>, info: &egui::Pa
         gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, framebuffer(draw));
-        gl.blit_framebuffer(0, 0, w, h, vp.left_px, vp.from_bottom_px, vp.left_px + w, vp.from_bottom_px + h, glow::COLOR_BUFFER_BIT, glow::LINEAR);
+        // mpv writes the rows from the top down, GL counts them from the bottom: turned over here
+        gl.blit_framebuffer(0, 0, w, h, vp.left_px, vp.from_bottom_px + h, vp.left_px + w, vp.from_bottom_px, glow::COLOR_BUFFER_BIT, glow::LINEAR);
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, framebuffer(read));
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, framebuffer(draw));
     }
