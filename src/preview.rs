@@ -42,6 +42,8 @@ pub struct MediaLook {
     facts: String,
     /// the seek bar held: where it was let go is sought exactly
     seeking: std::cell::Cell<Option<f64>>,
+    /// full screen: when the pointer last moved (the controls show for a while after)
+    moved: std::cell::Cell<f64>,
 }
 
 /// The first items of an archive (folders first) and its totals: files, folders, bytes.
@@ -120,7 +122,7 @@ impl Preview {
                 Loaded::Media(url, facts) => {
                     let volume = f64::from_bits(VOLUME.load(std::sync::atomic::Ordering::Relaxed));
                     match crate::mpv::Player::open(&url, ctx, volume) {
-                        Some(player) => Content::Media(Box::new(MediaLook { player, facts, seeking: Default::default() })),
+                        Some(player) => Content::Media(Box::new(MediaLook { player, facts, seeking: Default::default(), moved: Default::default() })),
                         None => Content::Nothing(if facts.is_empty() { tr("This file cannot be played").into() } else { facts }),
                     }
                 }
@@ -422,6 +424,22 @@ impl App {
             }
             None => String::new(),
         };
+        // a video full screen: the picture alone on black, the controls over it while the
+        // pointer moves
+        if self.media_fullscreen
+            && let Content::Media(m) = &pv.content
+        {
+            let mut leave = false;
+            egui::Area::new(egui::Id::unique("quick-look-full")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+                ui.allocate_rect(screen, Sense::click());
+                ui.painter().rect_filled(screen, CornerRadius::ZERO, Color32::BLACK);
+                leave = media_look(ui, screen, m, pv.entry.as_ref(), true);
+            });
+            if leave {
+                self.toggle_media_fullscreen();
+            }
+            return;
+        }
         egui::Area::new(egui::Id::unique("quick-look")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             // the backdrop: a click on it closes
             let bg = ui.allocate_rect(screen, Sense::click());
@@ -627,7 +645,7 @@ impl App {
                     }
                 }
                 Content::Media(m) => {
-                    if media_look(&mut child, body, m, pv.entry.as_ref()) {
+                    if media_look(&mut child, body, m, pv.entry.as_ref(), false) {
                         fullscreen = true;
                     }
                 }
@@ -704,12 +722,30 @@ fn bar(ui: &mut egui::Ui, rect: Rect, id: &str, frac: f32) -> (egui::Response, O
 
 /// A video (fitted, a click pauses, a double click fills the screen) or a song (its icon and
 /// facts), with the controls under it. True: the full screen asked for.
-fn media_look(ui: &mut egui::Ui, body: Rect, m: &MediaLook, entry: Option<&Entry>) -> bool {
+/// `full`: the whole screen is the picture's, the controls float over its foot and hide with
+/// the pointer 2.5 s after it stops.
+fn media_look(ui: &mut egui::Ui, body: Rect, m: &MediaLook, entry: Option<&Entry>, full: bool) -> bool {
     let mut fullscreen = false;
     m.player.drain();
     let p = &m.player;
-    let controls = Rect::from_min_max(Pos2::new(body.left(), body.bottom() - 44.0), body.max);
-    let area = Rect::from_min_max(body.min, Pos2::new(body.right(), controls.top() - 10.0));
+    let controls = if full {
+        Rect::from_min_max(Pos2::new(body.left() + 24.0, body.bottom() - 68.0), Pos2::new(body.right() - 24.0, body.bottom() - 24.0))
+    } else {
+        Rect::from_min_max(Pos2::new(body.left(), body.bottom() - 44.0), body.max)
+    };
+    let area = if full { body } else { Rect::from_min_max(body.min, Pos2::new(body.right(), controls.top() - 10.0)) };
+    let now_t = ui.input(|i| i.time);
+    let moving = ui.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed());
+    if moving {
+        m.moved.set(now_t);
+    }
+    let over_controls = ui.rect_contains_pointer(controls);
+    let show_controls = !full || over_controls || p.paused() || now_t - m.moved.get() < 2.5;
+    if full && !show_controls {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+    } else if full {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
     match p.video_size() {
         Some((w, h)) => {
             let k = (area.width() / w as f32).min(area.height() / h as f32);
@@ -738,8 +774,12 @@ fn media_look(ui: &mut egui::Ui, body: Rect, m: &MediaLook, entry: Option<&Entry
             ui.painter().galley(Pos2::new(c.x - g.size().x / 2.0, c.y + 24.0), g, QL_ICON);
         }
     }
+    if !show_controls {
+        return fullscreen;
+    }
     // the controls: play, time, the seek bar, length, volume, full screen
-    ui.painter().rect_filled(controls, CornerRadius::same(10), Color32::from_white_alpha(14));
+    let shade = if full { Color32::from_black_alpha(170) } else { Color32::from_white_alpha(14) };
+    ui.painter().rect_filled(controls, CornerRadius::same(10), shade);
     let row = controls.shrink2(Vec2::new(8.0, 7.0));
     let btn = |x: f32| Rect::from_center_size(Pos2::new(x + 15.0, row.center().y), Vec2::splat(30.0));
     let paused = p.paused() || p.at_end();
