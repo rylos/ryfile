@@ -24,6 +24,10 @@ pub struct Tab {
     pub id: u64,
     /// a pinned tab stays first and is not closed until unpinned
     pub pinned: bool,
+    /// the navigation lock: the other pane follows the moves (link.rs)
+    pub lock: bool,
+    /// how many steps back and forward the two panes' histories are in step
+    pub in_step: (usize, usize),
 }
 
 /// Ctrl+Tab's list of the tabs, last used first, shown while Ctrl is held.
@@ -289,6 +293,8 @@ pub enum BgDone {
     Edit(PathBuf, Vec<u8>, bool),
     /// files inside an archive that wait for its password to open (with that application)
     OpenAfterPassword(Vec<PathBuf>, Option<crate::open::App>),
+    /// whether the folder a pane is to follow to exists (link.rs)
+    Follow(crate::link::Follow),
 }
 
 pub enum ClipAct {
@@ -428,6 +434,7 @@ impl App {
                 let right = t.right.map(|r| if place(&r) { r } else { fsx::home() });
                 app.add_tab(Loc::Dir(left), right.map(Loc::Dir));
                 app.tab_mut().pinned = t.pinned;
+                app.tab_mut().lock = t.lock;
             }
             app.cur = app.cfg.session_current.min(app.tabs.len() - 1);
             app.pinned_first();
@@ -495,7 +502,7 @@ impl App {
         }
         self.next_tab_id += 1;
         let focus = focus.min(panes.len().saturating_sub(1));
-        self.tabs.push(Tab { panes, focus, id: self.next_tab_id, pinned });
+        self.tabs.push(Tab { panes, focus, id: self.next_tab_id, pinned, lock: false, in_step: (0, 0) });
         self.cur = self.tabs.len() - 1;
     }
 
@@ -1824,6 +1831,9 @@ impl App {
         if act(Action::DualPane) && !chooser {
             self.toggle_split();
         }
+        if k(cs, Key::L) && !chooser {
+            self.toggle_lock();
+        }
         if k(ctrl, Key::B) {
             self.toggle_sidebar();
         }
@@ -2219,6 +2229,7 @@ impl App {
                 pinned: t.pinned,
                 focus: if views { t.focus } else { 0 },
                 views: if views { t.panes.iter().map(|p| PaneView { view: p.view, sort: p.sort, ascending: p.ascending }).collect() } else { Vec::new() },
+                lock: t.lock,
             })
             .collect();
         Layout { name: name.to_string(), current: self.cur, tabs }
@@ -2250,6 +2261,7 @@ impl App {
             let locs =
                 std::iter::once(&t.left).chain(t.right.as_ref()).enumerate().map(|(i, p)| (Loc::Dir(layout_place(p)), t.views.get(i).copied())).collect();
             self.push_tab(locs, t.focus, t.pinned);
+            self.tab_mut().lock = t.lock;
         }
         self.cur = layout.current.min(self.tabs.len() - 1);
         self.pinned_first();
@@ -2453,6 +2465,7 @@ impl eframe::App for App {
                     self.devices_at = Instant::now() - Duration::from_secs(60);
                 }
                 BgDone::OpenAfterPassword(files, app) => self.pw_open = Some((files, app)),
+                BgDone::Follow(f) => self.followed(f),
             }
         }
         // the editor takes the whole window while it is open
@@ -2568,6 +2581,7 @@ impl eframe::App for App {
                 self.handle_events(cur, side, events, mods);
             }
         });
+        self.follow_moves();
         self.draw_context_menu(&ctx);
         self.draw_icon_pick(&ctx);
         self.draw_dialogs(&ctx);

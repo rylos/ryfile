@@ -173,6 +173,9 @@ pub struct Config {
     pub layouts: Vec<Layout>,
     /// the tabs open before the last layout was opened (Reopen previous tabs)
     pub layout_before: Option<Layout>,
+    /// folders linked two by two (link.rs): a pane in one, the other to the same place in
+    /// the other
+    pub folder_pairs: Vec<FolderPair>,
     /// folder icons chosen by hand (iconpick.rs): by path and by name
     pub folder_icons: crate::iconpick::FolderIcons,
     /// the batch rename's saved settings
@@ -198,6 +201,9 @@ pub struct SessionTab {
     /// each pane's view and sort (layouts; the session's tabs take the settings')
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<PaneView>,
+    /// the navigation lock: the other pane follows the moves (link.rs)
+    #[serde(skip_serializing_if = "is_false")]
+    pub lock: bool,
 }
 
 /// A pane's view and sort, kept in a layout.
@@ -223,6 +229,13 @@ fn is_false(b: &bool) -> bool {
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+/// Two folders linked (link.rs), as written in the settings: paths, `~/…` or `/:<conn id>/…`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FolderPair {
+    pub left: String,
+    pub right: String,
 }
 
 impl Default for Config {
@@ -288,6 +301,7 @@ impl Default for Config {
             session_current: 0,
             layouts: Vec::new(),
             layout_before: None,
+            folder_pairs: Vec::new(),
             folder_icons: Default::default(),
             rename_presets: Vec::new(),
             saved_searches: Vec::new(),
@@ -487,5 +501,18 @@ mod tests {
         let old: Config = toml::from_str("[[session]]\nleft = \"/home/u\"\n").unwrap();
         assert_eq!(old.session, [tab("/home/u", None)]);
         assert!(old.layouts.is_empty() && old.layout_before.is_none());
+    }
+
+    #[test]
+    fn the_lock_and_the_pairs_are_kept() {
+        // a session written before the lock: off
+        let old: Config = toml::from_str("[[session]]\nleft = \"/home/u\"\n").unwrap();
+        assert!(!old.session[0].lock && old.folder_pairs.is_empty());
+        let mut c = Config::default();
+        c.session.push(SessionTab { left: "/home/u/dev".into(), right: Some("/:nas/backup".into()), lock: true, ..Default::default() });
+        c.folder_pairs.push(FolderPair { left: "~/dev/app".into(), right: "/:nas/backup/app".into() });
+        let back: Config = toml::from_str(&toml::to_string_pretty(&c).unwrap()).unwrap();
+        assert!(back.session[0].lock);
+        assert_eq!(back.folder_pairs, c.folder_pairs);
     }
 }

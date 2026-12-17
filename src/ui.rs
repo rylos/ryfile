@@ -45,6 +45,9 @@ pub const G_SUBFOLDERS: &str = "@subfolders";
 const SEARCH_PAUSE: Duration = Duration::from_millis(220);
 pub const G_SPLIT: &str = "@split";
 pub const G_INFO: &str = "@info";
+pub const G_LOCK: &str = "@lock";
+pub const G_UNLOCK: &str = "@unlock";
+pub const G_PAIR: &str = "@link";
 pub const G_MENU: &str = "@more";
 pub const G_PLUS: &str = "@plus";
 pub const G_CLOSE: &str = "@close";
@@ -159,6 +162,17 @@ impl App {
                 }
                 if menu_row(ui, &pal, "@split", if self.tab().panes.len() == 2 { tr("Single pane") } else { tr("Dual pane") }, "F3", false).clicked() {
                     self.toggle_split();
+                }
+                if self.tab().panes.len() == 2 {
+                    let on = self.tab().lock;
+                    if menu_row(ui, &pal, if on { "@check" } else { G_LOCK }, tr("Navigation lock"), "Ctrl+Shift+L", false).clicked() {
+                        self.toggle_lock();
+                    }
+                    let (cur, side) = (self.cur, self.tab().focus);
+                    let offer = self.pair_offer(cur, side).is_some();
+                    if ui.add_enabled_ui(offer, |ui| menu_row(ui, &pal, G_PAIR, tr("Open the paired folder"), "", false)).inner.clicked() {
+                        self.open_paired(cur, side);
+                    }
                 }
                 let lr = menu_row(ui, &pal, "@layers", tr("Layouts"), "", false);
                 crate::widgets::glyph(ui.painter(), lr.rect.right_center() - Vec2::new(12.0, 0.0), 13.0, "@chev", pal.subtle);
@@ -427,6 +441,12 @@ impl App {
         let sidebar_on = self.panels_shown.0;
         let mut want_sidebar = false;
         let (mut want_hidden, mut want_split, mut want_info) = (false, false, false);
+        // the navigation lock (link.rs) in two panes, and the folder paired with this one's
+        let (lock_shown, lock_on) = (split && !chooser, self.tabs[tab].lock);
+        let offer = self.pair_offer(tab, side);
+        let (mut want_lock, mut want_pair) = (false, false);
+        let lock_tip = tr("Navigation lock (Ctrl+Shift+L): the other pane follows into the same-named folders, up, back and forward");
+        let pair_tip = offer.as_ref().map(|to| trf("Open the paired folder in the other pane: {}", &[&crate::link::pair_text(to)])).unwrap_or_default();
         // rynas's `.b-new`: the + of the toolbar, for when no empty space is left to click
         let mut want_new: Option<u8> = None;
         // a view chosen from the » menu: list, grid, columns, flat
@@ -471,7 +491,8 @@ impl App {
                 // hidden-files, dual-pane and info buttons first, then the views; the path keeps
                 // room for a few folders (280 px) while it can, then 200
                 let fixed = filter_w + 4.0 + 34.0 + 4.0;
-                let (seg_w, side_w, over_w) = (124.0, 3.0 * 34.0, 34.0);
+                let side_n = 3 + usize::from(lock_shown) + usize::from(offer.is_some());
+                let (seg_w, side_w, over_w) = (124.0, side_n as f32 * 34.0, 34.0);
                 let side_btns = wide - fixed - seg_w - side_w >= 280.0;
                 let seg_shown = side_btns || wide - fixed - seg_w - over_w >= 200.0;
                 let right_w = fixed + if seg_shown { seg_w } else { 0.0 } + if side_btns { side_w } else { over_w };
@@ -656,6 +677,14 @@ impl App {
                                 } else if menu_row(ui, &pal, mark(split, G_SPLIT), tr("Dual pane"), "F3", false).clicked() {
                                     want_split = true;
                                 }
+                                if lock_shown
+                                    && menu_row(ui, &pal, mark(lock_on, G_LOCK), tr("Navigation lock"), "Ctrl+Shift+L", false).on_hover_text(lock_tip).clicked()
+                                {
+                                    want_lock = true;
+                                }
+                                if offer.is_some() && menu_row(ui, &pal, G_PAIR, tr("Open the paired folder"), "", false).on_hover_text(&pair_tip).clicked() {
+                                    want_pair = true;
+                                }
                                 if menu_row(ui, &pal, mark(info_on, G_INFO), tr("Info panel"), "Ctrl+I", false).clicked() {
                                     want_info = true;
                                 }
@@ -698,6 +727,12 @@ impl App {
                             want_sidebar = tool_button(ui, G_SIDEBAR, tr("Sidebar (Ctrl+B)"), true, sidebar_on, &pal).clicked();
                         } else {
                             want_split = tool_button(ui, G_SPLIT, tr("Dual pane (F3)"), true, split, &pal).clicked();
+                        }
+                        if lock_shown {
+                            want_lock = tool_button(ui, if lock_on { G_LOCK } else { G_UNLOCK }, lock_tip, true, lock_on, &pal).clicked();
+                        }
+                        if offer.is_some() {
+                            want_pair = tool_button(ui, G_PAIR, &pair_tip, true, false, &pal).clicked();
                         }
                         let tip = if show_hidden { tr("Hide hidden files (Ctrl+H)") } else { tr("Show hidden files (Ctrl+H)") };
                         want_hidden = tool_button(ui, G_EYE, tip, true, show_hidden, &pal).clicked();
@@ -1022,6 +1057,13 @@ impl App {
         if want_hidden {
             self.toggle_hidden();
         }
+        if want_lock {
+            self.cur = tab;
+            self.toggle_lock();
+        }
+        if want_pair {
+            self.open_paired(tab, side);
+        }
         // any click in the path bar (filter, view buttons) makes this pane the focused one
         if ui.input(|i| i.pointer.any_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| bar.response.rect.contains(p)) {
             events.push(Event::Focus);
@@ -1107,6 +1149,13 @@ impl App {
         let font = FontId::proportional(14.0);
         let bold = crate::widgets::bold(14.0);
         let last = parts.len() - 1;
+        // what the navigation lock could not follow: muted at the field's end, its room
+        // (up to 45 %) taken from the crumbs
+        let notice = self.tabs[tab].panes[side].notice.clone();
+        let small = FontId::proportional(12.0);
+        let notice_w = notice.as_ref().map_or(0.0, |n| (ui.painter().layout_no_wrap(n.clone(), small.clone(), pal.subtle).size().x + 30.0).min(width * 0.45));
+        let field_w = width;
+        let width = width - notice_w;
         // a crumb's width: 6 px of padding each side, its icon (and a hand-picked one) and label
         let widths: Vec<f32> = parts
             .iter()
@@ -1213,6 +1262,13 @@ impl App {
                 crate::widgets::glyph(ui.painter(), Pos2::new(x + 8.0, rect.center().y), 12.0, G_CHEVRON, pal.subtle);
                 x += 16.0;
             }
+        }
+        if let Some(n) = notice {
+            let r = Rect::from_min_max(Pos2::new(rect.left() + field_w - notice_w, rect.top()), Pos2::new(rect.right() - 8.0, rect.bottom()));
+            crate::widgets::glyph(ui.painter(), Pos2::new(r.left() + 8.0, r.center().y), 12.0, "@unlock", pal.subtle);
+            let text = fit_font(ui, &n, &small, r.width() - 22.0);
+            ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, &text, small, pal.subtle);
+            ui.interact(r, ui.scope_id().with(("lock-notice", tab, side)), Sense::hover()).on_hover_text(n);
         }
         if let Some(path) = go {
             self.tabs[tab].panes[side].go(Loc::Dir(path), &ctx);
@@ -1733,6 +1789,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+Tab", "Last used tab; hold Ctrl for the list"),
             ("Ctrl+PgDn / PgUp, Alt+1…9", "Next / previous tab, tab number"),
             ("F3", "Dual pane"),
+            ("Ctrl+Shift+L", "Navigation lock: the other pane follows"),
             ("Tab", "The other pane"),
             ("Ctrl+B / Ctrl+I", "Sidebar / info panel"),
         ],

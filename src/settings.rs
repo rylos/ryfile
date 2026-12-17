@@ -18,6 +18,7 @@ pub enum Page {
     Behavior,
     Transfers,
     Commands,
+    Pairs,
     Keys,
 }
 
@@ -27,6 +28,7 @@ const PAGES: &[(Page, &str, &str)] = &[
     (Page::Behavior, "@settings", mark("Behavior")),
     (Page::Transfers, "@transfers", mark("Transfers")),
     (Page::Commands, "@zap", mark("Commands")),
+    (Page::Pairs, "@link", mark("Folder pairs")),
     (Page::Keys, "@keyboard", mark("Shortcuts")),
 ];
 
@@ -158,6 +160,7 @@ impl App {
                             Page::Behavior => assoc = self.behavior_page(ui, &pal),
                             Page::Transfers => self.transfers_page(ui, &pal),
                             Page::Commands => self.commands_page(ui, &pal),
+                            Page::Pairs => self.pairs_page(ui, &pal),
                             Page::Keys => keys_page(ui, &pal, &self.cfg),
                         }
                         ui.add_space(8.0);
@@ -196,6 +199,7 @@ impl App {
                 favorites_order: keep.favorites_order,
                 session: keep.session,
                 session_current: keep.session_current,
+                folder_pairs: keep.folder_pairs,
                 sidebar_width: keep.sidebar_width,
                 commands: keep.commands,
                 keys: keep.keys,
@@ -372,6 +376,57 @@ impl App {
             assoc = ui.button(tr("Open")).clicked();
         });
         assoc
+    }
+
+    /// The folder pairs (link.rs): one per row with its remove button, then two fields to
+    /// add one, filled in with the panes' folders.
+    fn pairs_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tr(
+                "In two panes, a folder under one side of a pair opens the same place under the other side in the other pane: with the navigation lock (Ctrl+Shift+L) by itself, otherwise with “Open the paired folder”.",
+            ))
+            .color(pal.muted),
+        );
+        ui.add_space(6.0);
+        let mut remove = None;
+        for (i, pair) in self.cfg.folder_pairs.iter().enumerate() {
+            let label = format!("{}  ↔  {}", pair.left, pair.right);
+            widgets::row(ui, pal, &label, "", false, |ui| {
+                if widgets::btn(ui, pal, Some("@trash"), tr("Remove"), widgets::Btn::Danger, true, true).clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.cfg.folder_pairs.remove(i);
+        }
+        // the new pair's two sides, kept between frames; first the two panes' folders
+        let id = ui.scope_id().with("new-pair");
+        let (mut left, mut right) = ui.data(|d| d.get_temp::<(String, String)>(id)).unwrap_or_else(|| {
+            let t = self.tab();
+            let text = |i: usize| t.panes.get(i).and_then(|p| p.dir()).map(crate::link::pair_text).unwrap_or_default();
+            (text(0), text(1))
+        });
+        let mut add = false;
+        widgets::row(ui, pal, tr("Left folder"), tr("A path, ~/… or a server's address"), false, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut left).desired_width(320.0));
+        });
+        widgets::row(ui, pal, tr("Right folder"), tr("The folder linked with it"), true, |ui| {
+            let ok = !left.trim().is_empty() && !right.trim().is_empty() && left.trim() != right.trim();
+            add = widgets::btn(ui, pal, Some("@plus"), tr("Add"), widgets::Btn::Primary, ok, true).clicked() && ok;
+            ui.add_space(6.0);
+            ui.add(egui::TextEdit::singleline(&mut right).desired_width(320.0 - 70.0));
+        });
+        if add {
+            let pair = crate::config::FolderPair { left: left.trim().to_string(), right: right.trim().to_string() };
+            if !self.cfg.folder_pairs.contains(&pair) {
+                self.cfg.folder_pairs.push(pair);
+            }
+            ui.data_mut(|d| d.remove::<(String, String)>(id));
+        } else {
+            ui.data_mut(|d| d.insert_temp(id, (left, right)));
+        }
     }
 
     fn transfers_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {

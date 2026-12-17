@@ -1213,4 +1213,26 @@ pub static IT: &[(&str, &str)] = &[
     ("It stays open at the end, until Enter", "Resta aperto alla fine, fino a Invio"),
     ("Reload the folders when it ends", "Ricarica le cartelle quando finisce"),
     ("Your keys", "I tuoi tasti"),
+    // navigation lock and folder pairs (link.rs)
+    ("Navigation lock", "Blocco navigazione"),
+    ("Navigation lock: the other pane follows", "Blocco navigazione: l'altro pannello segue"),
+    (
+        "Navigation lock (Ctrl+Shift+L): the other pane follows into the same-named folders, up, back and forward",
+        "Blocco navigazione (Ctrl+Shift+L): l'altro pannello segue nelle cartelle con lo stesso nome, su, indietro e avanti",
+    ),
+    ("Navigation lock on: the other pane follows", "Blocco navigazione attivo: l'altro pannello segue"),
+    ("Navigation lock off", "Blocco navigazione disattivato"),
+    ("The navigation lock links the two panes: open the second one first (F3)", "Il blocco navigazione collega i due pannelli: apri prima il secondo (F3)"),
+    ("Not followed: no “{}” here", "Non seguito: qui non c'è «{}»"),
+    ("Open the paired folder", "Apri la cartella abbinata"),
+    ("Open the paired folder in the other pane: {}", "Apri la cartella abbinata nell'altro pannello: {}"),
+    ("Folder pairs", "Coppie di cartelle"),
+    (
+        "In two panes, a folder under one side of a pair opens the same place under the other side in the other pane: with the navigation lock (Ctrl+Shift+L) by itself, otherwise with “Open the paired folder”.",
+        "Con due pannelli, una cartella sotto un lato di una coppia apre nell'altro pannello lo stesso punto sotto l'altro lato: da sola con il blocco navigazione (Ctrl+Shift+L), altrimenti con «Apri la cartella abbinata».",
+    ),
+    ("Left folder", "Cartella di sinistra"),
+    ("Right folder", "Cartella di destra"),
+    ("A path, ~/… or a server's address", "Un percorso, ~/… o l'indirizzo di un server"),
+    ("The folder linked with it", "La cartella collegata"),
 ];

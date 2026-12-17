@@ -77,6 +77,7 @@ pub static ICONS: &[(&str, &str)] = &[
     ("zap", r#"<path d="M13 2L3 14h9l-1 8 10-12h-9z"/>"#),
     ("shield", r#"<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>"#),
     ("lock", r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#),
+    ("unlock", r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.75-1.4"/>"#),
     ("clock", r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>"#),
     ("file", r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>"#),
     (

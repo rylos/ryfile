@@ -41,6 +41,7 @@ mod instance;
 mod jobs;
 mod lineicons;
 mod lineicons_data;
+mod link;
 mod media;
 mod menus;
 mod mimeassoc;

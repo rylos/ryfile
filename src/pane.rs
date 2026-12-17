@@ -81,6 +81,14 @@ impl Loc {
     }
 }
 
+/// How a pane went to another folder, for the navigation lock (link.rs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Go,
+    Back,
+    Forward,
+}
+
 /// What is being dragged inside ryfile.
 #[derive(Clone, Debug)]
 pub struct DragPayload {
@@ -201,6 +209,10 @@ pub struct Pane {
     pub view_seen: Option<(Loc, ViewMode, SortKey, bool)>,
     /// a file chooser's filter (chooser.rs): the items it leaves out are not listed
     pub only: Option<Only>,
+    /// the last move to another place and where it came from: taken by the navigation lock
+    pub moved: Option<(Step, Loc)>,
+    /// what the navigation lock could not follow here, shown muted in the path bar
+    pub notice: Option<String>,
 }
 
 /// Which items a pane lists, by name and whether they are folders.
@@ -275,6 +287,8 @@ impl Pane {
             cols: columns::ColState::default(),
             view_seen: None,
             only: None,
+            moved: None,
+            notice: None,
         }
     }
 
@@ -299,6 +313,7 @@ impl Pane {
         let old = std::mem::replace(&mut self.loc, loc);
         self.back.push(old.clone());
         self.fwd.clear();
+        self.moved = Some((Step::Go, old.clone()));
         self.entered(Some(old), ctx);
     }
 
@@ -315,6 +330,7 @@ impl Pane {
         self.anchor = None;
         self.rename = None;
         self.path_edit = None;
+        self.notice = None;
         // coming back up: the folder we were in gets the cursor
         self.restore_cursor = match (from, &self.loc) {
             (Some(Loc::Dir(old)), Loc::Dir(new)) if old.parent() == Some(new.as_path()) => Some(old),
@@ -339,6 +355,7 @@ impl Pane {
         if let Some(l) = self.back.pop() {
             let old = std::mem::replace(&mut self.loc, l);
             self.fwd.push(old.clone());
+            self.moved = Some((Step::Back, old.clone()));
             self.entered(Some(old), ctx);
         }
     }
@@ -347,6 +364,7 @@ impl Pane {
         if let Some(l) = self.fwd.pop() {
             let old = std::mem::replace(&mut self.loc, l);
             self.back.push(old.clone());
+            self.moved = Some((Step::Forward, old.clone()));
             self.entered(Some(old), ctx);
         }
     }
