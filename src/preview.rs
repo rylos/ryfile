@@ -723,10 +723,14 @@ fn media_look(ui: &mut egui::Ui, body: Rect, m: &MediaLook, entry: Option<&Entry
                 p.toggle_pause();
             }
         }
+        // no picture (yet): mpv's render side is made all the same, on one pixel, so that
+        // it opens the file with a video output
         None if p.loading() => {
+            p.paint(ui.painter(), Rect::from_min_size(area.min, Vec2::splat(1.0)));
             ui.put(Rect::from_center_size(area.center(), Vec2::splat(24.0)), egui::Spinner::new().color(QL_ICON));
         }
         None => {
+            p.paint(ui.painter(), Rect::from_min_size(area.min, Vec2::splat(1.0)));
             let glyph = entry.map(crate::icons::glyph).unwrap_or("\u{f0214}");
             let c = area.center();
             ui.painter().text(c - Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, glyph, icon_font(96.0), QL_ICON);

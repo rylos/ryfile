@@ -168,6 +168,9 @@ struct Gl {
     size: (i32, i32),
     gl: Option<Arc<glow::Context>>,
     failed: bool,
+    /// the file, opened once the render context is there: mpv started without one plays
+    /// the sound alone (its video output fails and the picture is turned off)
+    pending: Option<String>,
 }
 
 // SAFETY: the render context and the GL objects are used on the UI thread only (the paint
@@ -225,10 +228,17 @@ impl Player {
             (lib.set_wakeup_callback)(h, Some(wake), &*ctx as *const egui::Context as *mut c_void);
             let p = Player {
                 mpv: Arc::new(Mpv(h)),
-                gl: Arc::new(Mutex::new(Gl { render: std::ptr::null_mut(), fbo: None, tex: None, size: (0, 0), gl: None, failed: false })),
+                gl: Arc::new(Mutex::new(Gl {
+                    render: std::ptr::null_mut(),
+                    fbo: None,
+                    tex: None,
+                    size: (0, 0),
+                    gl: None,
+                    failed: false,
+                    pending: Some(url.to_string()),
+                })),
                 ctx,
             };
-            p.command(&["loadfile", url]);
             Some(p)
         }
     }
@@ -381,12 +391,15 @@ unsafe fn render(g: &mut Gl, mpv: &Mpv, gl: &Arc<glow::Context>, info: &egui::Pa
             ];
             let mut rc = std::ptr::null_mut();
             if (lib.render_create)(&mut rc, mpv.0, params.as_mut_ptr()) < 0 || rc.is_null() {
+                // the sound at least
                 g.failed = true;
+                load(mpv, g.pending.take());
                 return;
             }
             (lib.render_set_update_callback)(rc, Some(wake), ctx as *mut c_void);
             g.render = rc;
             g.gl = Some(gl.clone());
+            load(mpv, g.pending.take());
         }
         if g.fbo.is_none() || g.size != (w, h) {
             if let Some(t) = g.tex.take() {
@@ -437,6 +450,15 @@ unsafe fn render(g: &mut Gl, mpv: &Mpv, gl: &Arc<glow::Context>, info: &egui::Pa
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, framebuffer(read));
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, framebuffer(draw));
     }
+}
+
+/// mpv opens the file.
+fn load(mpv: &Mpv, url: Option<String>) {
+    let (Some(lib), Some(url)) = (lib(), url) else { return };
+    let (Ok(cmd), Ok(url)) = (CString::new("loadfile"), CString::new(url)) else { return };
+    let args = [cmd.as_ptr(), url.as_ptr(), std::ptr::null()];
+    // SAFETY: a NULL-terminated array of C strings alive for the call
+    unsafe { (lib.command)(mpv.0, args.as_ptr()) };
 }
 
 fn framebuffer(id: i32) -> Option<glow::Framebuffer> {
