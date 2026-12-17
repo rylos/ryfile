@@ -80,6 +80,140 @@ fn describe_remote(path: &Path) -> Facts {
     out
 }
 
+/// The details a batch rename puts in names, by the mask's token: exif_date, exif_time,
+/// camera, width, height, artist, album, title, track. Only those found.
+pub type Fields = std::collections::HashMap<&'static str, String>;
+
+/// [`Fields`] of one file: EXIF and tracks read in Rust, tags and sizes from ffprobe for
+/// videos and songs (on a server through the same loopback server as the info panel).
+pub fn fields(path: &Path) -> Fields {
+    let mut out = Fields::new();
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_string();
+    let remote = crate::vfs::is_remote(path);
+    let mut conn = None;
+    if remote {
+        if let Some((id, parts)) = crate::vfs::split(path)
+            && let Ok(fs) = crate::vfs::connect(&id)
+        {
+            if let Ok(r) = fs.reader(&parts)
+                && let Ok(ms) = MediaSource::seekable(r)
+            {
+                media_fields(ms, &mut out);
+            }
+            conn = Some((fs, parts));
+        }
+    } else if let Ok(ms) = std::fs::File::open(path).map_err(nom_exif::Error::from).and_then(MediaSource::seekable) {
+        media_fields(ms, &mut out);
+    }
+    if !out.contains_key("width")
+        && !remote
+        && crate::icons::is_image(&name)
+        && let Some((w, h)) = if crate::heif::is_heif(&name) { crate::heif::dimensions(path) } else { image::image_dimensions(path).ok() }
+    {
+        out.insert("width", w.to_string());
+        out.insert("height", h.to_string());
+    }
+    if is_av(&ext) && crate::open::has("ffprobe") {
+        let v = match conn {
+            Some((fs, parts)) => serve_ranges(fs, parts).and_then(|(url, stop)| {
+                let v = probe_json(std::ffi::OsStr::new(&url));
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = std::net::TcpStream::connect(url.trim_start_matches("http://").split('/').next().unwrap_or(""));
+                v
+            }),
+            None if !remote => probe_json(path.as_os_str()),
+            None => None,
+        };
+        if let Some(v) = v {
+            probe_fields(&v, &mut out);
+        }
+    }
+    out
+}
+
+/// The EXIF or track part of [`fields`].
+fn media_fields<R: std::io::Read + std::io::Seek>(ms: MediaSource<R>, out: &mut Fields) {
+    let mut parser = MediaParser::new();
+    match ms.kind() {
+        MediaKind::Image => {
+            if let Ok(iter) = parser.parse_exif(ms) {
+                let e = nom_exif::Exif::from(iter);
+                let w = number(e.get(ExifTag::ExifImageWidth)).or_else(|| number(e.get(ExifTag::ImageWidth)));
+                let h = number(e.get(ExifTag::ExifImageHeight)).or_else(|| number(e.get(ExifTag::ImageHeight)));
+                if let (Some(w), Some(h)) = (w, h)
+                    && w > 0.0
+                    && h > 0.0
+                {
+                    let turned = number(e.get(ExifTag::Orientation)).is_some_and(|o| (5.0..=8.0).contains(&o));
+                    let (w, h) = if turned { (h, w) } else { (w, h) };
+                    out.insert("width", (w as u64).to_string());
+                    out.insert("height", (h as u64).to_string());
+                }
+                put_when(out, when(e.get(ExifTag::DateTimeOriginal)));
+                if let Some(c) = camera(text(e.get(ExifTag::Make)), text(e.get(ExifTag::Model))) {
+                    out.insert("camera", c);
+                }
+            }
+        }
+        MediaKind::Track => {
+            if let Ok(t) = parser.parse_track(ms) {
+                if let (Some(w), Some(h)) = (number(t.get(TrackInfoTag::Width)), number(t.get(TrackInfoTag::Height)))
+                    && w > 0.0
+                    && h > 0.0
+                {
+                    out.insert("width", (w as u64).to_string());
+                    out.insert("height", (h as u64).to_string());
+                }
+                put_when(out, when(t.get(TrackInfoTag::CreateDate)));
+                if let Some(c) = camera(text(t.get(TrackInfoTag::Make)), text(t.get(TrackInfoTag::Model))) {
+                    out.insert("camera", c);
+                }
+            }
+        }
+    }
+}
+
+/// A date and time of EXIF ("2024-05-01 13:45:10") as exif_date and exif_time.
+fn put_when(out: &mut Fields, w: Option<String>) {
+    if let Some((d, t)) = w.as_deref().and_then(|w| w.split_once(' ')) {
+        out.insert("exif_date", d.to_string());
+        out.insert("exif_time", t.replace(':', "-"));
+    }
+}
+
+/// The sizes and tags of ffprobe's JSON: the picture's size, title, artist, album and the
+/// track's number (two digits, "3/12" gives 03).
+fn probe_fields(v: &serde_json::Value, out: &mut Fields) {
+    let streams = v["streams"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if let Some(s) = streams.iter().find(|s| s["codec_type"].as_str() == Some("video") && s["disposition"]["attached_pic"].as_i64() != Some(1)) {
+        let (w, h) = (s["width"].as_u64().unwrap_or(0), s["height"].as_u64().unwrap_or(0));
+        if w > 0 && h > 0 {
+            out.insert("width", w.to_string());
+            out.insert("height", h.to_string());
+        }
+    }
+    // tags sit on the format (MP3, MP4, FLAC) or on the audio stream (Ogg, Opus)
+    let audio = streams.iter().find(|s| s["codec_type"].as_str() == Some("audio"));
+    let tag = |keys: &[&str]| {
+        let mut places = vec![&v["format"]["tags"]];
+        if let Some(a) = audio {
+            places.push(&a["tags"]);
+        }
+        places.into_iter().find_map(|t| {
+            keys.iter().find_map(|k| t[*k].as_str().or_else(|| t[k.to_uppercase()].as_str())).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+        })
+    };
+    for key in ["title", "artist", "album"] {
+        if let Some(t) = tag(&[key]) {
+            out.insert(key, t);
+        }
+    }
+    if let Some(n) = tag(&["track", "tracknumber"]).and_then(|t| t.split('/').next().and_then(|n| n.trim().parse::<u32>().ok())) {
+        out.insert("track", format!("{n:02}"));
+    }
+}
+
 /// A loopback HTTP server for one remote file, with byte ranges, for ffprobe: its URL (with
 /// a random path no other program can guess) and the flag that ends it.
 fn serve_ranges(fs: Box<dyn crate::remote::Fs>, parts: Vec<String>) -> Option<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> {
@@ -324,11 +458,8 @@ pub fn clock(s: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-/// Codecs, bitrate and duration from ffprobe (JSON), when it is installed.
-fn ffprobe(path: &std::ffi::OsStr, out: &mut Facts) {
-    if !crate::open::has("ffprobe") {
-        return;
-    }
+/// ffprobe's JSON of the streams and the format, given 8 seconds.
+fn probe_json(path: &std::ffi::OsStr) -> Option<serde_json::Value> {
     let child = std::process::Command::new("ffprobe")
         .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
         .arg(path)
@@ -336,13 +467,21 @@ fn ffprobe(path: &std::ffi::OsStr, out: &mut Facts) {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn();
-    let Ok(child) = child else { return };
+    let child = child.ok()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
     });
-    let Ok(Ok(output)) = rx.recv_timeout(Duration::from_secs(8)) else { return };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else { return };
+    let output = rx.recv_timeout(Duration::from_secs(8)).ok()?.ok()?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// Codecs, bitrate and duration from ffprobe (JSON), when it is installed.
+fn ffprobe(path: &std::ffi::OsStr, out: &mut Facts) {
+    if !crate::open::has("ffprobe") {
+        return;
+    }
+    let Some(v) = probe_json(path) else { return };
     let set = |out: &mut Facts, k: &str, val: String| {
         if let Some(slot) = out.iter_mut().find(|(kk, _)| kk == k) {
             slot.1 = val;

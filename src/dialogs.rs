@@ -808,17 +808,81 @@ impl App {
                 }
                 Dialog::BatchRename(br) => {
                     widgets::head(ui, &pal, G_RENAME, &trf("Rename {}", &[&plural(br.items.len(), "item", "items")]), Tone::Accent);
-                    let problem = br.problem();
+                    // the files' details are read on a thread: drawn again until they are all in
+                    if br.poll() {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                    }
+                    let plan = br.plan();
+                    let before = br.opts.clone();
+                    let presets = &mut self.cfg;
                     widgets::body(ui, |ui| {
                         let half = (ui.available_width() - 12.0) / 2.0;
-                        widgets::field(ui, &pal, tr("Name"), |ui| {
-                            widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.mask), 0.0);
+                        // presets: pick one, save the settings under a name, delete
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            widgets::inline_label(ui, &pal, tr("Preset"));
+                            let names: Vec<String> = presets.rename_presets.iter().map(|p| p.name.clone()).collect();
+                            let mut opts: Vec<(String, &str)> = vec![(String::new(), tr("No preset"))];
+                            opts.extend(names.iter().map(|n| (n.clone(), n.as_str())));
+                            if widgets::select(ui, &pal, "rename-preset", &mut br.preset, &opts, 200.0)
+                                && let Some(p) = presets.rename_presets.iter().find(|p| p.name == br.preset).cloned()
+                            {
+                                br.load(&p);
+                            }
+                            widgets::input(
+                                ui,
+                                &pal,
+                                egui::TextEdit::singleline(&mut br.preset_name).hint_text(widgets::placeholder(&pal, tr("Name of the preset"))),
+                                180.0,
+                            );
+                            let name = br.preset_name.trim().to_string();
+                            if widgets::btn(ui, &pal, None, tr("Save"), Btn::Normal, !name.is_empty(), false).clicked() {
+                                let p = crate::rename::Preset { name: name.clone(), opts: br.opts.clone() };
+                                match presets.rename_presets.iter_mut().find(|q| q.name == name) {
+                                    Some(q) => *q = p,
+                                    None => presets.rename_presets.push(p),
+                                }
+                                presets.save();
+                                br.preset = name;
+                            }
+                            let known = !br.preset.is_empty() && names.contains(&br.preset);
+                            if widgets::btn(ui, &pal, None, tr("Delete"), Btn::Normal, known, false).clicked() {
+                                presets.rename_presets.retain(|p| p.name != br.preset);
+                                presets.save();
+                                br.preset.clear();
+                            }
                         });
-                        // the tokens of the mask: a click adds one at the end
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
-                            for (tok, what) in [
+                        widgets::field(ui, &pal, tr("Name"), |ui| {
+                            widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.opts.mask), 0.0);
+                        });
+                        // the tokens of the mask: a click adds one at the end; the second row,
+                        // the files' details, read only when the mask has one
+                        let chips = |ui: &mut egui::Ui, mask: &mut String, toks: &[(&str, &str)]| {
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                                for (tok, what) in toks {
+                                    let g = ui.painter().layout_no_wrap(tok.to_string(), egui::FontId::monospace(11.5), egui::Color32::PLACEHOLDER);
+                                    let (rect, r) = ui.allocate_exact_size(Vec2::new(g.size().x + 14.0, 20.0), egui::Sense::click());
+                                    let hot = r.hovered();
+                                    ui.painter().rect(
+                                        rect,
+                                        6,
+                                        pal.surface2,
+                                        egui::Stroke::new(1.0, if hot { pal.accent } else { pal.border }),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    ui.painter().galley(rect.center() - g.size() / 2.0, g, if hot { pal.text } else { pal.muted });
+                                    if r.on_hover_text(*what).clicked() {
+                                        mask.push_str(tok);
+                                    }
+                                }
+                            });
+                        };
+                        chips(
+                            ui,
+                            &mut br.opts.mask,
+                            &[
                                 ("[N]", tr("name")),
                                 ("[N2-5]", tr("part")),
                                 ("[E]", tr("extension")),
@@ -826,50 +890,61 @@ impl App {
                                 ("[D]", tr("date")),
                                 ("[T]", tr("time")),
                                 ("[P]", tr("folder")),
-                            ] {
-                                let g = ui.painter().layout_no_wrap(tok.to_string(), egui::FontId::monospace(11.5), egui::Color32::PLACEHOLDER);
-                                let (rect, r) = ui.allocate_exact_size(Vec2::new(g.size().x + 14.0, 20.0), egui::Sense::click());
-                                let hot = r.hovered();
-                                ui.painter().rect(
-                                    rect,
-                                    6,
-                                    pal.surface2,
-                                    egui::Stroke::new(1.0, if hot { pal.accent } else { pal.border }),
-                                    egui::StrokeKind::Inside,
-                                );
-                                ui.painter().galley(rect.center() - g.size() / 2.0, g, if hot { pal.text } else { pal.muted });
-                                if r.on_hover_text(what).clicked() {
-                                    br.mask.push_str(tok);
-                                }
-                            }
-                        });
+                            ],
+                        );
+                        chips(
+                            ui,
+                            &mut br.opts.mask,
+                            &[
+                                ("[exif_date]", tr("date taken (photos, videos)")),
+                                ("[exif_time]", tr("time taken")),
+                                ("[camera]", tr("camera")),
+                                ("[width]", tr("width in pixels")),
+                                ("[height]", tr("height in pixels")),
+                                ("[artist]", tr("artist (songs)")),
+                                ("[album]", tr("album")),
+                                ("[title]", tr("song's title")),
+                                ("[track]", tr("track number")),
+                            ],
+                        );
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             ui.vertical(|ui| {
                                 ui.set_width(half);
-                                widgets::field(ui, &pal, tr("Find"), |ui| widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.find), half));
+                                widgets::field(ui, &pal, tr("Find"), |ui| widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.opts.find), half));
+                                if let Some(e) = &plan.regex_error {
+                                    result_line(ui, e, pal.crit);
+                                }
                             });
                             ui.vertical(|ui| {
                                 ui.set_width(half);
-                                widgets::field(ui, &pal, tr("Replace with"), |ui| widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.replace), half));
+                                let hint = if br.opts.regex { "$1, ${name}" } else { "" };
+                                widgets::field(ui, &pal, tr("Replace with"), |ui| {
+                                    widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.opts.replace).hint_text(widgets::placeholder(&pal, hint)), half)
+                                });
                             });
                         });
-                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 18.0;
+                            widgets::check(ui, &pal, &mut br.opts.regex, tr("Regular expression"));
+                            widgets::check(ui, &pal, &mut br.opts.ignore_case, tr("Ignore case"));
+                        });
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                             widgets::inline_label(ui, &pal, tr("Case"));
                             // "Title" is also a song's title (the info panel): another translation here
                             let cases = [(Case::Keep, tr("Keep")), (Case::Lower, tr("lower")), (Case::Upper, tr("UPPER")), (Case::Title, trc("case", "Title"))];
-                            widgets::seg(ui, &pal, &mut br.case, &cases);
+                            widgets::seg(ui, &pal, &mut br.opts.case, &cases);
                             ui.add_space(10.0);
                             widgets::inline_label(ui, &pal, tr("Counter from"));
-                            widgets::number(ui, &pal, &mut br.start, 0..=u64::MAX, 64.0);
+                            widgets::number(ui, &pal, &mut br.opts.start, 0..=u64::MAX, 64.0);
                             ui.add_space(4.0);
                             widgets::inline_label(ui, &pal, tr("step"));
-                            widgets::number(ui, &pal, &mut br.step, 1..=1000, 52.0);
+                            widgets::number(ui, &pal, &mut br.opts.step, 1..=1000, 52.0);
                             ui.add_space(4.0);
                             widgets::inline_label(ui, &pal, tr("digits"));
-                            widgets::number(ui, &pal, &mut br.digits, 1..=8, 44.0);
+                            widgets::number(ui, &pal, &mut br.opts.digits, 1..=8, 44.0);
                         });
                         // before → after, as rynas's preview list
                         ui.add_space(10.0);
@@ -886,7 +961,7 @@ impl App {
                             egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
                                 let font = egui::FontId::monospace(12.0);
                                 for i in 0..br.items.len() {
-                                    let new = br.new_name(i);
+                                    let new = plan.names[i].as_str();
                                     let same = new == br.items[i].name;
                                     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), egui::Sense::hover());
                                     if i > 0 {
@@ -913,20 +988,32 @@ impl App {
                                         egui::Align2::LEFT_CENTER,
                                         new,
                                         font.clone(),
-                                        if same { pal.muted } else { pal.accent },
+                                        // taken or invalid names in red, as the line under the list
+                                        if plan.bad[i] {
+                                            pal.crit
+                                        } else if same {
+                                            pal.muted
+                                        } else {
+                                            pal.accent
+                                        },
                                     );
                                 }
                             });
                         });
-                        if let Some(p) = &problem {
-                            result_line(ui, p, pal.crit);
+                        // the names above are those of the settings before this frame's edits
+                        if br.opts != before {
+                            ui.ctx().request_repaint();
+                        }
+                        // the regular expression's error is under its field
+                        if let Some(p) = plan.problem.as_ref().filter(|_| plan.regex_error.is_none()) {
+                            result_line(ui, p, if plan.loading { pal.muted } else { pal.crit });
                         }
                     });
                     widgets::foot(
                         ui,
                         |_| {},
                         |ui| {
-                            if widgets::btn(ui, &pal, None, tr("Rename"), Btn::Primary, problem.is_none(), false).clicked() {
+                            if widgets::btn(ui, &pal, None, tr("Rename"), Btn::Primary, plan.problem.is_none(), false).clicked() {
                                 match br.apply() {
                                     Ok(pairs) => {
                                         let n = pairs.len();

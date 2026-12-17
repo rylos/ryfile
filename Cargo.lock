@@ -4539,6 +4539,7 @@ dependencies = [
  "nusb",
  "png",
  "raw-window-handle",
+ "regex",
  "ring",
  "russh",
  "russh-sftp",

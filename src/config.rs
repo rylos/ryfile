@@ -175,6 +175,8 @@ pub struct Config {
     pub layout_before: Option<Layout>,
     /// folder icons chosen by hand (iconpick.rs): by path and by name
     pub folder_icons: crate::iconpick::FolderIcons,
+    /// the batch rename's saved settings
+    pub rename_presets: Vec<crate::rename::Preset>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -281,6 +283,7 @@ impl Default for Config {
             layouts: Vec::new(),
             layout_before: None,
             folder_icons: Default::default(),
+            rename_presets: Vec::new(),
         }
     }
 }
