@@ -179,14 +179,21 @@ pub fn name_tint(name: &str) -> Tint {
 
 /// The kind column: Folder, Image JPG, Source code RS…
 pub fn kind_label(e: &Entry) -> String {
+    let base = kind_base(e);
+    let x = e.ext();
+    if x.is_empty() || !matches!(e.kind, Kind::File | Kind::Link) || e.broken || e.link_dir { base.into() } else { format!("{base} {}", x.to_uppercase()) }
+}
+
+/// The kind without the extension: what the list's "Group by kind" groups by.
+pub fn kind_base(e: &Entry) -> &'static str {
     match e.kind {
-        Kind::Dir => return tr("Folder").into(),
-        Kind::Link if e.broken => return tr("Broken link").into(),
-        Kind::Link if e.link_dir => return tr("Link to folder").into(),
-        Kind::Other => return tr("Special file").into(),
+        Kind::Dir => return tr("Folder"),
+        Kind::Link if e.broken => return tr("Broken link"),
+        Kind::Link if e.link_dir => return tr("Link to folder"),
+        Kind::Other => return tr("Special file"),
         _ => {}
     }
-    let base = match name_tint(&e.name) {
+    match name_tint(&e.name) {
         Tint::Image => tr("Image"),
         Tint::Video => tr("Video"),
         Tint::Music => tr("Audio"),
@@ -201,9 +208,7 @@ pub fn kind_label(e: &Entry) -> String {
         _ if e.mode & 0o111 != 0 && e.kind == Kind::File => tr("Executable"),
         _ if e.kind == Kind::Link => tr("Link"),
         _ => tr("File"),
-    };
-    let x = e.ext();
-    if x.is_empty() { base.into() } else { format!("{base} {}", x.to_uppercase()) }
+    }
 }
 
 /// A picture ryfile decodes: the image crate's formats, and HEIC/HEIF through libheif.
@@ -266,6 +271,8 @@ mod tests {
             broken: false,
             size: 0,
             mtime: 0,
+            atime: 0,
+            btime: 0,
             mode: 0o644,
             uid: 0,
             gid: 0,

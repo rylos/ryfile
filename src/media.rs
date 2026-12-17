@@ -41,6 +41,58 @@ pub fn describe(path: &Path) -> Facts {
     out
 }
 
+/// Width × height and length in seconds of a local picture, video or song, for the list's
+/// columns: the image's header (turned by its EXIF orientation), the track's own data, and
+/// ffprobe only for what those leave out (songs).
+pub fn numbers(path: &Path) -> (Option<(u32, u32)>, Option<f64>) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_string();
+    if crate::icons::is_image(&name) {
+        let dims = if crate::heif::is_heif(&name) { crate::heif::dimensions(path) } else { image::image_dimensions(path).ok() };
+        let turned = matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "tif" | "tiff")
+            && std::fs::File::open(path)
+                .map_err(nom_exif::Error::from)
+                .and_then(MediaSource::seekable)
+                .and_then(|ms| MediaParser::new().parse_exif(ms))
+                .is_ok_and(|iter| number(nom_exif::Exif::from(iter).get(ExifTag::Orientation)).is_some_and(|o| (5.0..=8.0).contains(&o)));
+        return (dims.map(|(w, h)| if turned { (h, w) } else { (w, h) }), None);
+    }
+    if !is_av(&ext) {
+        return (None, None);
+    }
+    let (mut dims, mut secs) = (None, None);
+    if let Ok(ms) = std::fs::File::open(path).map_err(nom_exif::Error::from).and_then(MediaSource::seekable)
+        && ms.kind() == MediaKind::Track
+        && let Ok(t) = MediaParser::new().parse_track(ms)
+    {
+        if let (Some(w), Some(h)) = (number(t.get(TrackInfoTag::Width)), number(t.get(TrackInfoTag::Height)))
+            && w > 0.0
+            && h > 0.0
+        {
+            dims = Some((w as u32, h as u32));
+        }
+        secs = number(t.get(TrackInfoTag::DurationMs)).filter(|d| *d > 0.0).map(|d| d / 1000.0);
+    }
+    if secs.is_none() {
+        let mut out = Facts::new();
+        ffprobe(path.as_os_str(), &mut out);
+        let get = |k: &str| out.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone());
+        secs = get("Duration").and_then(|d| unclock(&d));
+        if dims.is_none() {
+            dims = get("Resolution").and_then(|r| {
+                let (w, h) = r.split_once(" × ")?;
+                Some((w.parse().ok()?, h.parse().ok()?))
+            });
+        }
+    }
+    (dims, secs)
+}
+
+/// "1:02:03" or "2:03" back to seconds.
+fn unclock(s: &str) -> Option<f64> {
+    s.split(':').try_fold(0.0, |acc, p| Some(acc * 60.0 + p.parse::<f64>().ok()?))
+}
+
 /// The same for a file on a server: EXIF and tracks read through the connection (seeking
 /// only to what they need), codecs and bitrate from ffprobe reading it over a loopback
 /// HTTP server that serves byte ranges from the connection, so a video whose index sits at

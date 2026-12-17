@@ -4,9 +4,10 @@
 //! or as Miller columns (`columns`).
 
 mod columns;
+mod groups;
 mod tree;
 
-use crate::config::{Config, ViewMode};
+use crate::config::{Config, GroupBy, ViewMode};
 use crate::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use crate::fsx::{self, Entry, SortKey};
 use crate::i18n::{tr, trf};
@@ -20,6 +21,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
+
+#[cfg(test)]
+pub(crate) use groups::titles as group_titles;
 
 /// The height of a list row for the text size and density settings (26 at the defaults).
 pub fn row_h(cfg: &Config) -> f32 {
@@ -47,7 +51,7 @@ pub fn text_px(cfg: &Config) -> (f32, f32) {
 type SelCache = ((usize, u64, usize, usize, u64), (usize, u64));
 const SEARCH_LIMIT: usize = 100_000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Loc {
     Dir(PathBuf),
     Trash,
@@ -112,6 +116,8 @@ pub enum Event {
     ColDone,
     /// a column shown or hidden from the header's menu, by `Col::key`
     ColToggle(&'static str),
+    /// the list grouped another way, from the header's menu
+    Group(GroupBy),
 }
 
 enum LoadMsg {
@@ -152,6 +158,20 @@ pub struct Pane {
     pub view: ViewMode,
     pub sort: SortKey,
     pub ascending: bool,
+    /// the list view's groups (groups.rs)
+    pub group: GroupBy,
+    /// the rows of the grouped list, and the row of each item shown
+    rows: Vec<groups::Row>,
+    vis_row: Vec<usize>,
+    /// the groups folded, by folder, grouping and title (kept while ryfile runs)
+    folded: HashSet<(Loc, GroupBy, String)>,
+    /// the Git column: the states of the folder, the listing they were asked for
+    git: Option<(PathBuf, Arc<crate::git::Status>)>,
+    git_rx: Option<Receiver<(PathBuf, Option<crate::git::Status>)>>,
+    git_for: u64,
+    /// sorted by a media column: the answers seen, and when it sorted again
+    media_seen: u64,
+    media_sorted: Instant,
     pub loading: bool,
     pub error: Option<String>,
     generation: u64,
@@ -206,7 +226,7 @@ pub struct Pane {
     typeahead: (String, Instant),
     cols: columns::ColState,
     /// the folder, view and sort last seen by the per-folder memory (`views.rs`)
-    pub view_seen: Option<(Loc, ViewMode, SortKey, bool)>,
+    pub view_seen: Option<(Loc, ViewMode, SortKey, bool, GroupBy)>,
     /// a file chooser's filter (chooser.rs): the items it leaves out are not listed
     pub only: Option<Only>,
     /// the last move to another place and where it came from: taken by the navigation lock
@@ -245,6 +265,15 @@ impl Pane {
             view: cfg.view,
             sort: cfg.sort,
             ascending: cfg.ascending,
+            group: cfg.group_by,
+            rows: Vec::new(),
+            vis_row: Vec::new(),
+            folded: HashSet::new(),
+            git: None,
+            git_rx: None,
+            git_for: 0,
+            media_seen: 0,
+            media_sorted: Instant::now(),
             loading: false,
             error: None,
             generation: 0,
@@ -348,6 +377,8 @@ impl Pane {
         self.dir_sizes.clear();
         self.sizes_cancel.store(true, Ordering::SeqCst);
         self.sizes_rx = None;
+        self.git = None;
+        self.git_rx = None;
         self.reload(ctx);
     }
 
@@ -558,11 +589,55 @@ impl Pane {
         }
         changed |= self.poll_tree();
         changed |= self.poll_sizes();
+        changed |= self.poll_media(ctx);
+        self.poll_git(cfg, ctx);
         self.poll_kids(ctx);
         self.cols.poll();
         if changed {
             self.refresh(cfg);
         }
+    }
+
+    /// The Git column: one `git status` for each listing of the folder, on a thread.
+    fn poll_git(&mut self, cfg: &Config, ctx: &egui::Context) {
+        if let Some(rx) = &self.git_rx
+            && let Ok((dir, st)) = rx.try_recv()
+        {
+            self.git_rx = None;
+            self.git = st.filter(|_| self.dir() == Some(dir.as_path())).map(|s| (dir, Arc::new(s)));
+        }
+        if !cfg.col_git || self.git_for == self.generation || self.git_rx.is_some() {
+            return;
+        }
+        let Some(dir) = self.dir().map(Path::to_path_buf) else { return };
+        self.git_for = self.generation;
+        let (tx, rx) = channel();
+        self.git_rx = Some(rx);
+        let c = ctx.clone();
+        let _ = std::thread::Builder::new().name("ryfile-git".into()).spawn(move || {
+            let st = crate::git::status(&dir);
+            let _ = tx.send((dir, st));
+            c.request_repaint();
+        });
+    }
+
+    /// A list sorted by a media column sorts again as their values come, at most a few
+    /// times a second.
+    fn poll_media(&mut self, ctx: &egui::Context) -> bool {
+        if !matches!(self.sort, SortKey::Dimensions | SortKey::Duration) {
+            return false;
+        }
+        let n = crate::mediacols::answers();
+        if n == self.media_seen {
+            return false;
+        }
+        if self.media_sorted.elapsed() < Duration::from_millis(400) {
+            ctx.request_repaint_after(Duration::from_millis(400));
+            return false;
+        }
+        self.media_seen = n;
+        self.media_sorted = Instant::now();
+        true
     }
 
     fn reload_keep(&mut self, ctx: &egui::Context) {
@@ -594,6 +669,7 @@ impl Pane {
                 })
                 .collect();
         }
+        self.group_visible();
         self.branches = tree::branches_of(self.visible.iter().map(|&i| self.depth.get(i).copied().unwrap_or(0)));
         let names: HashSet<&PathBuf> = self.entries.iter().map(|e| &e.path).collect();
         self.selected.retain(|p| names.contains(p));
@@ -847,6 +923,11 @@ impl Pane {
                 }
             }
         }
+        if matches!(self.sort, SortKey::Dimensions | SortKey::Duration) {
+            for e in v.iter().filter(|e| !e.is_dir_like()) {
+                crate::mediacols::request(&e.path, e.mtime);
+            }
+        }
         fsx::sort(v, self.sort, self.ascending, cfg.folders_first);
         if cfg.hidden_last {
             // stable: the order above stays inside each group
@@ -864,8 +945,8 @@ impl Pane {
         }
         let cur = self.cursor_entry().map(|e| e.path.clone());
         self.view = view;
-        // the folders opened in place show in the list view only
-        if !self.tree.is_empty() {
+        // the folders opened in place and the groups show in the list view only
+        if !self.tree.is_empty() || self.group != GroupBy::None {
             self.restore_cursor = cur;
             self.refresh(cfg);
         }
@@ -1217,7 +1298,7 @@ impl Pane {
                 *w = w.min(c.compact().max(title(*c)));
             }
         }
-        for drop in [Col::Kind, Col::Perms, Col::Owner, Col::Modified, Col::Size] {
+        for drop in [Col::Accessed, Col::Created, Col::Git, Col::Duration, Col::Dims, Col::Kind, Col::Perms, Col::Owner, Col::Modified, Col::Size] {
             if roomy(&v) {
                 break;
             }
@@ -1235,6 +1316,10 @@ impl Pane {
             Some(Some((id, _))) => (true, crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Smb)),
             _ => (false, false),
         };
+        // git and the media are read only here, not on a server
+        if cfg.col_git && !remote {
+            v.push((Col::Git, 30.0));
+        }
         if cfg.col_perms && !smb {
             v.push((Col::Perms, 92.0));
         }
@@ -1244,12 +1329,25 @@ impl Pane {
         if cfg.col_size {
             v.push((Col::Size, 66.0));
         }
+        if cfg.col_dims && !remote {
+            v.push((Col::Dims, 84.0));
+        }
+        if cfg.col_duration && !remote {
+            v.push((Col::Duration, 60.0));
+        }
         if cfg.col_kind {
             v.push((Col::Kind, 130.0));
         }
+        let date_w = if cfg.full_dates { 150.0 } else { 116.0 };
         if cfg.col_modified {
             let trash = self.loc == Loc::Trash;
-            v.push((Col::Modified, if cfg.full_dates || trash { 150.0 } else { 116.0 }));
+            v.push((Col::Modified, if trash { 150.0 } else { date_w }));
+        }
+        if cfg.col_created && !remote {
+            v.push((Col::Created, date_w));
+        }
+        if cfg.col_accessed && !remote {
+            v.push((Col::Accessed, date_w));
         }
         v
     }
@@ -1276,7 +1374,7 @@ impl Pane {
         cells.push((name_r, "Name", Some(SortKey::Name), Align2::LEFT_CENTER));
         for (r, label, key, align) in cells {
             let resp = ui.interact(r, ui.scope_id().with(("hdr", label)), Sense::click());
-            column_menu(&resp, dc, events);
+            column_menu(&resp, dc, self.group, events);
             let active = key == Some(self.sort);
             let color = if resp.hovered() && key.is_some() { dc.pal.text } else { dc.pal.subtle };
             // the English label is the id of the header cell: translated only here
@@ -1310,7 +1408,7 @@ impl Pane {
             let ex = r.left() - 5.0;
             let grip = Rect::from_min_max(Pos2::new(ex - 5.0, r.top()), Pos2::new(ex + 5.0, r.bottom()));
             let resp = ui.interact(grip, ui.scope_id().with(("hdr-edge", c.key())), Sense::click_and_drag());
-            column_menu(&resp, dc, events);
+            column_menu(&resp, dc, self.group, events);
             let lit = resp.hovered() || resp.dragged();
             if lit {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -1343,14 +1441,18 @@ impl Pane {
         if self.draw_header(ui, dc, &cols, events) {
             self.refresh(dc.cfg);
         }
-        let n = self.visible.len();
+        // a grouped list has the titles of its groups among the items
+        let grouped = self.rows_ok();
+        let n = if grouped { self.rows.len() } else { self.visible.len() };
         let row_h = row_h(dc.cfg);
         let tree_on = self.tree_on(dc.cfg);
         let mut toggle = None;
+        let mut fold = None;
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("list");
         if self.scroll_to_cursor {
             let spacing = ui.spacing().item_spacing.y;
-            let target = self.cursor as f32 * (row_h + spacing);
+            let row = if grouped { self.vis_row.get(self.cursor).copied().unwrap_or(0) } else { self.cursor };
+            let target = row as f32 * (row_h + spacing);
             let view_h = ui.available_height() - 4.0;
             let cur = ui.ctx().memory(|m| m.data.get_temp::<f32>(ui.scope_id().with("list-off"))).unwrap_or(0.0);
             let off = if target < cur {
@@ -1365,9 +1467,21 @@ impl Pane {
         }
         let out = sa.show_rows(ui, row_h, n, |ui, range| {
             let width = ui.available_width();
-            for vis in range {
+            for row in range {
                 let (id, rect) = ui.allocate_space(Vec2::new(width, row_h));
                 let rect = rect.shrink2(Vec2::new(side, 0.0));
+                let vis = match self.rows.get(row).filter(|_| grouped) {
+                    Some(groups::Row::Head { label, count, folded }) => {
+                        let resp = ui.interact(rect, id, Sense::click());
+                        paint_head(ui, rect, &resp, label, *count, *folded, dc);
+                        if resp.clicked() {
+                            fold = Some(label.clone());
+                        }
+                        continue;
+                    }
+                    Some(groups::Row::Item(v)) => *v,
+                    None => row,
+                };
                 let resp = ui.interact(rect, id, Sense::click_and_drag());
                 self.band(rect, vis);
                 self.paint_row(ui, rect, &resp, vis, dc, &cols);
@@ -1382,6 +1496,10 @@ impl Pane {
         if let Some(p) = toggle {
             events.push(Event::Focus);
             self.toggle_open(&p, None, dc.cfg, ui.ctx());
+        }
+        if let Some(label) = fold {
+            events.push(Event::Focus);
+            self.toggle_group(&label, dc.cfg);
         }
     }
 
@@ -1532,17 +1650,57 @@ impl Pane {
                     let g = elided(&painter, icons::kind_label(e).to_string(), FontId::proportional(col_px - 0.5), pal.subtle, r.width());
                     painter.galley(Pos2::new(r.left(), r.center().y - g.size().y / 2.0), g, pal.subtle);
                 }
-                Col::Modified => {
-                    let text = match &e.trash {
-                        Some(t) => t.deleted.get(..16).unwrap_or(&t.deleted).to_string(),
-                        None if cfg.relative_dates => crate::views::relative_date(e.mtime, cfg.full_dates),
-                        None => fsx::eza_date(e.mtime, cfg.full_dates),
+                Col::Modified | Col::Created | Col::Accessed => {
+                    let t = match c {
+                        Col::Created => e.btime,
+                        Col::Accessed => e.atime,
+                        _ => e.mtime,
                     };
-                    if cfg.today_highlight && e.trash.is_none() && crate::views::is_today(e.mtime) {
+                    let text = match &e.trash {
+                        Some(ti) if c == Col::Modified => ti.deleted.get(..16).unwrap_or(&ti.deleted).to_string(),
+                        _ if cfg.relative_dates => crate::views::relative_date(t, cfg.full_dates),
+                        _ => fsx::eza_date(t, cfg.full_dates),
+                    };
+                    if cfg.today_highlight && e.trash.is_none() && crate::views::is_today(t) {
                         // today's dates in the accent colour and bold (rynas's "Highlight today's dates")
                         painter.text(r.left_center(), Align2::LEFT_CENTER, text, FontId::new(col_px, FontFamily::Name("bold".into())), pal.accent);
                     } else {
                         painter.text(r.left_center(), Align2::LEFT_CENTER, text, small.clone(), if cfg.colors { pal.t_blue } else { pal.muted });
+                    }
+                }
+                Col::Dims | Col::Duration => {
+                    // read on a worker (mediacols.rs): nothing until it comes
+                    if !e.is_dir_like()
+                        && let Some(m) = crate::mediacols::get(&e.path, e.mtime, ui.ctx())
+                    {
+                        let text = match c {
+                            Col::Dims => m.dims.map(|(w, h)| format!("{w}×{h}")),
+                            _ => m.secs.map(crate::media::clock),
+                        };
+                        if let Some(text) = text {
+                            painter.text(r.right_center(), Align2::RIGHT_CENTER, text, small.clone(), if cfg.colors { pal.t_purple } else { pal.muted });
+                        }
+                    }
+                }
+                Col::Git => {
+                    if let Some(st) = self.git.as_ref().and_then(|(_, g)| g.of(&e.path)) {
+                        use crate::git::State;
+                        let col = match st {
+                            State::Modified => pal.t_yellow,
+                            State::Added => pal.t_green,
+                            State::Untracked => pal.t_cyan,
+                            State::Renamed => pal.t_blue,
+                            State::Conflict => pal.t_red,
+                            State::Ignored => pal.subtle,
+                        };
+                        let col = if cfg.colors || st == State::Ignored { col } else { pal.muted };
+                        painter.text(
+                            r.left_center() + Vec2::new(4.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            st.letter(),
+                            FontId::new(col_px, FontFamily::Name("bold".into())),
+                            col,
+                        );
                     }
                 }
             }
@@ -1689,11 +1847,16 @@ impl Pane {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Col {
+    Git,
     Perms,
     Owner,
     Size,
+    Dims,
+    Duration,
     Kind,
     Modified,
+    Created,
+    Accessed,
 }
 
 impl Col {
@@ -1705,6 +1868,11 @@ impl Col {
             Col::Size => "size",
             Col::Kind => "kind",
             Col::Modified => "modified",
+            Col::Created => "created",
+            Col::Accessed => "accessed",
+            Col::Dims => "dims",
+            Col::Duration => "duration",
+            Col::Git => "git",
         }
     }
 
@@ -1716,6 +1884,11 @@ impl Col {
             Col::Size => ("Size", Some(SortKey::Size), Align2::RIGHT_CENTER),
             Col::Kind => ("Kind", Some(SortKey::Kind), Align2::LEFT_CENTER),
             Col::Modified => ("Modified", Some(SortKey::Modified), Align2::LEFT_CENTER),
+            Col::Created => ("Created", Some(SortKey::Created), Align2::LEFT_CENTER),
+            Col::Accessed => ("Accessed", Some(SortKey::Accessed), Align2::LEFT_CENTER),
+            Col::Dims => ("Dimensions", Some(SortKey::Dimensions), Align2::RIGHT_CENTER),
+            Col::Duration => ("Duration", Some(SortKey::Duration), Align2::RIGHT_CENTER),
+            Col::Git => ("Git", None, Align2::LEFT_CENTER),
         }
     }
 
@@ -1727,12 +1900,39 @@ impl Col {
             Col::Kind => 90.0,
             Col::Perms => 92.0,
             Col::Size => 66.0,
-            Col::Modified => f32::INFINITY,
+            Col::Dims => 84.0,
+            Col::Duration => 60.0,
+            Col::Git => 30.0,
+            Col::Modified | Col::Created | Col::Accessed => f32::INFINITY,
         }
     }
 
     fn min_width(self) -> f32 {
         if self == Col::Size { 60.0 } else { 36.0 }
+    }
+}
+
+/// The title row of a group: an arrow that folds it, its name, how many items it has, a line.
+fn paint_head(ui: &egui::Ui, rect: Rect, resp: &egui::Response, label: &str, count: usize, folded: bool, dc: &DrawCtx) {
+    let pal = dc.pal;
+    let painter = ui.painter_at(rect);
+    if resp.hovered() {
+        painter.rect_filled(rect.shrink2(Vec2::new(2.0, 0.0)), CornerRadius::same(4), pal.surface_hover);
+    }
+    let cy = rect.center().y;
+    let color = if resp.hovered() { pal.text } else { pal.muted };
+    crate::lineicons::paint_turned(&painter, Pos2::new(rect.left() + 18.0, cy), 12.0, "chev", color, if folded { 0.0 } else { std::f32::consts::FRAC_PI_2 });
+    let (name_px, col_px) = text_px(dc.cfg);
+    let g = painter.layout_no_wrap(label.to_string(), FontId::new(name_px - 1.0, FontFamily::Name("bold".into())), pal.text);
+    let gw = g.size().x;
+    let x = rect.left() + 32.0;
+    painter.galley(Pos2::new(x, cy - g.size().y / 2.0), g, pal.text);
+    let n = painter.layout_no_wrap(count.to_string(), FontId::proportional(col_px), pal.subtle);
+    let nw = n.size().x;
+    painter.galley(Pos2::new(x + gw + 8.0, cy - n.size().y / 2.0), n, pal.subtle);
+    let from = x + gw + nw + 18.0;
+    if from < rect.right() - 12.0 {
+        painter.hline(from..=rect.right() - 12.0, cy, Stroke::new(1.0, pal.border));
     }
 }
 
@@ -1778,21 +1978,52 @@ fn fit_widths(v: &mut [(Col, f32)], chosen: &std::collections::BTreeMap<String, 
     }
 }
 
-/// The header's menu (right click): the columns to show, as in Settings.
-fn column_menu(resp: &egui::Response, dc: &DrawCtx, events: &mut Vec<Event>) {
+/// The header's menu (right click): the columns to show, as in Settings, and "Group by".
+fn column_menu(resp: &egui::Response, dc: &DrawCtx, group: GroupBy, events: &mut Vec<Event>) {
     resp.context_menu(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let c = dc.cfg;
-        for (col, on) in
-            [(Col::Perms, c.col_perms), (Col::Owner, c.col_owner), (Col::Size, c.col_size), (Col::Kind, c.col_kind), (Col::Modified, c.col_modified)]
-        {
+        let cols = [
+            (Col::Perms, c.col_perms),
+            (Col::Owner, c.col_owner),
+            (Col::Size, c.col_size),
+            (Col::Kind, c.col_kind),
+            (Col::Modified, c.col_modified),
+            (Col::Created, c.col_created),
+            (Col::Accessed, c.col_accessed),
+            (Col::Dims, c.col_dims),
+            (Col::Duration, c.col_duration),
+            (Col::Git, c.col_git),
+        ];
+        for (col, on) in cols {
             let (label, _, _) = col.head();
             if crate::widgets::menu_row(ui, dc.pal, if on { "@check" } else { "" }, tr(label), "", false).clicked() {
                 events.push(Event::ColToggle(col.key()));
                 ui.close();
             }
         }
+        crate::widgets::menu_sep(ui, dc.pal);
+        if let Some(g) = group_menu(ui, dc.pal, group) {
+            events.push(Event::Group(g));
+            ui.close();
+        }
     });
+}
+
+/// The "Group by" row of a menu and its submenu: the grouping chosen.
+pub fn group_menu(ui: &mut egui::Ui, pal: &Palette, now: GroupBy) -> Option<GroupBy> {
+    let row = crate::widgets::menu_row(ui, pal, "@sort", tr("Group by"), "", false);
+    crate::widgets::glyph(ui.painter(), row.rect.right_center() - Vec2::new(12.0, 0.0), 13.0, "@chev", pal.subtle);
+    let mut chosen = None;
+    egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for g in GroupBy::ALL {
+            if crate::widgets::menu_row(ui, pal, if g == now { "@check" } else { "" }, g.label(), "", false).clicked() {
+                chosen = Some(g);
+            }
+        }
+    });
+    chosen
 }
 
 #[cfg(test)]

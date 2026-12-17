@@ -51,6 +51,32 @@ pub enum NewTabIn {
     Folder,
 }
 
+/// How the list view puts its items in groups, each under a title row (Directory Opus's
+/// "Group by").
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+pub enum GroupBy {
+    #[default]
+    None,
+    Kind,
+    Modified,
+    Size,
+    Letter,
+}
+
+impl GroupBy {
+    pub const ALL: [GroupBy; 5] = [GroupBy::None, GroupBy::Kind, GroupBy::Modified, GroupBy::Size, GroupBy::Letter];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GroupBy::None => tr("None"),
+            GroupBy::Kind => tr("Kind"),
+            GroupBy::Modified => tr("Modified"),
+            GroupBy::Size => tr("Size"),
+            GroupBy::Letter => tr("First letter"),
+        }
+    }
+}
+
 /// The view and sort remembered for one folder ("Remember view and sort for each folder").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FolderView {
@@ -58,6 +84,8 @@ pub struct FolderView {
     pub view: ViewMode,
     pub sort: SortKey,
     pub ascending: bool,
+    #[serde(default)]
+    pub group: GroupBy,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -102,12 +130,21 @@ pub struct Config {
     pub col_kind: bool,
     pub col_perms: bool,
     pub col_owner: bool,
+    /// birth time (statx), last access, width × height of pictures and videos, length of
+    /// songs and videos, the file's state in its git work tree
+    pub col_created: bool,
+    pub col_accessed: bool,
+    pub col_dims: bool,
+    pub col_duration: bool,
+    pub col_git: bool,
     /// the widths given to the list's columns by dragging their edges, by `Col::key`
     pub col_widths: std::collections::BTreeMap<String, f32>,
     pub view: ViewMode,
     pub grid_size: f32,
     pub sort: SortKey,
     pub ascending: bool,
+    /// the grouping last used (the folders' own ones are in `folder_views`)
+    pub group_by: GroupBy,
     pub conflict: Conflict,
     pub sidebar: bool,
     pub sidebar_width: f32,
@@ -258,11 +295,17 @@ impl Default for Config {
             col_kind: false,
             col_perms: true,
             col_owner: false,
+            col_created: false,
+            col_accessed: false,
+            col_dims: false,
+            col_duration: false,
+            col_git: false,
             col_widths: Default::default(),
             view: ViewMode::List,
             grid_size: 96.0,
             sort: SortKey::Name,
             ascending: true,
+            group_by: GroupBy::None,
             conflict: Conflict::Ask,
             sidebar: true,
             sidebar_width: 210.0,

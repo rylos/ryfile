@@ -2338,10 +2338,19 @@ impl App {
                         "owner" => &mut c.col_owner,
                         "size" => &mut c.col_size,
                         "kind" => &mut c.col_kind,
+                        "created" => &mut c.col_created,
+                        "accessed" => &mut c.col_accessed,
+                        "dims" => &mut c.col_dims,
+                        "duration" => &mut c.col_duration,
+                        "git" => &mut c.col_git,
                         _ => &mut c.col_modified,
                     };
                     *on = !*on;
                     self.cfg.save();
+                }
+                Event::Group(by) => {
+                    let cfg = self.cfg.clone();
+                    self.tabs[tab].panes[side].set_group(by, &cfg);
                 }
                 Event::Open(p) => {
                     self.tabs[tab].focus = side;

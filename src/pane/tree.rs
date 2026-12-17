@@ -18,7 +18,13 @@ pub(crate) struct TreeMsg {
 impl Pane {
     /// Whether folders open in place: the setting, in the list view of a plain folder.
     pub fn tree_on(&self, cfg: &Config) -> bool {
-        cfg.expand_folders && self.view == ViewMode::List && self.search.is_none() && !self.flat && matches!(self.loc, Loc::Dir(_))
+        // a grouped list is a flat one
+        cfg.expand_folders
+            && self.view == ViewMode::List
+            && self.group == crate::config::GroupBy::None
+            && self.search.is_none()
+            && !self.flat
+            && matches!(self.loc, Loc::Dir(_))
     }
 
     /// A folder (or a link to one) that opens in place.

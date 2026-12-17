@@ -28,6 +28,9 @@ pub struct Entry {
     pub broken: bool,
     pub size: u64,
     pub mtime: i64,
+    /// last access and birth (statx), 0 when not known
+    pub atime: i64,
+    pub btime: i64,
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
@@ -69,6 +72,8 @@ impl Entry {
             broken: false,
             size: meta.len(),
             mtime: meta.mtime(),
+            atime: meta.atime(),
+            btime: meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64),
             mode: meta.permissions().mode(),
             uid: meta.uid(),
             gid: meta.gid(),
@@ -176,6 +181,11 @@ pub enum SortKey {
     Size,
     Modified,
     Kind,
+    Created,
+    Accessed,
+    /// by pixels, from the media cache (mediacols.rs)
+    Dimensions,
+    Duration,
 }
 
 /// Natural order: "file2" before "file10", case folded.
@@ -265,8 +275,19 @@ fn natural_folded(a: &str, b: &str) -> Ordering {
 
 pub fn sort(entries: &mut Vec<Entry>, key: SortKey, ascending: bool, folders_first: bool) {
     // the keys once per entry, not once per comparison: 100k names sort in a few ms
-    let keys: Vec<(bool, String, String)> =
-        entries.iter().map(|e| (e.is_dir_like(), e.name.chars().map(fold).collect(), if key == SortKey::Kind { e.ext() } else { String::new() })).collect();
+    let num = |e: &Entry| -> u64 {
+        match key {
+            SortKey::Created => e.btime.max(0) as u64,
+            SortKey::Accessed => e.atime.max(0) as u64,
+            SortKey::Dimensions => crate::mediacols::cached(&e.path, e.mtime).and_then(|m| m.dims).map_or(0, |(w, h)| w as u64 * h as u64),
+            SortKey::Duration => crate::mediacols::cached(&e.path, e.mtime).and_then(|m| m.secs).map_or(0, |s| (s * 1000.0) as u64),
+            _ => 0,
+        }
+    };
+    let keys: Vec<(bool, String, String, u64)> = entries
+        .iter()
+        .map(|e| (e.is_dir_like(), e.name.chars().map(fold).collect(), if key == SortKey::Kind { e.ext() } else { String::new() }, num(e)))
+        .collect();
     let mut idx: Vec<usize> = (0..entries.len()).collect();
     idx.sort_by(|&x, &y| {
         let (a, b) = (&entries[x], &entries[y]);
@@ -283,6 +304,7 @@ pub fn sort(entries: &mut Vec<Entry>, key: SortKey, ascending: bool, folders_fir
             SortKey::Size => a.size.cmp(&b.size).then_with(name),
             SortKey::Modified => a.mtime.cmp(&b.mtime).then_with(name),
             SortKey::Kind => ka.2.cmp(&kb.2).then_with(name),
+            SortKey::Created | SortKey::Accessed | SortKey::Dimensions | SortKey::Duration => ka.3.cmp(&kb.3).then_with(name),
         };
         if ascending { o } else { o.reverse() }
     });

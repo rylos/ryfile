@@ -303,6 +303,9 @@ mod tests {
         for m in crate::fsx::MONTHS {
             check(m, "fsx.rs MONTHS", &mut missing);
         }
+        for k in crate::pane::group_titles() {
+            check(k, "pane/groups.rs", &mut missing);
+        }
         for k in crate::media::FACTS {
             check(k, "media.rs FACTS", &mut missing);
         }

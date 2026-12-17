@@ -681,6 +681,8 @@ fn entry(dir: &Path, name: &str, kind: Kind, size: u64, mtime: i64, mode: u32) -
         broken: false,
         size,
         mtime,
+        atime: 0,
+        btime: 0,
         mode: mode | if kind == Kind::Dir { libc::S_IFDIR } else { libc::S_IFREG },
         uid: 0,
         gid: 0,

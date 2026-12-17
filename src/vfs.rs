@@ -164,6 +164,8 @@ fn entry_of(dir: &Path, r: remote::Entry) -> Entry {
         broken: false,
         size: r.size,
         mtime: r.mtime,
+        atime: 0,
+        btime: 0,
         mode: r.mode | if r.kind == 'd' { libc::S_IFDIR } else { libc::S_IFREG },
         uid: 0,
         gid: 0,

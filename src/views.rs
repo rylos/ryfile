@@ -72,20 +72,21 @@ impl App {
         for t in 0..self.tabs.len() {
             for s in 0..self.tabs[t].panes.len() {
                 let p = &self.tabs[t].panes[s];
-                let now = (p.loc.clone(), p.view, p.sort, p.ascending);
+                let now = (p.loc.clone(), p.view, p.sort, p.ascending, p.group);
                 match &p.view_seen {
                     Some(seen) if seen.0 == now.0 => {
-                        if (seen.1, seen.2, seen.3) == (now.1, now.2, now.3) {
+                        if (seen.1, seen.2, seen.3, seen.4) == (now.1, now.2, now.3, now.4) {
                             continue;
                         }
                         self.cfg.view = now.1;
                         self.cfg.sort = now.2;
                         self.cfg.ascending = now.3;
+                        self.cfg.group_by = now.4;
                         if per && let Loc::Dir(d) = &now.0 {
                             let key = d.to_string_lossy().into_owned();
                             let views = &mut self.cfg.folder_views;
                             views.retain(|v| v.path != key);
-                            views.push(FolderView { path: key, view: now.1, sort: now.2, ascending: now.3 });
+                            views.push(FolderView { path: key, view: now.1, sort: now.2, ascending: now.3, group: now.4 });
                             if views.len() > KEEP_VIEWS {
                                 views.remove(0);
                             }
@@ -94,17 +95,19 @@ impl App {
                     _ => {
                         if per && let Loc::Dir(d) = &now.0 {
                             let key = d.to_string_lossy();
-                            let (view, sort, ascending) =
-                                self.cfg.folder_views.iter().rev().find(|v| v.path == key).map(|v| (v.view, v.sort, v.ascending)).unwrap_or((
+                            let (view, sort, ascending, group) =
+                                self.cfg.folder_views.iter().rev().find(|v| v.path == key).map(|v| (v.view, v.sort, v.ascending, v.group)).unwrap_or((
                                     self.cfg.view,
                                     self.cfg.sort,
                                     self.cfg.ascending,
+                                    self.cfg.group_by,
                                 ));
                             let p = &mut self.tabs[t].panes[s];
-                            if (p.view, p.sort, p.ascending) != (view, sort, ascending) {
+                            if (p.view, p.sort, p.ascending, p.group) != (view, sort, ascending, group) {
                                 p.view = if view == ViewMode::Columns && p.flat { ViewMode::List } else { view };
                                 p.sort = sort;
                                 p.ascending = ascending;
+                                p.group = group;
                                 p.refresh(&self.cfg);
                                 p.scroll_to_cursor = true;
                             }
@@ -112,7 +115,7 @@ impl App {
                     }
                 }
                 let p = &mut self.tabs[t].panes[s];
-                p.view_seen = Some((p.loc.clone(), p.view, p.sort, p.ascending));
+                p.view_seen = Some((p.loc.clone(), p.view, p.sort, p.ascending, p.group));
             }
         }
     }
@@ -223,6 +226,8 @@ impl App {
         let (sort, asc) = (self.pane().sort, self.pane().ascending);
         let mut clicked = None;
         let mut folders = false;
+        let group_now = self.pane().group;
+        let mut group = None;
         let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(row.right_top() + egui::vec2(4.0, -5.0)).constrain(true).show(ctx, |ui| {
             egui::Frame::menu(ui.style())
                 .fill(pal.surface2)
@@ -267,6 +272,21 @@ impl App {
                     }
                     ui.separator();
                     folders = item(ui, tr("Folders first"), self.cfg.folders_first, "");
+                    // the list view's groups
+                    ui.separator();
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 24.0), egui::Sense::hover());
+                    ui.painter().text(
+                        rect.left_center() + egui::vec2(12.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        tr("Group by"),
+                        egui::FontId::proportional(12.0),
+                        pal.subtle,
+                    );
+                    for g in crate::config::GroupBy::ALL {
+                        if item(ui, g.label(), g == group_now, "") {
+                            group = Some(g);
+                        }
+                    }
                 });
         });
         let inside = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.response.rect.expand(4.0).contains(p));
@@ -274,6 +294,10 @@ impl App {
         ctx.memory_mut(|m| m.data.insert_temp(id.with("rect"), area.response.rect));
         if let Some(k) = clicked {
             self.sort_by(k);
+        }
+        if let Some(g) = group {
+            let cfg = self.cfg.clone();
+            self.pane_mut().set_group(g, &cfg);
         }
         if folders {
             self.cfg.folders_first = !self.cfg.folders_first;
@@ -284,7 +308,7 @@ impl App {
                 }
             }
         }
-        let done = clicked.is_some() || folders;
+        let done = clicked.is_some() || folders || group.is_some();
         if done {
             ctx.memory_mut(|m| m.data.remove::<bool>(open_id));
         }

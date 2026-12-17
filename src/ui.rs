@@ -454,6 +454,7 @@ impl App {
         let mut want_adv = false;
         // a command of the filter box (fayt.rs), done once the pane is no longer borrowed
         let mut filter_act: Option<FilterAct> = None;
+        let mut want_group: Option<crate::config::GroupBy> = None;
         let bar = egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -632,7 +633,7 @@ impl App {
                     if !side_btns {
                         let r = tool_button(ui, "@chevs", tr("More"), true, false, &pal);
                         let p = &self.tabs[tab].panes[side];
-                        let (view, flat, flat_ok) = (p.view, p.flat, p.loc != Loc::Trash);
+                        let (view, flat, flat_ok, group) = (p.view, p.flat, p.loc != Loc::Trash, p.group);
                         egui::Popup::menu(&r)
                             .align(egui::RectAlign::BOTTOM_END)
                             .frame(
@@ -664,8 +665,10 @@ impl App {
                                             want_over = Some(3);
                                         }
                                     });
-                                    menu_sep(ui, &pal);
                                 }
+                                // the list view's groups
+                                want_group = crate::pane::group_menu(ui, &pal, group).or(want_group);
+                                menu_sep(ui, &pal);
                                 let label = if show_hidden { tr("Hide hidden files") } else { tr("Show hidden files") };
                                 if menu_row(ui, &pal, mark(show_hidden, G_EYE), label, "Ctrl+H", false).clicked() {
                                     want_hidden = true;
@@ -1001,6 +1004,10 @@ impl App {
         if want_adv {
             self.tabs[tab].focus = side;
             self.open_adv_search();
+        }
+        if let Some(g) = want_group {
+            let cfg = self.cfg.clone();
+            self.tabs[tab].panes[side].set_group(g, &cfg);
         }
         if let Some(w) = want_over {
             let cfg = self.cfg.clone();

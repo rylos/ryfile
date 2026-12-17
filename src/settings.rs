@@ -302,6 +302,11 @@ impl App {
         sw(ui, tr("Owner column"), "", &mut c.col_owner, false);
         sw(ui, tr("Size column"), "", &mut c.col_size, false);
         sw(ui, tr("Kind column"), "", &mut c.col_kind, false);
+        sw(ui, tr("Created column"), tr("When the file was made, where the filesystem keeps it"), &mut c.col_created, false);
+        sw(ui, tr("Accessed column"), "", &mut c.col_accessed, false);
+        sw(ui, tr("Dimensions column"), tr("Width × height of pictures and videos"), &mut c.col_dims, false);
+        sw(ui, tr("Duration column"), tr("The length of songs and videos"), &mut c.col_duration, false);
+        sw(ui, tr("Git column"), tr("In a git work tree: M modified, A added, ? untracked, I ignored"), &mut c.col_git, false);
         widgets::row(ui, pal, tr("Modified column"), "", true, |ui| {
             widgets::switch(ui, &mut c.col_modified, pal);
         });
