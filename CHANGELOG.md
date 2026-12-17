@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Info panel: the picture grows with the panel (now up to half the window) and takes the shape of the photo or video, sharper when wide; ▶ plays a video or a song inside the panel with small controls (as in Dolphin); Preview, Open and Edit buttons next to Copy path
+- Layouts, as Directory Opus's: ≡ › Layouts › Save layout… keeps the open tabs under a name (their panes, folders, views and sort, the pinned ones, the tab shown); a click on a layout opens it in place of the tabs, “Reopen previous tabs” brings those back. Rename and delete on the layout's row. Folders on a server connect again
+- Ctrl+Tab goes by the order of use: held, a list of the tabs (last used first) shows in the middle, Tab and Shift+Tab move in it, letting go of Ctrl shows the tab; a quick Ctrl+Tab goes back to the tab before. Ctrl+PgDn/PgUp go along the bar
+- Pinned tabs (right click on a tab › Pin tab): first in the bar, a pin in place of the close button, not closed by Ctrl+W or a middle click until unpinned; kept in the session and the layouts
 - Videos and songs play inside the quick look (Space), drawn by the system libmpv (loaded only when needed; without it, their facts as before). Controls under the picture: play/pause, the time, a seek bar, the volume (kept for the next file), full screen. Keys: Space or K pause, Shift+←/→ 5 s, J/L 10 s, M mute, F full screen; a click on the picture pauses, a double click fills the screen. Files on servers play where they are, songs show their tags
 
 ## 0.8.23 (2026-12-16)

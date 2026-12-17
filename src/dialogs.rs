@@ -592,6 +592,89 @@ impl App {
                         },
                     );
                 }
+                Dialog::SaveLayout { name, fresh } => {
+                    widgets::head(ui, &pal, "@save", tr("Save layout"), Tone::Accent);
+                    let valid = !name.trim().is_empty();
+                    let taken = self.cfg.layouts.iter().any(|l| l.name == name.trim());
+                    let ok = widgets::body(ui, |ui| {
+                        widgets::para(ui, &pal, &plural(self.tabs.len(), "tab", "tabs"));
+                        let ok = widgets::field(ui, &pal, tr("Name"), |ui| {
+                            let r = name_field(ui, &pal, name, fresh, false, "");
+                            r.lost_focus() && enter(ui)
+                        });
+                        ui.add_space(6.0);
+                        if taken {
+                            result_line(ui, tr("A layout with this name is there: it is replaced"), pal.warn);
+                        } else {
+                            widgets::hint(ui, &pal, tr("The tabs, their panes, folders, views and sort. In the menu under Layouts."));
+                        }
+                        ok
+                    });
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::btn(ui, &pal, None, tr("Save"), Btn::Primary, valid, false).clicked() || (ok && valid) {
+                                let n = name.clone();
+                                self.save_layout(&n);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
+                Dialog::RenameLayout { old, name, fresh } => {
+                    widgets::head(ui, &pal, G_RENAME, tr("Rename layout"), Tone::Accent);
+                    let n = name.trim();
+                    let taken = n != old.as_str() && self.cfg.layouts.iter().any(|l| l.name == n);
+                    let valid = !n.is_empty() && !taken;
+                    let ok = widgets::body(ui, |ui| {
+                        let ok = widgets::field(ui, &pal, tr("Name"), |ui| {
+                            let r = name_field(ui, &pal, name, fresh, false, "");
+                            r.lost_focus() && enter(ui)
+                        });
+                        if name.trim().is_empty() {
+                            result_line(ui, tr("The name cannot be empty"), pal.crit);
+                        } else if taken {
+                            result_line(ui, tr("Another layout has this name"), pal.crit);
+                        }
+                        ok
+                    });
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::btn(ui, &pal, None, tr("Rename"), Btn::Primary, valid, false).clicked() || (ok && valid) {
+                                let (o, n) = (old.clone(), name.clone());
+                                self.rename_layout(&o, &n);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
+                Dialog::DeleteLayout { name } => {
+                    widgets::head(ui, &pal, G_TRASH, tr("Delete the layout?"), Tone::Danger);
+                    widgets::body(ui, |ui| widgets::para(ui, &pal, &trf("“{}” leaves the Layouts menu. The open tabs stay as they are.", &[name])));
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::button(ui, &pal, tr("Delete"), Btn::Danger).clicked() || enter(ui) {
+                                let n = name.clone();
+                                self.delete_layout(&n);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
                 Dialog::Connect(f) => {
                     if self.conn_form(ui, f) {
                         done = Done::Close;
@@ -879,6 +962,8 @@ impl App {
                 | Dialog::RenameSection { .. }
                 | Dialog::Describe { .. }
                 | Dialog::RenameConn { .. }
+                | Dialog::SaveLayout { .. }
+                | Dialog::RenameLayout { .. }
                 | Dialog::ArchivePassword { .. }
         );
         if modal.should_close() && !typed {

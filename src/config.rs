@@ -169,14 +169,52 @@ pub struct Config {
     pub speed_limit: u64,
     pub session: Vec<SessionTab>,
     pub session_current: usize,
+    /// the named layouts: sets of tabs saved by hand (Save layout…)
+    pub layouts: Vec<Layout>,
+    /// the tabs open before the last layout was opened (Reopen previous tabs)
+    pub layout_before: Option<Layout>,
     /// folder icons chosen by hand (iconpick.rs): by path and by name
     pub folder_icons: crate::iconpick::FolderIcons,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SessionTab {
     pub left: PathBuf,
     pub right: Option<PathBuf>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    /// the pane with the keyboard (layouts)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub focus: usize,
+    /// each pane's view and sort (layouts; the session's tabs take the settings')
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<PaneView>,
+}
+
+/// A pane's view and sort, kept in a layout.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PaneView {
+    pub view: ViewMode,
+    pub sort: SortKey,
+    pub ascending: bool,
+}
+
+/// A named set of tabs (Directory Opus's layouts): their panes, which one is shown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub name: String,
+    pub current: usize,
+    pub tabs: Vec<SessionTab>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Default for Config {
@@ -240,6 +278,8 @@ impl Default for Config {
             speed_limit: 0,
             session: Vec::new(),
             session_current: 0,
+            layouts: Vec::new(),
+            layout_before: None,
             folder_icons: Default::default(),
         }
     }
@@ -289,6 +329,25 @@ impl Config {
     pub fn chosen_folder(&self) -> PathBuf {
         let p = &self.start_folder;
         if !p.as_os_str().is_empty() && (crate::vfs::is_remote(p) || p.is_dir()) { p.clone() } else { crate::fsx::home() }
+    }
+
+    /// Keeps `layout`, in place of the one with its name if there is one.
+    pub fn put_layout(&mut self, layout: Layout) {
+        match self.layouts.iter_mut().find(|l| l.name == layout.name) {
+            Some(l) => *l = layout,
+            None => self.layouts.push(layout),
+        }
+    }
+
+    /// Gives the layout `from` the name `to`; false when another one has it already.
+    pub fn rename_layout(&mut self, from: &str, to: &str) -> bool {
+        if from != to && self.layouts.iter().any(|l| l.name == to) {
+            return false;
+        }
+        if let Some(l) = self.layouts.iter_mut().find(|l| l.name == from) {
+            l.name = to.to_string();
+        }
+        true
     }
 
     pub fn save(&self) {
@@ -373,5 +432,48 @@ mod tests {
         assert_eq!(back.favorite_labels.get(std::path::Path::new("/home/u/My Docs")).map(String::as_str), Some("Carte"));
         assert_eq!(back.sidebar_order, c.sidebar_order);
         assert_eq!(back.hidden_places, c.hidden_places);
+    }
+
+    #[test]
+    fn layouts_round_trip() {
+        let mut c = Config::default();
+        let tab = |l: &str, r: Option<&str>| SessionTab { left: l.into(), right: r.map(PathBuf::from), ..Default::default() };
+        c.session = vec![tab("/home/u", None), SessionTab { pinned: true, ..tab("/tmp", Some("/:nas1/Media")) }];
+        let work = Layout {
+            name: "Work".into(),
+            current: 1,
+            tabs: vec![
+                SessionTab {
+                    pinned: true,
+                    focus: 1,
+                    views: vec![
+                        PaneView { view: ViewMode::Grid, sort: SortKey::Size, ascending: false },
+                        PaneView { view: ViewMode::List, sort: SortKey::Name, ascending: true },
+                    ],
+                    ..tab("/home/u/Work", Some("/:srv09/root/logs"))
+                },
+                tab("/home/u/Downloads", None),
+            ],
+        };
+        c.put_layout(work.clone());
+        c.put_layout(Layout { name: "Photos".into(), current: 0, tabs: vec![tab("/home/u/Pictures", None)] });
+        c.layout_before = Some(Layout { name: "Work".into(), current: 0, tabs: vec![tab("/home/u", None)] });
+        let text = toml::to_string_pretty(&c).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.layouts, c.layouts);
+        assert_eq!(back.layout_before, c.layout_before);
+        assert_eq!(back.session, c.session);
+        assert_eq!(back.layouts[0], work);
+        // the same name replaces, a rename keeps the names apart
+        c.put_layout(Layout { name: "Work".into(), ..Default::default() });
+        assert_eq!(c.layouts.len(), 2);
+        assert!(c.layouts[0].tabs.is_empty());
+        assert!(!c.rename_layout("Photos", "Work"));
+        assert!(c.rename_layout("Photos", "Pictures"));
+        assert_eq!(c.layouts[1].name, "Pictures");
+        // a session written before the pins and the layouts still loads
+        let old: Config = toml::from_str("[[session]]\nleft = \"/home/u\"\n").unwrap();
+        assert_eq!(old.session, [tab("/home/u", None)]);
+        assert!(old.layouts.is_empty() && old.layout_before.is_none());
     }
 }

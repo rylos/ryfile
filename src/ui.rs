@@ -64,6 +64,7 @@ pub const G_SIDEBAR: &str = "@sidebar";
 pub const G_REFRESH: &str = "@refresh";
 pub const G_EYE: &str = "@eye";
 pub const G_CHEVRON: &str = "@chev";
+pub const G_PIN: &str = "@pin";
 
 /// The tabs' widths (90 to 280 px) and which of them also tell their server: `names` wide with
 /// the title alone, `extra` the server's name. The servers' names are the first to go when the
@@ -78,6 +79,29 @@ fn tab_widths(names: &[f32], extra: &[f32], room: f32) -> (Vec<f32>, Vec<bool>) 
 }
 
 impl App {
+    /// The icon of the tab `i` and its colour: its folder's, the server's, the trash's.
+    pub fn tab_icon(&self, i: usize) -> (&'static str, Color32) {
+        let pal = &self.pal;
+        match &self.tabs[i].pane().loc {
+            Loc::Trash => (if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL }, pal.t_blue),
+            Loc::Recent => (G_RECENT, pal.t_blue),
+            Loc::Dir(p) => match crate::vfs::split(p) {
+                // on a server: the connection's icon, as in the sidebar
+                Some((id, _)) => {
+                    let phone = crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
+                    let root = crate::conns::join(&id, &[]);
+                    (crate::icons::dir_glyph(&root, if phone { G_PHONE } else { G_NET }), crate::icons::dir_color(&root, "", pal).unwrap_or(pal.t_blue))
+                }
+                None => {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
+                    // a folder's icon chosen by hand (iconpick.rs)
+                    (crate::icons::dir_glyph(p, auto), crate::icons::dir_color(p, &name, pal).unwrap_or(pal.t_blue))
+                }
+            },
+        }
+    }
+
     /// rynas's tab bar: 40 px on the page's background, the tabs standing on its bottom
     /// line (33 px, rounded on top), the one shown on the surface with an accent bar on
     /// top; the sidebar button, the + of a new tab; the transfers and the menu on the right.
@@ -111,43 +135,45 @@ impl App {
             }
             let menu_r = btn(right - 30.0);
             let r = tool_button_at(ui, menu_r, G_MENU, tr("Menu"), false, &pal);
-            egui::Popup::menu(&r)
-                .frame(
-                    egui::Frame::menu(ui.style())
-                        .fill(pal.surface2)
-                        .corner_radius(CornerRadius::same(10))
-                        .stroke(Stroke::new(1.0, pal.border_strong))
-                        .inner_margin(egui::Margin::same(5)),
-                )
-                .show(|ui| {
-                    use crate::widgets::{menu_row, menu_sep};
-                    ui.set_min_width(260.0);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    if menu_row(ui, &pal, "@settings", tr("Settings"), "Ctrl+,", false).clicked() {
-                        self.settings_open = true;
-                    }
-                    if menu_row(ui, &pal, "@keyboard", tr("Keyboard shortcuts"), "F1", false).clicked() {
-                        self.keys_open = true;
-                    }
-                    menu_sep(ui, &pal);
-                    let (g, l) = if self.cfg.show_hidden { ("@eyeOff", tr("Hide hidden files")) } else { ("@eye", tr("Show hidden files")) };
-                    if menu_row(ui, &pal, g, l, "Ctrl+H", false).clicked() {
-                        self.toggle_hidden();
-                    }
-                    if menu_row(ui, &pal, "@split", if self.tab().panes.len() == 2 { tr("Single pane") } else { tr("Dual pane") }, "F3", false).clicked() {
-                        self.toggle_split();
-                    }
-                    if menu_row(ui, &pal, "@transfers", tr("Transfers"), "Ctrl+J", false).clicked() {
-                        self.drawer_open = true;
-                    }
-                    if menu_row(ui, &pal, "@external", tr("Default applications and file types…"), "", false).clicked() {
-                        self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
-                    }
-                    menu_sep(ui, &pal);
-                    if menu_row(ui, &pal, "@info", tr("About ryfile"), "", false).clicked() {
-                        self.about_open = true;
-                    }
-                });
+            egui::Popup::menu(&r).frame(menu_frame(ui, &pal)).show(|ui| {
+                use crate::widgets::{menu_row, menu_sep};
+                ui.set_min_width(260.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if menu_row(ui, &pal, "@settings", tr("Settings"), "Ctrl+,", false).clicked() {
+                    self.settings_open = true;
+                }
+                if menu_row(ui, &pal, "@keyboard", tr("Keyboard shortcuts"), "F1", false).clicked() {
+                    self.keys_open = true;
+                }
+                menu_sep(ui, &pal);
+                let (g, l) = if self.cfg.show_hidden { ("@eyeOff", tr("Hide hidden files")) } else { ("@eye", tr("Show hidden files")) };
+                if menu_row(ui, &pal, g, l, "Ctrl+H", false).clicked() {
+                    self.toggle_hidden();
+                }
+                if menu_row(ui, &pal, "@split", if self.tab().panes.len() == 2 { tr("Single pane") } else { tr("Dual pane") }, "F3", false).clicked() {
+                    self.toggle_split();
+                }
+                let lr = menu_row(ui, &pal, "@layers", tr("Layouts"), "", false);
+                crate::widgets::glyph(ui.painter(), lr.rect.right_center() - Vec2::new(12.0, 0.0), 13.0, "@chev", pal.subtle);
+                let style = move |s: &mut egui::Style| {
+                    s.visuals.window_fill = pal.surface2;
+                    s.visuals.window_stroke = Stroke::new(1.0, pal.border_strong);
+                    s.visuals.menu_corner_radius = CornerRadius::same(10);
+                    s.spacing.menu_margin = egui::Margin::same(5);
+                    s.spacing.item_spacing.y = 0.0;
+                };
+                egui::containers::menu::SubMenu::new().config(egui::containers::menu::MenuConfig::new().style(style)).show(ui, &lr, |ui| self.layouts_menu(ui));
+                if menu_row(ui, &pal, "@transfers", tr("Transfers"), "Ctrl+J", false).clicked() {
+                    self.drawer_open = true;
+                }
+                if menu_row(ui, &pal, "@external", tr("Default applications and file types…"), "", false).clicked() {
+                    self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
+                }
+                menu_sep(ui, &pal);
+                if menu_row(ui, &pal, "@info", tr("About ryfile"), "", false).clicked() {
+                    self.about_open = true;
+                }
+            });
             let xfer_r = Rect::from_min_size(Pos2::new(menu_r.left() - 4.0 - 34.0, menu_r.center().y - 17.0), Vec2::splat(34.0));
             self.transfer_button(ui, xfer_r);
             // the tabs, each as wide as its title (90 to 280 px), narrower when they do not fit
@@ -172,30 +198,11 @@ impl App {
             let mut close = None;
             let mut select = None;
             let mut reorder = None;
+            let mut pin = None;
             let mut x = left;
             for (i, &tab_w) in widths.iter().enumerate() {
                 let title = self.tabs[i].pane().title();
-                let (glyph, tint) = match &self.tabs[i].pane().loc {
-                    Loc::Trash => (if self.trash_empty { G_TRASH_EMPTY } else { G_TRASH_FULL }, pal.t_blue),
-                    Loc::Recent => (G_RECENT, pal.t_blue),
-                    Loc::Dir(p) => match crate::vfs::split(p) {
-                        // on a server: the connection's icon, as in the sidebar
-                        Some((id, _)) => {
-                            let phone = crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
-                            let root = crate::conns::join(&id, &[]);
-                            (
-                                crate::icons::dir_glyph(&root, if phone { G_PHONE } else { G_NET }),
-                                crate::icons::dir_color(&root, "", &pal).unwrap_or(pal.t_blue),
-                            )
-                        }
-                        None => {
-                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            let auto = if p == &fsx::home() { G_HOME } else { crate::icons::folder_glyph(&name) };
-                            // a folder's icon chosen by hand (iconpick.rs)
-                            (crate::icons::dir_glyph(p, auto), crate::icons::dir_color(p, &name, &pal).unwrap_or(pal.t_blue))
-                        }
-                    },
-                };
+                let (glyph, tint) = self.tab_icon(i);
                 let active = i == self.cur;
                 let h = if active { 34.0 } else { 33.0 };
                 let rect = Rect::from_min_size(Pos2::new(x, bar.bottom() - h), Vec2::new(tab_w, h));
@@ -262,12 +269,30 @@ impl App {
                 } else {
                     pal.subtle.gamma_multiply(0.6)
                 };
-                crate::widgets::glyph(ui.painter(), xr.center(), 12.0, G_CLOSE, xc);
-                if xresp.clicked() || resp.middle_clicked() {
+                // a pinned tab has its pin where the others have the close button: a click unpins it
+                let pinned = self.tabs[i].pinned;
+                crate::widgets::glyph(ui.painter(), xr.center(), if pinned { 13.0 } else { 12.0 }, if pinned { G_PIN } else { G_CLOSE }, xc);
+                if xresp.clicked() && pinned {
+                    pin = Some(i);
+                } else if xresp.clicked() || resp.middle_clicked() {
                     close = Some(i);
                 } else if resp.clicked() {
                     select = Some(i);
                 }
+                if pinned {
+                    xresp.on_hover_text(tr("Unpin tab"));
+                }
+                egui::Popup::context_menu(&resp).frame(menu_frame(ui, &pal)).show(|ui| {
+                    use crate::widgets::menu_row;
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let label = if pinned { tr("Unpin tab") } else { tr("Pin tab") };
+                    if menu_row(ui, &pal, G_PIN, label, "", false).clicked() {
+                        pin = Some(i);
+                    }
+                    if !pinned && menu_row(ui, &pal, G_CLOSE, tr("Close tab"), "Ctrl+W", false).clicked() {
+                        close = Some(i);
+                    }
+                });
                 if let Some(d) = self.tabs[i].pane().dir() {
                     crate::dnd::over(&resp, d);
                 }
@@ -295,7 +320,12 @@ impl App {
                 if crate::sideorder::move_in(&mut order, from, to) {
                     crate::sideorder::move_in(&mut self.tabs, from, to);
                     self.cur = order.iter().position(|&k| k == current).unwrap_or(0);
+                    // a tab dropped among the pinned ones goes back after them, and the other way
+                    self.pinned_first();
                 }
+            }
+            if let Some(i) = pin {
+                self.toggle_pin(i);
             }
             if let Some(i) = close {
                 self.close_tab(i);
@@ -1530,7 +1560,8 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl+T / Ctrl+W", "New tab / close tab"),
             ("Ctrl+Shift+T", "Reopen the closed tab"),
-            ("Ctrl+Tab, Alt+1…9", "Next tab, tab number"),
+            ("Ctrl+Tab", "Last used tab; hold Ctrl for the list"),
+            ("Ctrl+PgDn / PgUp, Alt+1…9", "Next / previous tab, tab number"),
             ("F3", "Dual pane"),
             ("Tab", "The other pane"),
             ("Ctrl+B / Ctrl+I", "Sidebar / info panel"),
@@ -1691,6 +1722,124 @@ fn complete_list(
             });
     });
     (picked, area.response.rect)
+}
+
+/// The frame of rynas's menus.
+fn menu_frame(ui: &egui::Ui, pal: &crate::theme::Palette) -> egui::Frame {
+    egui::Frame::menu(ui.style())
+        .fill(pal.surface2)
+        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(1.0, pal.border_strong))
+        .inner_margin(egui::Margin::same(5))
+}
+
+impl App {
+    /// The Layouts submenu of the main menu: save the tabs under a name, bring back the
+    /// tabs before the last layout, the layouts (a click opens one; rename and delete on
+    /// their right).
+    fn layouts_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::widgets::{menu_row, menu_sep};
+        let pal = self.pal;
+        ui.set_min_width(240.0);
+        if menu_row(ui, &pal, "@save", tr("Save layout…"), "", false).clicked() {
+            self.dialog = Dialog::SaveLayout { name: String::new(), fresh: true };
+        }
+        if self.cfg.layout_before.is_some() && menu_row(ui, &pal, "@undo", tr("Reopen previous tabs"), "", false).clicked() {
+            self.reopen_before_layout();
+        }
+        if self.cfg.layouts.is_empty() {
+            return;
+        }
+        menu_sep(ui, &pal);
+        let mut open = None;
+        for (i, l) in self.cfg.layouts.iter().enumerate() {
+            // the blank key keeps room for the two buttons on the right
+            let r = menu_row(ui, &pal, "@layers", &l.name, "        ", false);
+            let del_r = Rect::from_center_size(r.rect.right_center() - Vec2::new(16.0, 0.0), Vec2::splat(22.0));
+            let ren_r = del_r.translate(Vec2::new(-26.0, 0.0));
+            let ren = ui.interact(ren_r, ui.scope_id().with(("layout-rename", i)), Sense::click());
+            let del = ui.interact(del_r, ui.scope_id().with(("layout-delete", i)), Sense::click());
+            let hot = r.hovered() || ren.hovered() || del.hovered();
+            for (b, rect, g) in [(&ren, ren_r, "@rename"), (&del, del_r, "@trash")] {
+                if b.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(5), pal.surface3);
+                }
+                if hot {
+                    crate::widgets::glyph(ui.painter(), rect.center(), 14.0, g, if b.hovered() { pal.text } else { pal.muted });
+                }
+            }
+            if ren.clicked() {
+                self.dialog = Dialog::RenameLayout { old: l.name.clone(), name: l.name.clone(), fresh: true };
+            } else if del.clicked() {
+                self.dialog = Dialog::DeleteLayout { name: l.name.clone() };
+            } else if r.clicked() {
+                open = Some(l.clone());
+            }
+            ren.on_hover_text(tr("Rename…"));
+            del.on_hover_text(tr("Delete"));
+            r.on_hover_text(plural(l.tabs.len(), "tab", "tabs"));
+        }
+        if let Some(l) = open {
+            self.open_layout(l);
+        }
+    }
+
+    /// Ctrl+Tab's list of the tabs, last used first, in the middle of the window while Ctrl
+    /// is held; a click on a row shows that tab.
+    pub fn draw_switcher(&mut self, ctx: &egui::Context) {
+        let Some(sw) = &self.switcher else { return };
+        let pal = self.pal;
+        let rows: Vec<(usize, &'static str, Color32, String, bool)> = sw
+            .order
+            .iter()
+            .enumerate()
+            .filter_map(|(k, id)| {
+                let i = self.tabs.iter().position(|t| t.id == *id)?;
+                let (g, tint) = self.tab_icon(i);
+                let t = &self.tabs[i];
+                let mut title = t.pane().title();
+                if let Some(s) = t.pane().loc.server() {
+                    title.push_str(&format!(" · {s}"));
+                }
+                Some((k, g, tint, title, t.pinned))
+            })
+            .collect();
+        let sel = sw.sel;
+        let mut pick = None;
+        egui::Area::new(egui::Id::unique("tab-switcher")).order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            menu_frame(ui, &pal).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_min_width(300.0);
+                for (k, g, tint, title, pinned) in rows {
+                    let font = FontId::proportional(14.0);
+                    let w = (36.0 + ui.painter().layout_no_wrap(title.clone(), font.clone(), pal.text).size().x + 34.0).clamp(300.0, 520.0);
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(w.max(ui.min_rect().width()), 30.0), Sense::click());
+                    if k == sel || r.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), if k == sel { pal.sel } else { pal.surface3 });
+                    }
+                    crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(19.0, 0.0), 15.0, g, tint);
+                    let text = fit_font(ui, &title, &font, rect.width() - 36.0 - 30.0);
+                    ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, text, font, if k == sel { pal.text } else { pal.muted });
+                    if pinned {
+                        crate::widgets::glyph(ui.painter(), rect.right_center() - Vec2::new(14.0, 0.0), 13.0, G_PIN, pal.subtle);
+                    }
+                    if r.clicked() {
+                        pick = Some(k);
+                    }
+                }
+            });
+        });
+        if let Some(k) = pick
+            && let Some(sw) = &mut self.switcher
+        {
+            sw.sel = k;
+            let id = sw.order[k];
+            self.switcher = None;
+            if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                self.cur = i;
+            }
+        }
+    }
 }
 
 fn menu_icon(label: &str) -> &'static str {

@@ -2,7 +2,7 @@
 //! keyboard. The sidebar, the info panel, the dialogs and the transfer window are
 //! drawn by their own modules (impl App blocks).
 
-use crate::config::{Config, Conflict, SessionTab, ThemeChoice, ViewMode};
+use crate::config::{Config, Conflict, Layout, PaneView, SessionTab, ThemeChoice, ViewMode};
 use crate::egui::{self, Key, Modifiers};
 use crate::fsx::{self, Entry};
 use crate::i18n::{tr, trf};
@@ -19,6 +19,18 @@ use std::time::{Duration, Instant};
 pub struct Tab {
     pub panes: Vec<Pane>,
     pub focus: usize,
+    /// stays the same while the tab moves along the bar (the order of use of Ctrl+Tab)
+    pub id: u64,
+    /// a pinned tab stays first and is not closed until unpinned
+    pub pinned: bool,
+}
+
+/// Ctrl+Tab's list of the tabs, last used first, shown while Ctrl is held.
+pub struct Switcher {
+    /// the tabs' ids in the order of use
+    pub order: Vec<u64>,
+    /// the highlighted row
+    pub sel: usize,
 }
 
 impl Tab {
@@ -137,6 +149,19 @@ pub enum Dialog {
         fresh: bool,
         then: AfterPassword,
     },
+    /// the open tabs kept under a name
+    SaveLayout {
+        name: String,
+        fresh: bool,
+    },
+    RenameLayout {
+        old: String,
+        name: String,
+        fresh: bool,
+    },
+    DeleteLayout {
+        name: String,
+    },
 }
 
 /// What waits for an archive's password.
@@ -171,6 +196,11 @@ pub struct App {
     pub tabs: Vec<Tab>,
     pub cur: usize,
     pub closed: Vec<Vec<Loc>>,
+    /// the id the next tab takes
+    pub next_tab_id: u64,
+    /// the tabs' ids, last used first
+    pub mru: Vec<u64>,
+    pub switcher: Option<Switcher>,
     pub jobs: Manager,
     pub handled_jobs: HashSet<u64>,
     pub thumbs: Thumbs,
@@ -297,6 +327,9 @@ impl App {
             tabs: Vec::new(),
             cur: 0,
             closed: Vec::new(),
+            next_tab_id: 0,
+            mru: Vec::new(),
+            switcher: None,
             jobs: Manager::new(ctx.clone()),
             handled_jobs: HashSet::new(),
             thumbs: Thumbs::new(ctx.clone()),
@@ -387,8 +420,10 @@ impl App {
                 let left = if place(&t.left) { t.left } else { fsx::home() };
                 let right = t.right.map(|r| if place(&r) { r } else { fsx::home() });
                 app.add_tab(Loc::Dir(left), right.map(Loc::Dir));
+                app.tab_mut().pinned = t.pinned;
             }
             app.cur = app.cfg.session_current.min(app.tabs.len() - 1);
+            app.pinned_first();
         } else {
             app.add_tab(Loc::Dir(fsx::home()), None);
         }
@@ -436,16 +471,39 @@ impl App {
             self.navigate(left);
             return;
         }
-        let mut p = Pane::new(left, &self.cfg);
-        p.reload(&self.ctx);
-        let mut panes = vec![p];
-        if let Some(r) = right {
-            let mut q = Pane::new(r, &self.cfg);
-            q.reload(&self.ctx);
-            panes.push(q);
+        let locs = std::iter::once(left).chain(right).map(|l| (l, None)).collect();
+        self.push_tab(locs, 0, false);
+    }
+
+    /// A new last tab of these panes (a view and sort each, or the settings'), shown.
+    fn push_tab(&mut self, locs: Vec<(Loc, Option<PaneView>)>, focus: usize, pinned: bool) {
+        let mut panes = Vec::new();
+        for (loc, view) in locs {
+            let mut p = Pane::new(loc, &self.cfg);
+            if let Some(v) = view {
+                (p.view, p.sort, p.ascending) = (v.view, v.sort, v.ascending);
+            }
+            p.reload(&self.ctx);
+            panes.push(p);
         }
-        self.tabs.push(Tab { panes, focus: 0 });
+        self.next_tab_id += 1;
+        let focus = focus.min(panes.len().saturating_sub(1));
+        self.tabs.push(Tab { panes, focus, id: self.next_tab_id, pinned });
         self.cur = self.tabs.len() - 1;
+    }
+
+    /// The pinned tabs before the others, each group in its order; the same tab shown.
+    pub fn pinned_first(&mut self) {
+        let shown = self.tabs.get(self.cur).map(|t| t.id);
+        self.tabs.sort_by_key(|t| !t.pinned);
+        self.cur = self.tabs.iter().position(|t| Some(t.id) == shown).unwrap_or(0);
+    }
+
+    pub fn toggle_pin(&mut self, i: usize) {
+        if let Some(t) = self.tabs.get_mut(i) {
+            t.pinned = !t.pinned;
+            self.pinned_first();
+        }
     }
 
     pub fn new_tab_here(&mut self) {
@@ -458,11 +516,16 @@ impl App {
     }
 
     pub fn close_tab(&mut self, i: usize) {
+        if self.tabs.get(i).is_some_and(|t| t.pinned) {
+            self.toast(tr("The tab is pinned: unpin it to close it"), false);
+            return;
+        }
         if self.tabs.len() <= 1 {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
         let t = self.tabs.remove(i);
+        self.mru.retain(|&x| x != t.id);
         self.closed.push(t.panes.iter().map(|p| p.loc.clone()).collect());
         if self.cur >= self.tabs.len() || self.cur > i {
             self.cur = self.cur.saturating_sub(1);
@@ -1538,6 +1601,17 @@ impl App {
         // clipboard actions and Tab caught before egui: used now or dropped, never later
         let clip_act = self.pending_clip.take();
         let tab_pressed = std::mem::take(&mut self.pending_tab);
+        // Ctrl+Tab's list takes the keys while Ctrl is held
+        if self.switcher.is_some() {
+            if k(ctrl, Key::Tab) || k(ctrl, Key::ArrowDown) {
+                self.switch_step(1);
+            } else if k(cs, Key::Tab) || k(ctrl, Key::ArrowUp) {
+                self.switch_step(-1);
+            } else if k(ctrl, Key::Escape) || k(none, Key::Escape) {
+                self.switcher = None;
+            }
+            return;
+        }
 
         if self.ctx_menu.is_some() {
             if k(none, Key::Escape) {
@@ -1605,10 +1679,17 @@ impl App {
         if k(ctrl, Key::W) {
             self.close_tab(self.cur);
         }
-        if k(ctrl, Key::Tab) || k(ctrl, Key::PageDown) {
+        // Ctrl+Tab goes by the order of use, Ctrl+PgDn/PgUp along the bar
+        if k(ctrl, Key::Tab) && !chooser {
+            self.switch_step(1);
+        }
+        if k(cs, Key::Tab) && !chooser {
+            self.switch_step(-1);
+        }
+        if k(ctrl, Key::PageDown) {
             self.cur = (self.cur + 1) % self.tabs.len();
         }
-        if k(cs, Key::Tab) || k(ctrl, Key::PageUp) {
+        if k(ctrl, Key::PageUp) {
             self.cur = (self.cur + self.tabs.len() - 1) % self.tabs.len();
         }
         for (i, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9].iter().enumerate() {
@@ -1978,19 +2059,112 @@ impl App {
     }
 
     fn save_session(&mut self) {
-        self.cfg.session = self
-            .tabs
-            .iter()
-            .map(|t| SessionTab {
-                left: t.panes[0].dir().map(Path::to_path_buf).unwrap_or_else(fsx::home),
-                right: t.panes.get(1).map(|p| p.dir().map(Path::to_path_buf).unwrap_or_else(fsx::home)),
-            })
-            .collect();
-        self.cfg.session_current = self.cur;
+        let now = self.snapshot("", false);
+        self.cfg.session = now.tabs;
+        self.cfg.session_current = now.current;
         self.cfg.view = self.pane().view;
         self.cfg.sort = self.pane().sort;
         self.cfg.ascending = self.pane().ascending;
         self.cfg.save();
+    }
+
+    /// The open tabs as a layout named `name`; `views`: with each pane's view and sort and
+    /// the pane with the keyboard (the session's tabs take the settings').
+    fn snapshot(&self, name: &str, views: bool) -> Layout {
+        let place = |p: &Pane| p.dir().map(Path::to_path_buf).unwrap_or_else(fsx::home);
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|t| SessionTab {
+                left: place(&t.panes[0]),
+                right: t.panes.get(1).map(place),
+                pinned: t.pinned,
+                focus: if views { t.focus } else { 0 },
+                views: if views { t.panes.iter().map(|p| PaneView { view: p.view, sort: p.sort, ascending: p.ascending }).collect() } else { Vec::new() },
+            })
+            .collect();
+        Layout { name: name.to_string(), current: self.cur, tabs }
+    }
+
+    /// Keeps the open tabs as the layout `name` (in place of one with that name).
+    pub fn save_layout(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() || self.chooser.is_some() {
+            return;
+        }
+        let layout = self.snapshot(name, true);
+        self.cfg.put_layout(layout);
+        self.cfg.save();
+        self.toast(trf("Layout “{}” saved", &[&name]), false);
+    }
+
+    /// Opens a layout's tabs in place of the open ones, which "Reopen previous tabs" brings
+    /// back. Folders gone open the home folder; those on a server connect again.
+    pub fn open_layout(&mut self, layout: Layout) {
+        if self.chooser.is_some() || layout.tabs.is_empty() {
+            return;
+        }
+        self.cfg.layout_before = Some(self.snapshot("", true));
+        self.tabs.clear();
+        self.mru.clear();
+        self.switcher = None;
+        for t in &layout.tabs {
+            let locs =
+                std::iter::once(&t.left).chain(t.right.as_ref()).enumerate().map(|(i, p)| (Loc::Dir(layout_place(p)), t.views.get(i).copied())).collect();
+            self.push_tab(locs, t.focus, t.pinned);
+        }
+        self.cur = layout.current.min(self.tabs.len() - 1);
+        self.pinned_first();
+        self.cfg.save();
+    }
+
+    /// The tabs open before the last layout: the ones open now take their place there.
+    pub fn reopen_before_layout(&mut self) {
+        if let Some(l) = self.cfg.layout_before.take() {
+            self.open_layout(l);
+        }
+    }
+
+    pub fn rename_layout(&mut self, old: &str, name: &str) {
+        if self.cfg.rename_layout(old, name.trim()) {
+            self.cfg.save();
+        }
+    }
+
+    pub fn delete_layout(&mut self, name: &str) {
+        self.cfg.layouts.retain(|l| l.name != name);
+        self.cfg.save();
+    }
+
+    /// Ctrl+Tab (`step` 1) and Ctrl+Shift+Tab (-1): the list of the tabs, last used first,
+    /// opened on the one used before (or the least recent), else the next row.
+    fn switch_step(&mut self, step: isize) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        let sw = self.switcher.get_or_insert_with(|| Switcher { order: mru_order(&self.mru, &ids), sel: 0 });
+        sw.sel = (sw.sel as isize + step).rem_euclid(sw.order.len() as isize) as usize;
+    }
+
+    /// Ctrl let go: the tab highlighted in the list is shown. Otherwise the tab shown goes
+    /// first in the order of use.
+    fn switcher_done(&mut self, ctx: &egui::Context) {
+        if let Some(sw) = &self.switcher {
+            if ctx.input(|i| i.modifiers.ctrl) {
+                return;
+            }
+            let id = sw.order.get(sw.sel).copied();
+            self.switcher = None;
+            if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == id) {
+                self.cur = i;
+            }
+        }
+        if let Some(t) = self.tabs.get(self.cur)
+            && self.mru.first() != Some(&t.id)
+        {
+            mru_touch(&mut self.mru, t.id);
+        }
     }
 
     fn handle_events(&mut self, tab: usize, side: usize, events: Vec<Event>, mods: Modifiers) {
@@ -2165,6 +2339,7 @@ impl eframe::App for App {
         }
         self.external_drops(&ctx);
         self.keys(&ctx);
+        self.switcher_done(&ctx);
 
         // a file chooser's window has the application's title, no tabs, and its own bar
         // along the bottom in place of the status bar
@@ -2271,6 +2446,7 @@ impl eframe::App for App {
         self.draw_transfers(&ctx);
         self.draw_settings(&ctx);
         self.draw_toasts(&ctx);
+        self.draw_switcher(&ctx);
         self.draw_drop_hint(&ctx);
         // a rename box left in another pane is confirmed too
         for t in 0..self.tabs.len() {
@@ -2403,6 +2579,45 @@ impl eframe::App for App {
     }
 }
 
+/// Where a layout's pane opens: its folder; on a server, the folder as it is while the
+/// connection is still there (it connects as the folder loads); the home folder otherwise.
+fn layout_place(p: &Path) -> PathBuf {
+    if let Some((id, parts)) = crate::vfs::split(p) {
+        if crate::vfs::connection(&id).is_none() {
+            return fsx::home();
+        }
+        if let Some(i) = parts.iter().position(|x| crate::arcfs::format(x).is_some()) {
+            crate::arcfs::remember(&crate::conns::join(&id, &parts[..=i]));
+        }
+        return p.to_path_buf();
+    }
+    if p.is_dir() {
+        return p.to_path_buf();
+    }
+    match crate::arcfs::locate(p) {
+        Some((root, _)) => {
+            crate::arcfs::remember(&root);
+            p.to_path_buf()
+        }
+        None => fsx::home(),
+    }
+}
+
+/// `id` first in the order of use.
+fn mru_touch(mru: &mut Vec<u64>, id: u64) {
+    mru.retain(|&x| x != id);
+    mru.insert(0, id);
+}
+
+/// The tabs `ids` (in the bar's order) last used first; those not used yet follow in the
+/// bar's order.
+fn mru_order(mru: &[u64], ids: &[u64]) -> Vec<u64> {
+    let mut out: Vec<u64> = mru.iter().copied().filter(|x| ids.contains(x)).collect();
+    let rest: Vec<u64> = ids.iter().copied().filter(|x| !out.contains(x)).collect();
+    out.extend(rest);
+    out
+}
+
 /// Whether a drop between two folders is a move: the same drive, or the same server.
 fn same_place(a: &Path, b: &Path) -> bool {
     match (crate::vfs::split(a), crate::vfs::split(b)) {
@@ -2518,5 +2733,26 @@ mod narrow_tests {
         // the panel asked for last stays, the other one makes room
         assert_eq!(narrow_panels(800.0, Some(230.0), Some(290.0), Some(true)), (false, true));
         assert_eq!(narrow_panels(600.0, Some(230.0), Some(290.0), Some(false)), (true, false));
+    }
+}
+
+#[cfg(test)]
+mod mru_tests {
+    use super::{mru_order, mru_touch};
+
+    #[test]
+    fn tabs_in_the_order_of_use() {
+        let mut mru = Vec::new();
+        for id in [1, 2, 3, 2, 4] {
+            mru_touch(&mut mru, id);
+        }
+        assert_eq!(mru, [4, 2, 3, 1]);
+        // the bar holds 1..=5: tab 3 was closed, 5 never shown
+        assert_eq!(mru_order(&mru, &[1, 2, 4, 5]), [4, 2, 1, 5]);
+        // Ctrl+Tab lands on the one used before: a second Ctrl+Tab goes back
+        let first = mru_order(&mru, &[1, 2, 4, 5])[1];
+        mru_touch(&mut mru, first);
+        assert_eq!(mru_order(&mru, &[1, 2, 4, 5])[1], 4);
+        assert_eq!(mru_order(&[], &[7, 8]), [7, 8]);
     }
 }
