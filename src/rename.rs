@@ -395,6 +395,17 @@ mod tests {
     }
 
     #[test]
+    fn underscores_become_spaces() {
+        let (base, mut r) = scratch("under", &["Dettaglio movimento_CAI_2026.pdf"]);
+        let p = builtin().into_iter().find(|p| p.opts.find == "_").unwrap();
+        r.load(&p);
+        assert_eq!(r.plan().names, ["Dettaglio movimento CAI 2026.pdf"]);
+        r.apply().unwrap();
+        assert!(base.join("Dettaglio movimento CAI 2026.pdf").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn the_builtin_presets_compile() {
         for p in builtin() {
             if p.opts.regex {

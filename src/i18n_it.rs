@@ -1020,6 +1020,8 @@ pub static IT: &[(&str, &str)] = &[
     ("After", "Dopo"),
     ("Preset", "Preset"),
     ("No preset", "Nessun preset"),
+    ("a space", "uno spazio"),
+    ("{} spaces", "{} spazi"),
     ("Photos: date and time taken", "Foto: data e ora di scatto"),
     ("Photos: folder name and number", "Foto: nome cartella e numero"),
     ("Music: track - artist - title", "Musica: traccia - artista - titolo"),

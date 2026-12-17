@@ -1015,7 +1015,11 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             ui.vertical(|ui| {
                                 ui.set_width(half);
-                                widgets::field(ui, &pal, tr("Find"), |ui| widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.opts.find), half));
+                                widgets::field(ui, &pal, tr("Find"), |ui| {
+                                    let r = widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.opts.find), half);
+                                    blank_note(ui, &pal, &r, &br.opts.find);
+                                    r
+                                });
                                 if let Some(e) = &plan.regex_error {
                                     result_line(ui, e, pal.crit);
                                 }
@@ -1024,7 +1028,14 @@ impl App {
                                 ui.set_width(half);
                                 let hint = if br.opts.regex { "$1, ${name}" } else { "" };
                                 widgets::field(ui, &pal, tr("Replace with"), |ui| {
-                                    widgets::input(ui, &pal, egui::TextEdit::singleline(&mut br.opts.replace).hint_text(widgets::placeholder(&pal, hint)), half)
+                                    let r = widgets::input(
+                                        ui,
+                                        &pal,
+                                        egui::TextEdit::singleline(&mut br.opts.replace).hint_text(widgets::placeholder(&pal, hint)),
+                                        half,
+                                    );
+                                    blank_note(ui, &pal, &r, &br.opts.replace);
+                                    r
                                 });
                             });
                         });
@@ -1617,4 +1628,14 @@ impl App {
         }
         close
     }
+}
+
+/// Spaces alone in a field cannot be seen: a muted note at its right end says what is there.
+fn blank_note(ui: &egui::Ui, pal: &crate::theme::Palette, field: &egui::Response, text: &str) {
+    if text.is_empty() || !text.chars().all(char::is_whitespace) {
+        return;
+    }
+    let n = text.chars().count();
+    let note = if n == 1 { tr("a space").to_string() } else { trf("{} spaces", &[&n]) };
+    ui.painter().text(field.rect.right_center() - Vec2::new(10.0, 0.0), egui::Align2::RIGHT_CENTER, note, egui::FontId::proportional(12.0), pal.subtle);
 }
