@@ -363,6 +363,68 @@ impl Player {
         }
     }
 
+    /// What is playing, technically (mpv's stats): the decoder, hardware or not, the video
+    /// and audio formats, the frames dropped, the cache. English names, translated by the caller.
+    pub fn stats(&self) -> Vec<(&'static str, String)> {
+        let get = |k: &str| self.string(k).filter(|s| !s.is_empty());
+        let num = |k: &str| get(k).and_then(|s| s.parse::<f64>().ok());
+        let rate = |bps: f64| if bps >= 1e6 { format!("{:.1} Mb/s", bps / 1e6) } else { format!("{:.0} kb/s", bps / 1e3) };
+        let mut out = Vec::new();
+        let video = get("video-codec");
+        if video.is_some() {
+            out.push((
+                "Decoding",
+                match get("hwdec-current").as_deref() {
+                    None | Some("no") | Some("") => crate::i18n::tr("software (CPU)").to_string(),
+                    Some(h) => crate::i18n::trf("hardware ({})", &[&h]),
+                },
+            ));
+        }
+        if let Some(v) = video {
+            out.push(("Video", v));
+        }
+        if let (Some(w), Some(h)) = (get("video-params/w"), get("video-params/h")) {
+            let mut t = format!("{w} × {h}");
+            if let Some(pf) = get("video-params/pixelformat") {
+                t.push_str(&format!(" · {pf}"));
+            }
+            if let Some(g) = get("video-params/gamma").filter(|g| g != "auto" && g != "bt.1886") {
+                t.push_str(&format!(" · {g}"));
+            }
+            out.push(("Picture", t));
+        }
+        if let Some(fps) = num("container-fps").or_else(|| num("estimated-vf-fps")) {
+            out.push(("Frame rate", format!("{fps:.3} fps").replace(".000 ", " ")));
+        }
+        if let Some(b) = num("video-bitrate") {
+            out.push(("Video bitrate", rate(b)));
+        }
+        if let Some(a) = get("audio-codec-name") {
+            let mut t = a.to_uppercase();
+            if let Some(ch) = get("audio-params/hr-channels").or_else(|| get("audio-params/channel-count")) {
+                t.push_str(&format!(" · {ch}"));
+            }
+            if let Some(sr) = num("audio-params/samplerate") {
+                t.push_str(&format!(" · {:.1} kHz", sr / 1000.0).replace(".0 kHz", " kHz"));
+            }
+            out.push(("Audio", t));
+        }
+        if let Some(b) = num("audio-bitrate") {
+            out.push(("Audio bitrate", rate(b)));
+        }
+        if let Some(f) = get("file-format") {
+            out.push(("Container", f));
+        }
+        let dropped = num("frame-drop-count").unwrap_or(0.0) + num("decoder-frame-drop-count").unwrap_or(0.0);
+        if out.iter().any(|(k, _)| *k == "Video") {
+            out.push(("Frames dropped", format!("{dropped:.0}")));
+        }
+        if let Some(c) = num("demuxer-cache-duration") {
+            out.push(("Cache", format!("{c:.1} s")));
+        }
+        out
+    }
+
     /// The file's audio and subtitle tracks, as mpv lists them.
     pub fn tracks(&self) -> Vec<Track> {
         let n: usize = self.string("track-list/count").and_then(|s| s.parse().ok()).unwrap_or(0);

@@ -102,6 +102,9 @@ pub struct MediaLook {
     tracks: std::cell::RefCell<(f64, Vec<crate::mpv::Track>)>,
     /// the track list open above its button
     picking: std::cell::Cell<Option<crate::mpv::TrackKind>>,
+    /// the technical facts shown over the video (I), read again twice a second
+    stats_on: std::cell::Cell<bool>,
+    stats: std::cell::RefCell<(f64, Vec<(&'static str, String)>)>,
 }
 
 /// The first items of an archive (folders first) and its totals: files, folders, bytes.
@@ -190,6 +193,8 @@ impl Preview {
                             moved: Default::default(),
                             tracks: Default::default(),
                             picking: Default::default(),
+                            stats_on: Default::default(),
+                            stats: Default::default(),
                         })),
                         None => Content::Nothing(if facts.is_empty() { tr("This file cannot be played").into() } else { facts }),
                     }
@@ -373,6 +378,40 @@ fn pdf_look(ui: &mut egui::Ui, body: Rect, d: &PdfLook) {
     ui.painter().galley(pill.center() - g.size() / 2.0, g, QL_TEXT);
 }
 
+/// The technical facts of what plays, in a box at the top left of the video.
+fn stats_box(ui: &egui::Ui, area: Rect, m: &MediaLook) {
+    let now = ui.input(|i| i.time);
+    {
+        let mut st = m.stats.borrow_mut();
+        if now - st.0 > 0.5 || st.1.is_empty() {
+            *st = (now, m.player.stats());
+        }
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    let st = m.stats.borrow();
+    if st.1.is_empty() {
+        return;
+    }
+    let font = crate::widgets::tnum(12.0);
+    let painter = ui.painter();
+    let rows: Vec<_> =
+        st.1.iter()
+            .map(|(k, v)| (painter.layout_no_wrap(tr(k).to_string(), font.clone(), QL_SMALL), painter.layout_no_wrap(v.clone(), font.clone(), QL_TEXT)))
+            .collect();
+    let kw = rows.iter().map(|(k, _)| k.size().x).fold(0.0, f32::max);
+    let vw = rows.iter().map(|(_, v)| v.size().x).fold(0.0, f32::max);
+    let line = 18.0;
+    let size = Vec2::new(kw + 14.0 + vw, line * rows.len() as f32) + Vec2::splat(24.0);
+    let r = Rect::from_min_size(area.min + Vec2::splat(12.0), size);
+    painter.rect_filled(r, CornerRadius::same(10), Color32::from_black_alpha(190));
+    let mut y = r.top() + 12.0;
+    for (k, v) in rows {
+        painter.galley(Pos2::new(r.left() + 12.0, y), k, QL_SMALL);
+        painter.galley(Pos2::new(r.left() + 12.0 + kw + 14.0, y), v, QL_TEXT);
+        y += line;
+    }
+}
+
 /// The list of the audio tracks or of the subtitles, above their button; a click picks one.
 fn track_menu(
     ui: &egui::Ui,
@@ -490,6 +529,9 @@ impl App {
             }
             if pressed(Key::V) {
                 p.cycle(crate::mpv::TrackKind::Sub);
+            }
+            if pressed(Key::I) {
+                m.stats_on.set(!m.stats_on.get());
             }
             if pressed(Key::J) {
                 p.seek_by(-10.0);
@@ -975,6 +1017,9 @@ fn media_look(ui: &mut egui::Ui, body: Rect, m: &MediaLook, entry: Option<&Entry
             ui.painter().galley(Pos2::new(c.x - g.size().x / 2.0, c.y + 24.0), g, QL_ICON);
         }
     }
+    if m.stats_on.get() {
+        stats_box(ui, area, m);
+    }
     if !show_controls {
         return fullscreen;
     }
@@ -1023,6 +1068,15 @@ fn media_look(ui: &mut egui::Ui, body: Rect, m: &MediaLook, entry: Option<&Entry
         "ql-mute",
     ) {
         p.toggle_mute();
+    }
+    right -= 38.0;
+    // the technical facts (I)
+    let ir = Rect::from_center_size(Pos2::new(right - 15.0, row.center().y), Vec2::splat(30.0));
+    if m.stats_on.get() {
+        ui.painter().rect_filled(ir, CornerRadius::same(7), Color32::from_white_alpha(30));
+    }
+    if head_button(ui, ir, "@info", &format!("{} (I)", tr("Technical details")), "ql-stats") {
+        m.stats_on.set(!m.stats_on.get());
     }
     right -= 38.0;
     // the subtitles and the audio tracks, when there is a choice

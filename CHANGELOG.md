@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Quick look on videos: a ⓘ button (I) shows the technical details over the picture: hardware or software decoding (nvdec, vaapi…), codecs, size and pixel format, frame rate, bitrates, container, frames dropped, cache
+
 ## 0.8.24 (2026-12-17)
 
 - Quick look shows PDFs: every page, drawn by poppler as it comes into view, Ctrl+wheel and + − 0 zoom, the page in view at the bottom; the thumbnails and the info panel show the first page (needs poppler: pdftoppm, pdfinfo)
