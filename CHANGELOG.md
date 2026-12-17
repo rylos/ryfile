@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.25 (2026-12-17)
 
-- Quick look on videos: a ⓘ button (I) shows the technical details over the picture: hardware or software decoding (nvdec, vaapi…), codecs, size and pixel format, frame rate, bitrates, container, frames dropped, cache
+- Quick look on videos: a ⓘ button (I) shows the technical details over the picture: hardware or software decoding (nvdec, vaapi…), codecs, size and pixel format, frame rate, bitrates, container, frames dropped, cache; HDR10 and HLG named
 - Synchronize folders (≡ menu, the empty space's menu, Ctrl+Shift+Y, remappable as `sync` in `[keys]`): the active pane's folder with the other's, Update →, Mirror → or Both ↔ (the last mode is remembered); always in the menus, a toast says why when it cannot start (one pane, the same folder, one inside the other, an archive, a phone, a server's list of shares). Each copy is checked again right before it is written: what changed on either side since the comparison is skipped, never written over; a replaced file that cannot go to the trash is not replaced; nested folders and paths leading out of them are refused by the job too; not enough free space stops it before it starts. The rows show coloured badges (copy right, copy left, to the trash), the swap has its own icon. An hour of difference counts as the same date on Windows shares too (FAT and exFAT disks)
 - A copy within one server stopped half way leaves no `.part` file behind
 
