@@ -174,6 +174,7 @@ fn entry_of(dir: &Path, r: remote::Entry) -> Entry {
         nlink: 1,
         rel: None,
         trash: None,
+        marks: None,
         name: r.name,
         path,
     }

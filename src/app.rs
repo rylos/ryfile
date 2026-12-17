@@ -93,6 +93,8 @@ pub enum Dialog {
         format: crate::archive::Format,
         level: crate::archive::Level,
     },
+    /// the tags (and the comment) of the selection (marks.rs)
+    Tags(Box<crate::marks::TagsForm>),
     SelectPattern {
         add: bool,
         pattern: String,
@@ -1992,6 +1994,16 @@ impl App {
                 let c = ctx.clone();
                 self.pane_mut().set_view(view, &cfg, &c);
             }
+        }
+        // the colour labels (Ctrl+1…3 are the views and Ctrl+0 the interface size)
+        let ca = Modifiers::COMMAND | Modifiers::ALT;
+        for (i, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7].into_iter().enumerate() {
+            if k(ca, key) {
+                self.toggle_label(i);
+            }
+        }
+        if k(ca, Key::Num0) {
+            self.clear_labels();
         }
         if k(shift, Key::F5) {
             self.send_to_other_pane(Op::Copy, true);

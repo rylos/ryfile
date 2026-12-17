@@ -211,7 +211,7 @@ impl App {
         let mut done = Done::Keep;
         let width = match &dialog {
             Dialog::BatchRename(_) => widgets::DLG_WIDE,
-            Dialog::OpenWith { .. } | Dialog::NewFolder { .. } | Dialog::PasteImage { .. } | Dialog::SelectPattern { .. } => 480.0,
+            Dialog::OpenWith { .. } | Dialog::NewFolder { .. } | Dialog::PasteImage { .. } | Dialog::SelectPattern { .. } | Dialog::Tags(_) => 480.0,
             _ => widgets::DLG_W,
         };
         let modal = widgets::modal(ctx, egui::Id::unique("dialog"), &pal, width, |ui| {
@@ -405,6 +405,87 @@ impl App {
                                 let op = Op::Compress { name: archive::file_name(&n, *format), format: *format, level: *level };
                                 let spec = Spec { op, sources: paths.clone(), dest: dir.clone(), verify: false, policy: self.cfg.conflict };
                                 self.start_job(spec);
+                                done = Done::Close;
+                            }
+                            if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
+                                done = Done::Close;
+                            }
+                        },
+                    );
+                }
+                Dialog::Tags(f) => {
+                    widgets::head(ui, &pal, "@hash", tr("Tags"), Tone::Accent);
+                    let mut save = false;
+                    widgets::body(ui, |ui| {
+                        if f.paths.len() > 1 {
+                            widgets::para(ui, &pal, &trf("{} items: a tag added goes on all of them, one removed off all of them.", &[&f.paths.len()]));
+                        }
+                        let shown = f.shown();
+                        ui.add_space(4.0);
+                        if shown.is_empty() {
+                            widgets::hint(ui, &pal, tr("No tags yet"));
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                for (t, all) in &shown {
+                                    let (r, gone) = crate::marks::tag_chip(ui, &pal, t, !all, true);
+                                    if !all {
+                                        r.on_hover_text(tr("On some of the items"));
+                                    }
+                                    if gone {
+                                        f.remove(t);
+                                    }
+                                }
+                            });
+                        }
+                        save |= widgets::field(ui, &pal, tr("Add tags"), |ui| {
+                            let id = ui.scope_id().with("tag-input");
+                            let hint = widgets::placeholder(&pal, tr("A name, or several separated by commas"));
+                            let r = widgets::input(ui, &pal, egui::TextEdit::singleline(&mut f.input).id(id).hint_text(hint), 0.0);
+                            if f.fresh {
+                                f.fresh = false;
+                                r.request_focus();
+                            }
+                            let entered = r.lost_focus() && enter(ui);
+                            if entered && !f.input.trim().is_empty() {
+                                // Enter adds what is typed; Enter on an empty field saves
+                                f.take_input();
+                                r.request_focus();
+                                false
+                            } else {
+                                entered
+                            }
+                        });
+                        // the folder's other tags and the colour labels, a click away
+                        let picks: Vec<String> = f
+                            .suggested
+                            .iter()
+                            .cloned()
+                            .chain(crate::marks::LABELS.iter().map(|l| l.to_string()))
+                            .filter(|t| !shown.iter().any(|(s, _)| s.eq_ignore_ascii_case(t)))
+                            .collect();
+                        if !picks.is_empty() {
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                for t in &picks {
+                                    if crate::marks::tag_chip(ui, &pal, t, true, false).0.on_hover_text(tr("Add")).clicked() {
+                                        f.add(t);
+                                    }
+                                }
+                            });
+                        }
+                        if let Some(c) = &mut f.comment {
+                            widgets::field(ui, &pal, tr("Comment"), |ui| widgets::input(ui, &pal, egui::TextEdit::singleline(c), 0.0));
+                        }
+                    });
+                    widgets::foot(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if widgets::button(ui, &pal, tr("Save"), Btn::Primary).clicked() || save {
+                                f.take_input();
+                                self.save_tags(f);
                                 done = Done::Close;
                             }
                             if widgets::button(ui, &pal, tr("Cancel"), Btn::Normal).clicked() {
@@ -1064,6 +1145,7 @@ impl App {
                 | Dialog::CopyTo { .. }
                 | Dialog::BatchRename(_)
                 | Dialog::SelectPattern { .. }
+                | Dialog::Tags(_)
                 | Dialog::Connect(_)
                 | Dialog::AdvSearch(_)
                 | Dialog::RenameFavorite { .. }

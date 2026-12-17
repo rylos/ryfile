@@ -790,7 +790,7 @@ impl App {
                     );
                     // the box's icon tells its commands (fayt.rs)
                     let icon_r = Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(22.0));
-                    let tip = tr("Filter: letters in order, *.mkv, or /regular expression/\n>command  runs it here (⏎ in a terminal, ⇧⏎ silently)\n]name  goes to a folder\n=2*(3+4)  works it out (⏎ copies)\nCtrl+⏎  selects what matches");
+                    let tip = tr("Filter: letters in order, *.mkv, or /regular expression/\n>command  runs it here (⏎ in a terminal, ⇧⏎ silently)\n]name  goes to a folder\n=2*(3+4)  works it out (⏎ copies)\ntag:name  the items with that tag\nCtrl+⏎  selects what matches");
                     let help = ui.interact(icon_r, id.with("help"), Sense::hover()).on_hover_text(tip);
                     if help.hovered() {
                         ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, "?", FontId::proportional(15.0), pal.text);
@@ -1325,6 +1325,9 @@ impl App {
         let (k_look, k_term) = (km(Action::QuickLook, "Space"), km(Action::Terminal, "F4"));
         // the "Sort by" row of the empty space's menu: drawn with its submenu after the menu
         let mut sort_row = None;
+        // the "Label" and "Rating" rows of an item's menu, drawn so too (marks.rs)
+        let mut label_row = None;
+        let mut rating_row = None;
         let area = egui::Area::new(egui::Id::unique("ctx-menu")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
             egui::Frame::menu(ui.style())
                 .fill(pal.surface2)
@@ -1513,6 +1516,24 @@ impl App {
                                 self.pick_icon(t.clone(), Rect::from_min_size(pos, Vec2::ZERO));
                             }
                         }
+                        // colour labels, tags and rating: local files only (marks.rs)
+                        if full {
+                            if entries.iter().all(crate::marks::markable) {
+                                flush(ui);
+                                drawn.set(true);
+                                let w = ui.available_width().clamp(270.0, 300.0);
+                                label_row = Some(ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover()).0);
+                                if item(ui, "Tags…", "") {
+                                    self.edit_tags();
+                                }
+                                rating_row = Some(ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover()).0);
+                            } else {
+                                for l in ["Label", "Tags…", "Rating"] {
+                                    let tip = tr("Labels and tags work on local files only");
+                                    ui.add_enabled_ui(false, |ui| item(ui, l, "")).response.on_hover_text(tip).on_disabled_hover_text(tip);
+                                }
+                            }
+                        }
                         sep.set(true);
                         let dirs: Vec<PathBuf> = entries.iter().filter(|e| e.is_dir_like()).map(|e| e.path.clone()).collect();
                         if !dirs.is_empty() && item(ui, "Compute size", "") {
@@ -1637,13 +1658,25 @@ impl App {
         {
             close = true;
         }
+        if let Some(r) = label_row
+            && self.label_row(ctx, r)
+        {
+            close = true;
+        }
+        if let Some(r) = rating_row
+            && self.rating_row(ctx, r)
+        {
+            close = true;
+        }
         let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
             && opened.elapsed() > Duration::from_millis(150)
             && !area.response.rect.contains(ctx.input(|i| i.pointer.interact_pos().unwrap_or_default()))
-            && !self.over_sort_submenu(ctx);
+            && !self.over_sort_submenu(ctx)
+            && !crate::marks::over_submenu(ctx);
         if close || clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.ctx_menu = None;
             crate::views::close_sort_submenu(ctx);
+            crate::marks::close_submenus(ctx);
         }
     }
 
@@ -1780,6 +1813,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Alt+← / Alt+→", "Back / forward"),
             ("Ctrl+L", "Type a path"),
             ("/, Ctrl+F", "Filter the folder (fuzzy); Enter searches the subfolders"),
+            ("tag:name", "In the filter: the items with that tag"),
             ("Letters", "Jump to the name starting like this"),
             ("j k h l, gg, G", "Vim keys (if on)"),
             ("Ctrl+Shift+F", "Flat view: every file of the subfolders"),
@@ -1826,6 +1860,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+E", "Compress"),
             ("Ctrl+Shift+C", "Copy the paths as text"),
             ("Ctrl+D", "Add the folder to the favorites"),
+            ("Ctrl+Alt+1…7 / Ctrl+Alt+0", "Colour label on or off / no label"),
             ("F4", "Terminal here"),
             ("Drag", "Move on the same drive, copy to another; Ctrl copies, Shift moves, Alt asks"),
         ],
@@ -1870,6 +1905,9 @@ pub(crate) const MENU_ICONS: &[(&str, &str)] = &[
     ("Analyze space", "@pie"),
     ("Compute size", "@drive"),
     ("Change icon…", "@palette"),
+    ("Label", "@tag"),
+    ("Tags…", "@hash"),
+    ("Rating", "@star"),
     ("Open terminal here", "\u{f018d}"),
     ("Properties", "@info"),
     ("Move to trash", "@trash"),

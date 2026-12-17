@@ -494,6 +494,7 @@ impl Pane {
                         .filter_map(|i| {
                             let mut e = Entry::read(&i.path).ok()?;
                             e.rel = i.path.parent().map(fsx::tilde);
+                            e.marks = crate::marks::read(&i.path).ok().flatten().map(Box::new);
                             Some(e)
                         })
                         .collect();
@@ -665,7 +666,7 @@ impl Pane {
             self.visible = (0..self.entries.len())
                 .filter(|&i| {
                     let e = &self.entries[i];
-                    (cfg.show_hidden || in_search || !e.hidden()) && filter.matches(&e.name) && self.only.as_ref().is_none_or(|f| f(&e.name, e.is_dir_like()))
+                    (cfg.show_hidden || in_search || !e.hidden()) && filter.matches_entry(e) && self.only.as_ref().is_none_or(|f| f(&e.name, e.is_dir_like()))
                 })
                 .collect();
         }
@@ -993,7 +994,9 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         // the items of the folder: local ones read lazily, remote ones listed by the server
-        let items: Vec<WalkItem> = if crate::vfs::is_remote(&dir) || crate::arcfs::in_archive(&dir) {
+        let local = !crate::vfs::is_remote(&dir) && !crate::arcfs::in_archive(&dir);
+        let marks = local && crate::marks::kept_here(&dir);
+        let items: Vec<WalkItem> = if !local {
             fsx::list(&dir).entries.into_iter().map(|e| (e.name.clone(), e.path.clone(), e.kind == fsx::Kind::Dir, Some(e), None)).collect()
         } else {
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
@@ -1018,7 +1021,13 @@ fn walk(root: &Path, query: Option<&str>, generation: u64, tx: &std::sync::mpsc:
             if hit {
                 let mut e = match (entry, meta) {
                     (Some(e), _) => e,
-                    (None, Some(m)) => Entry::from_meta(path, name, &m),
+                    (None, Some(m)) => {
+                        let mut e = Entry::from_meta(path, name, &m);
+                        if marks {
+                            e.marks = crate::marks::read(&e.path).ok().flatten().map(Box::new);
+                        }
+                        e
+                    }
                     _ => continue,
                 };
                 let rel = dir.strip_prefix(root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1557,7 +1566,9 @@ impl Pane {
             col_rects.push((*c, Rect::from_min_max(Pos2::new(right - w, rect.top()), Pos2::new(right, rect.bottom()))));
             right -= w + 10.0;
         }
-        let name_max = right - x;
+        // the dots of the colour labels follow the name
+        let dots = crate::marks::dots_width(e);
+        let name_max = right - x - if dots > 0.0 { dots + 8.0 } else { 0.0 };
         let renaming = self.rename.as_ref().is_some_and(|r| r.path == e.path);
         if !renaming {
             // the name and what follows it never run into the columns
@@ -1581,6 +1592,10 @@ impl Pane {
             let gw = galley.size().x;
             painter.galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, color);
             let mut tail_x = x + gw + 8.0;
+            if dots > 0.0 {
+                crate::marks::paint_dots(&painter, Pos2::new(tail_x - 2.0, cy), e, pal);
+                tail_x += dots + 6.0;
+            }
             if let Some(t) = &e.link_target
                 && tail_x < right - 40.0
             {
@@ -1830,6 +1845,8 @@ impl Pane {
             let ic = if cut && ic != color { ic.gamma_multiply(0.45) } else { ic };
             painter.text(img_rect.center(), Align2::CENTER_CENTER, icons::glyph(&e), icon_font(size * 0.55), ic);
         }
+        // the colour labels in the tile's corner
+        crate::marks::paint_dots(&painter, inner.left_top() + Vec2::new(7.0, 9.0), &e, pal);
         let renaming = self.rename.as_ref().is_some_and(|r| r.path == e.path);
         let label_rect = Rect::from_min_max(Pos2::new(inner.left() + 4.0, img_rect.bottom() + 4.0), Pos2::new(inner.right() - 4.0, inner.bottom()));
         if renaming {

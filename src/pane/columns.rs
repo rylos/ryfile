@@ -391,12 +391,15 @@ fn paint_mrow(ui: &egui::Ui, r: Rect, e: &Entry, cfg: &Config, pal: &Palette, bg
         x += 22.0;
     }
     let dir = e.is_dir_like();
-    let right = r.right() - if dir { 24.0 } else { 10.0 };
+    let dots = crate::marks::dots_width(e);
+    let right = r.right() - if dir { 24.0 } else { 10.0 } - if dots > 0.0 { dots + 6.0 } else { 0.0 };
     let font = if tint.bold() && cfg.colors { FontId::new(px, FontFamily::Name("bold".into())) } else { FontId::proportional(px) };
     let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: (right - x).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let gw = galley.size().x;
     painter.galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, color);
+    crate::marks::paint_dots(&painter, Pos2::new(x + gw + 6.0, cy), e, pal);
     if dir {
         painter.text(Pos2::new(r.right() - 14.0, cy), Align2::CENTER_CENTER, G_CHEV, icon_font(12.0), pal.subtle);
     }

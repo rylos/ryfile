@@ -135,6 +135,15 @@ impl Palette {
         crate::ui::mix(self.surface, self.warn, 0.18)
     }
 
+    /// The colour of a file's colour label (marks.rs `LABELS`): the terminal colours where
+    /// they differ enough, an orange and a grey of their own.
+    pub fn label(&self, i: usize) -> Color32 {
+        let dark = [self.crit, hex(0xf0a35e), hex(0xf2d36b), hex(0x7fcf8b), self.accent, hex(0xb592f0), hex(0x8b93a3)];
+        let light = [hex(0xc93c3c), hex(0xd9771e), hex(0xb89100), hex(0x2f9e44), self.accent, hex(0x8250df), hex(0x7a8494)];
+        let v = if self.dark { dark } else { light };
+        v.get(i).copied().unwrap_or(self.subtle)
+    }
+
     pub fn tint(&self, t: Tint) -> Color32 {
         match t {
             Tint::Plain => self.t_text,

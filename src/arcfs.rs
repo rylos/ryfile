@@ -691,6 +691,7 @@ fn entry(dir: &Path, name: &str, kind: Kind, size: u64, mtime: i64, mode: u32) -
         nlink: 1,
         rel: None,
         trash: None,
+        marks: None,
     }
 }
 

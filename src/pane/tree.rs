@@ -68,7 +68,7 @@ impl Pane {
                 self.tree_walk(j, depth + 1, out, cfg, filter);
             }
         }
-        if !filter.is_all() && out.len() == start + 1 && !filter.matches(&self.entries[idx].name) {
+        if !filter.is_all() && out.len() == start + 1 && !filter.matches_entry(&self.entries[idx]) {
             out.truncate(start);
         }
     }

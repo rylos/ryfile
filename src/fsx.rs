@@ -44,6 +44,8 @@ pub struct Entry {
     pub rel: Option<String>,
     /// a trash listing: where it came from and when it was deleted
     pub trash: Option<TrashInfo>,
+    /// its colour labels, tags, rating and comment (marks.rs), read with the listing
+    pub marks: Option<Box<crate::marks::Marks>>,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +84,7 @@ impl Entry {
             nlink: meta.nlink(),
             rel: None,
             trash: None,
+            marks: None,
             path,
         };
         if e.kind == Kind::Link {
@@ -144,11 +147,23 @@ pub fn list(dir: &Path) -> Listing {
         Err(e) => return Listing { entries: Vec::new(), error: Some(describe(&e)) },
     };
     let mut entries = Vec::with_capacity(256);
+    // the labels and tags, on the local file systems that keep them (one call more a file)
+    let mut marks = crate::marks::kept_here(dir);
     for item in rd.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
         let path = item.path();
         match item.metadata() {
-            Ok(meta) => entries.push(Entry::from_meta(path, name, &meta)),
+            Ok(meta) => {
+                let mut e = Entry::from_meta(path, name, &meta);
+                if marks {
+                    match crate::marks::read(&e.path) {
+                        Ok(m) => e.marks = m.map(Box::new),
+                        Err(err) if crate::marks::unsupported(&err) => marks = false,
+                        Err(_) => {}
+                    }
+                }
+                entries.push(e);
+            }
             Err(_) => continue,
         }
     }

@@ -281,6 +281,7 @@ mod tests {
             nlink: 1,
             rel: None,
             trash: None,
+            marks: None,
         }
     }
 

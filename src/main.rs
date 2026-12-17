@@ -43,6 +43,7 @@ mod jobs;
 mod lineicons;
 mod lineicons_data;
 mod link;
+mod marks;
 mod media;
 mod mediacols;
 mod menus;

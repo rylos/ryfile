@@ -81,6 +81,8 @@ pub struct InfoState {
     player_rx: Option<Receiver<Result<String, String>>>,
     player_error: Option<String>,
     seeking: Option<f64>,
+    /// the labels, tags, rating and comment of the item shown, read once (marks.rs)
+    pub marks: Option<(PathBuf, crate::marks::Marks)>,
 }
 
 impl InfoState {
@@ -507,6 +509,9 @@ impl App {
                         rows.extend(facts.iter().map(|(k, v)| (tr(k).to_string(), v.clone())));
                     }
                     facts(ui, &pal, &rows);
+                    if crate::marks::markable(&e) {
+                        self.draw_marks(ui, &e);
+                    }
                     ui.add_space(14.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
@@ -603,6 +608,58 @@ fn facts(ui: &mut egui::Ui, pal: &crate::theme::Palette, rows: &[(String, String
 }
 
 impl App {
+    /// The rating (stars to click), the tags (Edit opens the tags dialog) and the comment of
+    /// a local item, in the facts' style; read once for each item.
+    fn draw_marks(&mut self, ui: &mut egui::Ui, e: &Entry) {
+        let pal = self.pal;
+        if self.info.marks.as_ref().is_none_or(|(p, _)| p != &e.path) {
+            self.info.marks = Some((e.path.clone(), self.marks_of(&e.path)));
+        }
+        let Some((_, m)) = self.info.marks.clone() else { return };
+        let w = ui.available_width();
+        let key = |ui: &mut egui::Ui, r: egui::Rect, text: &str| {
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.5), pal.subtle);
+        };
+        // the rating: the stars on the right
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 18.0), egui::Sense::hover());
+        key(ui, r, tr("Rating"));
+        let stars = egui::Rect::from_min_max(egui::pos2(r.right() - 90.0, r.top()), r.right_bottom());
+        let picked = ui.scope_builder(egui::UiBuilder::new().max_rect(stars), |ui| crate::marks::stars(ui, &pal, m.rating, true)).inner;
+        if let Some(n) = picked {
+            let p = e.path.clone();
+            self.change_marks(&[p], |m| m.rating = n * 2);
+        }
+        ui.add_space(6.0);
+        // the tags: Edit on the right, the tags under it
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 18.0), egui::Sense::hover());
+        key(ui, r, tr("Tags"));
+        let edit = ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            crate::widgets::link(ui, &pal, if m.tags.is_empty() { tr("Add…") } else { tr("Edit…") }).clicked()
+        });
+        if edit.inner {
+            // the dialog acts on the item shown here
+            let path = e.path.clone();
+            let p = self.pane_mut();
+            if !p.selected.contains(&path) {
+                p.selected.clear();
+            }
+            self.edit_tags();
+        }
+        if !m.tags.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                for t in &m.tags {
+                    crate::marks::tag_chip(ui, &pal, t, false, false);
+                }
+            });
+        }
+        ui.add_space(6.0);
+        if !m.comment.is_empty() {
+            facts(ui, &pal, &[(tr("Comment").into(), m.comment.clone())]);
+        }
+    }
+
     /// rynas's checksum box: the algorithm and Compute, a bar while the file is read, then
     /// the checksum (a click copies it) and a field to paste another one and compare.
     fn draw_checksum(&mut self, ui: &mut egui::Ui, e: &Entry) {

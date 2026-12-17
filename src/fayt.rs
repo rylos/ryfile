@@ -1,8 +1,8 @@
 //! Commands in the filter box, after Directory Opus's find-as-you-type field: what the box
 //! does follows the first character typed. `>` runs a shell command in the folder, `]`
 //! jumps to a folder (favorites, folders seen lately, subfolders), `/pattern/` filters with
-//! a regular expression, `=` is a small calculator; a text with `*` or `?` is a glob, any
-//! other text the usual fuzzy match.
+//! a regular expression, `=` is a small calculator, `tag:name` keeps the items with that
+//! tag (marks.rs); a text with `*` or `?` is a glob, any other text the usual fuzzy match.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +25,9 @@ pub enum FilterMode<'a> {
     Jump(&'a str),
     /// `=1+2`: a sum worked out
     Calc(&'a str),
+    /// `tag:red holiday`: the items with a tag starting so (more `tag:` words, all of
+    /// them), the other words filtering the names as above
+    Tag(&'a str),
 }
 
 impl<'a> FilterMode<'a> {
@@ -45,6 +48,9 @@ impl<'a> FilterMode<'a> {
             return Self::Regex(r.strip_suffix('/').unwrap_or(r));
         }
         let t = t.trim();
+        if t.starts_with("tag:") {
+            return Self::Tag(t);
+        }
         if t.is_empty() {
             Self::Empty
         } else if t.contains('*') || t.contains('?') {
@@ -56,7 +62,7 @@ impl<'a> FilterMode<'a> {
 
     /// Whether the text narrows the list (a command leaves it whole).
     pub fn filters(&self) -> bool {
-        matches!(self, Self::Plain(_) | Self::Glob(_) | Self::Regex(_))
+        matches!(self, Self::Plain(_) | Self::Glob(_) | Self::Regex(_) | Self::Tag(_))
     }
 
     /// Whether the search of the subfolders looks for the text (names and globs).
@@ -73,6 +79,8 @@ pub enum Matcher {
     Regex(regex::Regex),
     /// a regular expression that does not compile: nothing hidden
     Bad,
+    /// the tags asked for (lowercase), and what the rest of the text asks of the names
+    Tag(Vec<String>, Box<Matcher>),
 }
 
 impl Matcher {
@@ -82,6 +90,11 @@ impl Matcher {
             FilterMode::Glob(t) => Self::Glob(t.to_string()),
             FilterMode::Regex("") => Self::All,
             FilterMode::Regex(r) => regex::RegexBuilder::new(r).case_insensitive(true).build().map_or(Self::Bad, Self::Regex),
+            FilterMode::Tag(t) => {
+                let (tags, rest): (Vec<&str>, Vec<&str>) = t.split_whitespace().partition(|w| w.starts_with("tag:"));
+                let tags = tags.iter().map(|w| w["tag:".len()..].to_lowercase()).collect();
+                Self::Tag(tags, Box::new(Self::new(&rest.join(" "))))
+            }
             _ => Self::All,
         }
     }
@@ -97,6 +110,19 @@ impl Matcher {
             Self::Fuzzy(q) => fsx::fuzzy_score(q, name).is_some(),
             Self::Glob(g) => fsx::glob_match(g, name),
             Self::Regex(r) => r.is_match(name),
+            Self::Tag(_, rest) => rest.matches(name),
+        }
+    }
+
+    /// `matches` for an item of the list: its tags too.
+    pub fn matches_entry(&self, e: &fsx::Entry) -> bool {
+        match self {
+            Self::Tag(tags, rest) => {
+                // `tag:` alone: any tag
+                let has = |t: &String| e.marks.as_ref().is_some_and(|m| !m.tags.is_empty() && m.tags.iter().any(|x| x.to_lowercase().starts_with(t.as_str())));
+                tags.iter().all(has) && rest.matches(&e.name)
+            }
+            m => m.matches(&e.name),
         }
     }
 }
@@ -280,6 +306,20 @@ mod tests {
         assert_eq!(FilterMode::parse("/"), Regex(""));
         assert!(Plain("x").filters() && Regex("x").filters() && !Command("x").filters() && !Calc("1").filters());
         assert!(Glob("*").searches() && !Regex("x").searches() && !Jump("x").searches());
+        assert_eq!(FilterMode::parse(" tag:red hol"), Tag("tag:red hol"));
+        assert!(Tag("tag:").filters() && !Tag("tag:x").searches());
+    }
+
+    #[test]
+    fn tags() {
+        let mut e = fsx::Entry::read(Path::new("/")).unwrap();
+        e.name = "Holiday photos".into();
+        assert!(!Matcher::new("tag:").matches_entry(&e));
+        assert!(Matcher::new("hol").matches_entry(&e));
+        e.marks = Some(Box::new(crate::marks::Marks { tags: vec!["Red".into(), "Family".into()], ..Default::default() }));
+        let m = |t: &str| Matcher::new(t).matches_entry(&e);
+        assert!(m("tag:") && m("tag:red") && m("tag:fam hol") && m("tag:red tag:family") && m("tag:red *photos"));
+        assert!(!m("tag:blue") && !m("tag:red xyz") && !m("tag:red tag:blue"));
     }
 
     #[test]
