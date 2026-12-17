@@ -179,6 +179,10 @@ pub struct Config {
     pub rename_presets: Vec<crate::rename::Preset>,
     /// the advanced search's criteria saved under a name
     pub saved_searches: Vec<crate::search::SavedSearch>,
+    /// the user's commands, in the menus and on their keys (usercmd.rs)
+    pub commands: Vec<crate::usercmd::UserCommand>,
+    /// the keys of the main actions by their id ("rename" = "Ctrl+R"), over the defaults
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -287,6 +291,8 @@ impl Default for Config {
             folder_icons: Default::default(),
             rename_presets: Vec::new(),
             saved_searches: Vec::new(),
+            commands: Vec::new(),
+            keys: Default::default(),
         }
     }
 }

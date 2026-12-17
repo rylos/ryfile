@@ -541,6 +541,11 @@ fn exec_flag(term: &str) -> &'static [&'static str] {
 
 /// Opens a terminal running `cmd` (ssh for a folder on an SFTP server).
 pub fn open_terminal_running(cmd: &[String], configured: &str) -> Result<(), String> {
+    spawn(&terminal_running(cmd, configured), Some(&crate::fsx::home()))
+}
+
+/// The command line of a terminal that runs `cmd`.
+pub fn terminal_running(cmd: &[String], configured: &str) -> Vec<String> {
     let mut argv = terminal_command(Some(configured));
     let flag = exec_flag(&argv[0]);
     // a configured command that already ends with its option keeps it
@@ -548,7 +553,7 @@ pub fn open_terminal_running(cmd: &[String], configured: &str) -> Result<(), Str
         argv.extend(flag.iter().map(|s| s.to_string()));
     }
     argv.extend(cmd.iter().cloned());
-    spawn(&argv, Some(&crate::fsx::home()))
+    argv
 }
 
 /// The ssh command that opens a shell in `path` on an SFTP connection's server: the

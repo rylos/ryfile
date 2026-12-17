@@ -8,6 +8,7 @@ use crate::fsx;
 use crate::i18n::{tr, trf};
 use crate::jobs::Op;
 use crate::pane::{DrawCtx, Event, Loc};
+use crate::usercmd::Action;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -1154,7 +1155,27 @@ impl App {
         // a file chooser leaves out what belongs to a file manager: other applications,
         // tabs, transfers, archives, tools
         let full = self.chooser.is_none();
-        let mut close = false;
+        let close = std::cell::Cell::new(false);
+        // the user's commands for this menu, and whether they can run here
+        let on_items = target.is_some();
+        let commands: Vec<(usize, String, String, String)> = if full && !in_trash {
+            self.cfg
+                .commands
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| if on_items { c.on_files } else { c.on_folder })
+                .map(|(i, c)| (i, c.name.clone(), c.glyph(), crate::usercmd::parse_key(&c.key).map(crate::usercmd::key_text).unwrap_or_default()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let commands_run = self.pane().dir().is_some_and(crate::usercmd::runs_in);
+        let mut run = None;
+        // the keys of the main actions, as [keys] has them
+        let km = |a: Action, default: &str| crate::usercmd::label(&self.cfg.keys, a, default);
+        let (k_cut, k_copy, k_paste, k_rename) = (km(Action::Cut, "Ctrl+X"), km(Action::Copy, "Ctrl+C"), km(Action::Paste, "Ctrl+V"), km(Action::Rename, "F2"));
+        let (k_folder, k_file, k_trash) = (km(Action::NewFolder, "F7"), km(Action::NewFile, "Shift+F7"), km(Action::Delete, "Del"));
+        let (k_look, k_term) = (km(Action::QuickLook, "Space"), km(Action::Terminal, "F4"));
         // the "Sort by" row of the empty space's menu: drawn with its submenu after the menu
         let mut sort_row = None;
         let area = egui::Area::new(egui::Id::unique("ctx-menu")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
@@ -1169,15 +1190,16 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     // rynas's menu rows: the row under the pointer filled with the selection
                     // colour, red ones for what deletes
-                    let mut row = |ui: &mut egui::Ui, label: &str, key: &str, danger: bool| -> bool {
+                    // `user`: the icon of a user's command, whose name is drawn as it is
+                    let row = |ui: &mut egui::Ui, label: &str, key: &str, danger: bool, user: Option<&str>| -> egui::Response {
                         let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(270.0, 300.0), 30.0), egui::Sense::click());
-                        let hot = r.hovered();
+                        let hot = r.hovered() && ui.is_enabled();
                         if hot {
                             let fill = if danger { pal.crit.gamma_multiply(0.18) } else { pal.sel };
                             ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
                         }
                         let fg = if danger { pal.crit } else { pal.text };
-                        let icon = menu_icon(label);
+                        let icon = user.unwrap_or_else(|| menu_icon(label));
                         if !icon.is_empty() {
                             let ic = if danger {
                                 pal.crit
@@ -1189,16 +1211,16 @@ impl App {
                             crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(19.0, 0.0), 16.0, icon, ic);
                         }
                         // the label stays English for the icon and the colour: translated only here
-                        let text = labels.get(label).map(String::as_str).unwrap_or_else(|| tr(label));
+                        let text = if user.is_some() { label } else { labels.get(label).map(String::as_str).unwrap_or_else(|| tr(label)) };
                         ui.painter().text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), fg);
                         if !key.is_empty() {
                             let kc = if hot { pal.muted } else { pal.subtle };
                             ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, egui::FontId::monospace(11.5), kc);
                         }
                         if r.clicked() {
-                            close = true;
+                            close.set(true);
                         }
-                        r.clicked()
+                        r
                     };
                     // separators only between rows: none first, last or twice (rynas's tidy menus)
                     let sep = std::cell::Cell::new(false);
@@ -1209,11 +1231,26 @@ impl App {
                         }
                         sep.set(false);
                     };
-                    let mut item = |ui: &mut egui::Ui, label: &str, key: &str| -> bool {
+                    let item = |ui: &mut egui::Ui, label: &str, key: &str| -> bool {
                         flush(ui);
                         drawn.set(true);
                         let danger = label.starts_with("Delete") || label.starts_with("Move to trash") || label.starts_with("Empty the trash");
-                        row(ui, label, key, danger)
+                        row(ui, label, key, danger, None).clicked()
+                    };
+                    // the user's commands, a group of their own; greyed where they cannot run
+                    let user_items = |ui: &mut egui::Ui| -> Option<usize> {
+                        let mut hit = None;
+                        sep.set(true);
+                        for (i, name, glyph, key) in &commands {
+                            flush(ui);
+                            drawn.set(true);
+                            let r = ui.add_enabled_ui(commands_run, |ui| row(ui, name, key, false, Some(glyph))).inner;
+                            if r.on_disabled_hover_text(tr("Commands run only in folders of this computer")).clicked() {
+                                hit = Some(*i);
+                            }
+                        }
+                        sep.set(true);
+                        hit
                     };
                     if in_trash {
                         if target.is_some() {
@@ -1264,16 +1301,16 @@ impl App {
                         if full && !is_dir && single && !arch && item(ui, "Edit", "") {
                             self.edit_file(t.clone());
                         }
-                        if item(ui, "Quick preview", "Space") {
+                        if item(ui, "Quick preview", &k_look) {
                             self.preview = Some(crate::preview::Preview::open(t.clone(), pal.dark, ctx));
                         }
                         // the order shared with rynas and SynoFile: open, clipboard, transfer,
                         // organise, tools, deletion, properties last
                         sep.set(true);
-                        if !arch && item(ui, "Cut", "Ctrl+X") {
+                        if !arch && item(ui, "Cut", &k_cut) {
                             self.set_clip(true);
                         }
-                        if item(ui, "Copy", "Ctrl+C") {
+                        if item(ui, "Copy", &k_copy) {
                             self.set_clip(false);
                         }
                         if is_dir && single && !arch && item(ui, "Paste into folder", "") {
@@ -1307,7 +1344,7 @@ impl App {
                             self.choose_folder(Op::Copy);
                         }
                         sep.set(true);
-                        if !arch && item(ui, if single { "Rename…" } else { "Rename all…" }, "F2") {
+                        if !arch && item(ui, if single { "Rename…" } else { "Rename all…" }, &k_rename) {
                             self.start_rename();
                         }
                         if full && !remote && !arch && item(ui, "Compress…", "Ctrl+E") {
@@ -1359,9 +1396,10 @@ impl App {
                             let t = t.clone();
                             self.terminal_at(&t);
                         }
+                        run = user_items(ui);
                         if !arch {
                             sep.set(true);
-                            if !remote && item(ui, "Move to trash", "Del") {
+                            if !remote && item(ui, "Move to trash", &k_trash) {
                                 self.trash_selection(false);
                             }
                             if item(ui, "Delete permanently", "Shift+Del") {
@@ -1375,13 +1413,13 @@ impl App {
                     } else {
                         // an archive: nothing is made or pasted
                         if !arch {
-                            if item(ui, "New folder…", "F7") {
+                            if item(ui, "New folder…", &k_folder) {
                                 self.new_folder(false);
                             }
-                            if item(ui, "New file…", "Shift+F7") {
+                            if item(ui, "New file…", &k_file) {
                                 self.new_folder(true);
                             }
-                            if item(ui, "Paste", "Ctrl+V") {
+                            if item(ui, "Paste", &k_paste) {
                                 self.paste(None, false);
                             }
                             if item(ui, "Paste with verification", "Ctrl+Shift+V") {
@@ -1412,7 +1450,7 @@ impl App {
                             .and_then(crate::vfs::split)
                             .and_then(|(id, _)| crate::vfs::connection(&id))
                             .is_some_and(|c| c.kind == crate::conns::Kind::Mtp);
-                        if full && !mtp && !arch && item(ui, "Open terminal here", "F4") {
+                        if full && !mtp && !arch && item(ui, "Open terminal here", &k_term) {
                             self.terminal_here();
                         }
                         if let Some(d) = self.pane().dir().map(Path::to_path_buf) {
@@ -1439,9 +1477,14 @@ impl App {
                             let c = ctx.clone();
                             self.pane_mut().reload(&c);
                         }
+                        run = user_items(ui);
                     }
                 });
         });
+        if let Some(i) = run {
+            self.run_command(i, on_items);
+        }
+        let mut close = close.get();
         if let Some(r) = sort_row
             && self.sort_row(ctx, r)
         {

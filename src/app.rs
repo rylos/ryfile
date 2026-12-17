@@ -3,7 +3,7 @@
 //! drawn by their own modules (impl App blocks).
 
 use crate::config::{Config, Conflict, Layout, PaneView, SessionTab, ThemeChoice, ViewMode};
-use crate::egui::{self, Key, Modifiers};
+use crate::egui::{self, Key, KeyboardShortcut, Modifiers};
 use crate::fsx::{self, Entry};
 use crate::i18n::{tr, trf};
 use crate::jobs::{self, Manager, Op, Spec};
@@ -12,6 +12,7 @@ use crate::preview::Preview;
 use crate::space::Space;
 use crate::theme::{self, Palette};
 use crate::thumbs::Thumbs;
+use crate::usercmd::{self, Action};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -317,6 +318,7 @@ impl App {
         crate::trace("window and GL ready");
         let ctx = cc.egui_ctx.clone();
         let cfg = Config::load();
+        usercmd::check(&cfg);
         crate::trace("config");
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         crate::setup_fonts(&ctx);
@@ -792,6 +794,63 @@ impl App {
                 });
             }
         }
+    }
+
+    // ---- user commands ----
+
+    /// Runs the user's command number `i` (usercmd.rs) in the folder: on the selected
+    /// items, or with `items` on the item under the cursor too.
+    pub fn run_command(&mut self, i: usize, items: bool) {
+        let Some(c) = self.cfg.commands.get(i).cloned() else { return };
+        let Some(dir) = self.pane().dir().map(Path::to_path_buf) else { return };
+        if !crate::usercmd::runs_in(&dir) {
+            self.toast(tr("Commands run only in folders of this computer"), true);
+            return;
+        }
+        let files = if items || !self.pane().selected.is_empty() { self.pane().targets() } else { Vec::new() };
+        let other = self.other_pane_dir().filter(|d| crate::usercmd::runs_in(d));
+        let line = crate::usercmd::expand(&c.command, &files, &dir, other.as_deref());
+        let mut cmd = if c.terminal {
+            // the terminal stays open on what the command wrote, until Enter
+            let mut script = line;
+            script.push("\nprintf '\\n%s ' \"$0\"; read -r _");
+            let argv = crate::open::terminal_running(&["sh".into(), "-c".into()], &self.cfg.terminal);
+            let mut cmd = std::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..]).arg(script).arg(tr("Press Enter to close"));
+            cmd
+        } else {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg(line);
+            cmd
+        };
+        cmd.current_dir(&dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+        cmd.stderr(if c.terminal { std::process::Stdio::null() } else { std::process::Stdio::piped() });
+        // SAFETY: setsid in the child before exec
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let name = c.name.clone();
+        self.in_background(move || {
+            let out = match cmd.spawn().and_then(|ch| ch.wait_with_output()) {
+                Ok(o) => o,
+                Err(e) => return vec![BgDone::Toast(format!("{name}: {}", fsx::describe(&e)), true)],
+            };
+            let mut done = Vec::new();
+            if !out.status.success() {
+                // the last line it wrote, or its exit code
+                let err = String::from_utf8_lossy(&out.stderr);
+                let last = err.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string);
+                let why = last.unwrap_or_else(|| out.status.code().map_or_else(|| tr("stopped").to_string(), |n| trf("exit code {}", &[&n])));
+                done.push(BgDone::Toast(format!("{name}: {why}"), true));
+            }
+            if c.refresh {
+                done.push(BgDone::Reload);
+            }
+            done
+        });
     }
 
     // ---- clipboard ----
@@ -1637,6 +1696,10 @@ impl App {
             return;
         }
         if !matches!(self.dialog, Dialog::None) || self.space.is_some() || self.tools.open() || self.settings_open || self.confirm_quit {
+            // the settings wait for the key of a command: Escape is theirs
+            if self.settings_open && crate::settings::capturing(ctx) {
+                return;
+            }
             if k(none, Key::Escape) {
                 self.dialog = Dialog::None;
                 self.tools.close();
@@ -1656,6 +1719,18 @@ impl App {
             self.preview_keys(ctx, clip_act);
             return;
         }
+        // the keys of the main actions, as [keys] has them; the clipboard keys come as
+        // clipboard events, each standing for its key
+        let keymap = self.cfg.keys.clone();
+        let clip_key = match &clip_act {
+            Some(ClipAct::Copy) => Some(Key::C),
+            Some(ClipAct::Cut) => Some(Key::X),
+            Some(ClipAct::Paste(_)) => Some(Key::V),
+            None => None,
+        }
+        .map(|key| KeyboardShortcut::new(ctrl, key));
+        let pressed = |sc: KeyboardShortcut| clip_key.is_some_and(|c| usercmd::same(c, sc)) || k(sc.modifiers, sc.logical_key);
+        let act = |a: Action| usercmd::shortcut(&keymap, a).is_some_and(pressed);
         // with the rename box or the path field focused only these
         if let Some(c) = self.pane().rename_commit {
             self.finish_rename(c);
@@ -1706,7 +1781,7 @@ impl App {
             let p = self.pane_mut();
             p.path_edit = Some(p.dir().map(crate::vfs::display).unwrap_or_default());
         }
-        if k(none, Key::F3) && !chooser {
+        if act(Action::DualPane) && !chooser {
             self.toggle_split();
         }
         if k(ctrl, Key::B) {
@@ -1749,10 +1824,15 @@ impl App {
         if k(ctrl | alt, Key::F) {
             self.open_adv_search();
         }
-        if k(ctrl, Key::F) {
+        if act(Action::Filter) {
             let p = self.pane_mut();
             p.filter_open = true;
             p.filter_focus = true;
+        }
+        if act(Action::Search) {
+            let cfg = self.cfg.clone();
+            let ctx2 = ctx.clone();
+            self.pane_mut().set_sub_mode(true, &cfg, &ctx2);
         }
         if typing {
             if k(none, Key::Escape) {
@@ -1795,11 +1875,9 @@ impl App {
         if !text.is_empty() && !ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
             self.typed(&text, ctx);
         }
-        match clip_act {
-            Some(ClipAct::Copy) => self.set_clip(false),
-            Some(ClipAct::Cut) => self.set_clip(true),
-            Some(ClipAct::Paste(text)) => self.paste_text(None, false, Some(text)),
-            None => {}
+        // the user's commands first: their keys are theirs
+        if !chooser && let Some(i) = self.cfg.commands.iter().position(|c| usercmd::parse_key(&c.key).is_some_and(pressed)) {
+            self.run_command(i, true);
         }
         if k(ctrl, Key::Z) {
             self.do_undo();
@@ -1813,17 +1891,20 @@ impl App {
         if k(cs, Key::C) {
             self.copy_paths_text();
         }
-        if k(ctrl, Key::C) {
+        if act(Action::Copy) {
             self.set_clip(false);
         }
-        if k(ctrl, Key::X) {
+        if act(Action::Cut) {
             self.set_clip(true);
         }
         if k(cs, Key::V) {
             self.paste(None, true);
         }
-        if k(ctrl, Key::V) {
-            self.paste(None, false);
+        if act(Action::Paste) {
+            match clip_act {
+                Some(ClipAct::Paste(text)) => self.paste_text(None, false, Some(text)),
+                _ => self.paste(None, false),
+            }
         }
         if k(ctrl, Key::D)
             && let Some(d) = self.pane().dir().map(Path::to_path_buf)
@@ -1837,10 +1918,10 @@ impl App {
         if k(cs, Key::N) {
             self.new_folder(false);
         }
-        if k(none, Key::F7) {
+        if act(Action::NewFolder) {
             self.new_folder(false);
         }
-        if k(shift, Key::F7) {
+        if act(Action::NewFile) {
             self.new_folder(true);
         }
         if k(ctrl, Key::E) {
@@ -1865,16 +1946,16 @@ impl App {
         if k(none, Key::F6) {
             self.send_to_other_pane(Op::Move, false);
         }
-        if k(none, Key::F2) {
+        if act(Action::Rename) {
             self.start_rename();
         }
-        if k(none, Key::F4) {
+        if act(Action::Terminal) {
             self.terminal_here();
         }
         if k(shift, Key::Delete) {
             self.trash_selection(true);
         }
-        if k(none, Key::Delete) {
+        if act(Action::Delete) {
             self.trash_selection(false);
         }
         if k(cs, Key::D) {
@@ -1923,7 +2004,7 @@ impl App {
         if k(none, Key::Enter) {
             self.open_selection();
         }
-        if k(none, Key::Space)
+        if act(Action::QuickLook)
             && let Some(e) = self.pane().cursor_entry()
         {
             let p = e.path.clone();

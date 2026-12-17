@@ -72,6 +72,7 @@ mod tools;
 mod transfers;
 mod trash;
 mod ui;
+mod usercmd;
 mod vfs;
 mod views;
 #[allow(dead_code)]

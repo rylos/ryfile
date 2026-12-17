@@ -7,7 +7,8 @@ use crate::config::{Config, Conflict, Density, NewTabIn, StartIn, TextSize, Them
 use crate::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, RichText, Sense, Stroke, StrokeKind, Vec2};
 use crate::i18n::{mark, tr, trf};
 use crate::theme::Palette;
-use crate::widgets;
+use crate::usercmd;
+use crate::widgets::{self, Btn};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Page {
@@ -16,6 +17,7 @@ pub enum Page {
     List,
     Behavior,
     Transfers,
+    Commands,
     Keys,
 }
 
@@ -24,6 +26,7 @@ const PAGES: &[(Page, &str, &str)] = &[
     (Page::List, "@list", mark("List")),
     (Page::Behavior, "@settings", mark("Behavior")),
     (Page::Transfers, "@transfers", mark("Transfers")),
+    (Page::Commands, "@zap", mark("Commands")),
     (Page::Keys, "@keyboard", mark("Shortcuts")),
 ];
 
@@ -154,7 +157,8 @@ impl App {
                             Page::List => self.list_page(ui, &pal, &mut fx),
                             Page::Behavior => assoc = self.behavior_page(ui, &pal),
                             Page::Transfers => self.transfers_page(ui, &pal),
-                            Page::Keys => keys_page(ui, &pal),
+                            Page::Commands => self.commands_page(ui, &pal),
+                            Page::Keys => keys_page(ui, &pal, &self.cfg),
                         }
                         ui.add_space(8.0);
                     });
@@ -193,6 +197,8 @@ impl App {
                 session: keep.session,
                 session_current: keep.session_current,
                 sidebar_width: keep.sidebar_width,
+                commands: keep.commands,
+                keys: keep.keys,
                 ..Config::default()
             };
             self.limit = self.cfg.speed_limit;
@@ -215,6 +221,7 @@ impl App {
             close = true;
         }
         if close {
+            ctx.memory_mut(|m| m.data.remove::<usize>(capture_id()));
             self.settings_open = false;
             self.cfg.save();
         }
@@ -397,6 +404,194 @@ impl App {
     }
 }
 
+impl App {
+    /// The user's commands: a row each (its name, its line, its key), the one opened below
+    /// its row with all its fields; they are added, moved and removed here.
+    fn commands_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        widgets::hint(
+            ui,
+            pal,
+            tr(
+                "Run by sh in the folder, on the selected items: %f their paths, %F the first, %n their names, %d the folder, %D the other pane's folder, %% a %. Only in folders of this computer.",
+            ),
+        );
+        ui.add_space(6.0);
+        let open_id = egui::Id::unique("settings-command-open");
+        let mut open = ui.ctx().data(|d| d.get_temp::<usize>(open_id));
+        let n = self.cfg.commands.len();
+        let mut swap = None;
+        let mut remove = None;
+        for i in 0..n {
+            ui.push_id(("command", i), |ui| {
+                let c = &self.cfg.commands[i];
+                let name = if c.name.trim().is_empty() { tr("Untitled").to_string() } else { c.name.clone() };
+                let key = usercmd::parse_key(&c.key).map(usercmd::key_text).unwrap_or_default();
+                let line = c.command.clone();
+                widgets::row(ui, pal, &name, &line, false, |ui| {
+                    if widgets::btn(ui, pal, Some("@trash"), "", Btn::Ghost, true, true).on_hover_text(tr("Remove")).clicked() {
+                        remove = Some(i);
+                    }
+                    if widgets::btn(ui, pal, Some("@down"), "", Btn::Ghost, i + 1 < n, true).on_hover_text(tr("Move down")).clicked() {
+                        swap = Some(i);
+                    }
+                    if widgets::btn(ui, pal, Some("@up"), "", Btn::Ghost, i > 0, true).on_hover_text(tr("Move up")).clicked() {
+                        swap = Some(i - 1);
+                    }
+                    let label = if open == Some(i) { tr("Close") } else { tr("Edit") };
+                    if widgets::btn(ui, pal, None, label, Btn::Normal, true, true).clicked() {
+                        open = if open == Some(i) { None } else { Some(i) };
+                    }
+                    if !key.is_empty() {
+                        ui.add_space(6.0);
+                        // right to left: the caps come in reverse
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            key_caps(ui, pal, &key);
+                        });
+                    }
+                });
+                if open == Some(i) {
+                    self.command_fields(ui, pal, i);
+                }
+            });
+        }
+        ui.add_space(10.0);
+        if widgets::btn(ui, pal, Some("@plus"), tr("Add a command"), Btn::Primary, true, false).clicked() {
+            self.cfg.commands.push(usercmd::UserCommand { name: tr("New command").into(), ..Default::default() });
+            open = Some(n);
+        }
+        if let Some(i) = swap {
+            self.cfg.commands.swap(i, i + 1);
+            open = open.map(|o| {
+                if o == i {
+                    i + 1
+                } else if o == i + 1 {
+                    i
+                } else {
+                    o
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.cfg.commands.remove(i);
+            open = open.filter(|&o| o != i).map(|o| if o > i { o - 1 } else { o });
+        }
+        if swap.is_some() || remove.is_some() {
+            ui.ctx().memory_mut(|m| m.data.remove::<usize>(capture_id()));
+        }
+        ui.ctx().data_mut(|d| {
+            if let Some(o) = open {
+                d.insert_temp(open_id, o);
+            } else {
+                d.remove::<usize>(open_id);
+            }
+        });
+    }
+
+    /// The fields of command `i`.
+    fn command_fields(&mut self, ui: &mut egui::Ui, pal: &Palette, i: usize) {
+        let conflict = usercmd::parse_key(&self.cfg.commands[i].key).and_then(|k| usercmd::conflict(&self.cfg, k, i));
+        let c = &mut self.cfg.commands[i];
+        egui::Frame::NONE.fill(pal.surface2).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::field(ui, pal, tr("Name"), |ui| widgets::input(ui, pal, egui::TextEdit::singleline(&mut c.name), 0.0));
+            widgets::field(ui, pal, tr("Command line"), |ui| {
+                widgets::input(ui, pal, egui::TextEdit::singleline(&mut c.command).hint_text(widgets::placeholder(pal, "meld %f")), 0.0)
+            });
+            ui.add_space(10.0);
+            widgets::row(ui, pal, tr("Icon"), "", false, |ui| {
+                let names: Vec<&str> = crate::lineicons_data::ICONS.iter().map(|(n, _)| *n).collect();
+                let mut cur = c.glyph().trim_start_matches('@').to_string();
+                let opts: Vec<(String, &str)> = names.iter().map(|n| (n.to_string(), *n)).collect();
+                if widgets::select(ui, pal, ("command-icon", i), &mut cur, &opts, 160.0) {
+                    c.icon = cur.clone();
+                }
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                widgets::glyph(ui.painter(), r.center(), 18.0, &c.glyph(), pal.text);
+            });
+            widgets::row(ui, pal, tr("Key"), conflict.as_deref().unwrap_or(""), false, |ui| {
+                key_field(ui, pal, i, &mut c.key);
+            });
+            widgets::row(ui, pal, tr("In the menu of files and folders"), "", false, |ui| {
+                widgets::switch(ui, &mut c.on_files, pal);
+            });
+            widgets::row(ui, pal, tr("In the menu of the folder"), tr("A right click on the empty space"), false, |ui| {
+                widgets::switch(ui, &mut c.on_folder, pal);
+            });
+            widgets::row(ui, pal, tr("Run in a terminal"), tr("It stays open at the end, until Enter"), false, |ui| {
+                widgets::switch(ui, &mut c.terminal, pal);
+            });
+            widgets::row(ui, pal, tr("Reload the folders when it ends"), "", true, |ui| {
+                widgets::switch(ui, &mut c.refresh, pal);
+            });
+        });
+        ui.add_space(6.0);
+    }
+}
+
+fn capture_id() -> egui::Id {
+    egui::Id::unique("settings-key-capture")
+}
+
+/// Whether a key field waits for a key (app.rs leaves Escape to it).
+pub fn capturing(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<usize>(capture_id())).is_some()
+}
+
+/// The key of command `i`: a button that, pressed, takes the next key (Escape gives up),
+/// and one that clears it.
+fn key_field(ui: &mut egui::Ui, pal: &Palette, i: usize, key: &mut String) {
+    let waiting = ui.ctx().data(|d| d.get_temp::<usize>(capture_id())) == Some(i);
+    if !key.is_empty() && widgets::btn(ui, pal, Some("@close"), "", Btn::Ghost, true, true).on_hover_text(tr("No key")).clicked() {
+        key.clear();
+    }
+    let shown = if waiting {
+        tr("Press a key…").to_string()
+    } else {
+        usercmd::parse_key(key).map(usercmd::key_text).unwrap_or_else(|| if key.is_empty() { tr("None").to_string() } else { key.clone() })
+    };
+    let kind = if waiting { Btn::Primary } else { Btn::Normal };
+    if widgets::btn(ui, pal, Some("@keyboard"), &shown, kind, true, true).clicked() {
+        ui.ctx().data_mut(|d| {
+            if waiting {
+                d.remove::<usize>(capture_id());
+            } else {
+                d.insert_temp(capture_id(), i);
+            }
+        });
+        return;
+    }
+    if !waiting {
+        return;
+    }
+    // the first key pressed (a bare Shift or Ctrl is no key); the clipboard keys come as
+    // clipboard events
+    let ctrl = egui::Modifiers::COMMAND;
+    let got = ui.input_mut(|inp| {
+        let mut got = None;
+        inp.events.retain(|e| {
+            if got.is_some() {
+                return true;
+            }
+            got = match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => Some(egui::KeyboardShortcut::new(*modifiers, *key)),
+                egui::Event::Copy => Some(egui::KeyboardShortcut::new(ctrl, egui::Key::C)),
+                egui::Event::Cut => Some(egui::KeyboardShortcut::new(ctrl, egui::Key::X)),
+                egui::Event::Paste(_) => Some(egui::KeyboardShortcut::new(ctrl, egui::Key::V)),
+                _ => return true,
+            };
+            false
+        });
+        got
+    });
+    if let Some(k) = got {
+        if !(k.logical_key == egui::Key::Escape && k.modifiers.is_none()) {
+            *key = usercmd::key_text(k);
+        }
+        ui.ctx().data_mut(|d| d.remove::<usize>(capture_id()));
+    }
+}
+
 /// A drop-down of choices (rynas's `<select>`).
 fn select<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
     let cur = options.iter().find(|(v, _)| v == value).map(|(_, l)| *l).unwrap_or("");
@@ -410,16 +605,28 @@ fn select<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, optio
 }
 
 /// The shortcuts: each key as a key cap, its description beside it.
-fn keys_page(ui: &mut egui::Ui, pal: &Palette) {
-    for (group, keys) in crate::ui::KEYS {
+fn keys_page(ui: &mut egui::Ui, pal: &Palette, cfg: &Config) {
+    // the keys config.toml changes, and the commands' keys, first
+    let mut own: Vec<(String, String)> = usercmd::changed(&cfg.keys).into_iter().map(|(k, what)| (k, tr(what).to_string())).collect();
+    own.extend(cfg.commands.iter().filter_map(|c| usercmd::parse_key(&c.key).map(|k| (usercmd::key_text(k), c.name.clone()))));
+    let own: Vec<(&str, &str)> = own.iter().map(|(k, w)| (k.as_str(), w.as_str())).collect();
+    let mut groups: Vec<(&str, &[(&str, &str)])> = Vec::new();
+    if !own.is_empty() {
+        groups.push((mark("Your keys"), &own));
+    }
+    groups.extend(crate::ui::KEYS.iter().copied());
+    for (g, (group, keys)) in groups.iter().enumerate() {
         widgets::title(ui, pal, tr(group));
+        // the commands' names stay as written
+        let own_group = g == 0 && !own.is_empty();
         let n = keys.len();
         const KEY_W: f32 = 220.0;
         for (i, (k, what)) in keys.iter().enumerate() {
             let w = ui.available_width();
             let left = ui.cursor().left();
             let top = ui.cursor().top();
-            let desc = ui.painter().layout(tr(what).to_string(), FontId::proportional(12.5), pal.text, (w - KEY_W).max(80.0));
+            let what = if own_group { *what } else { tr(what) };
+            let desc = ui.painter().layout(what.to_string(), FontId::proportional(12.5), pal.text, (w - KEY_W).max(80.0));
             let h = desc.size().y.max(20.0);
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, h + 10.0), Sense::hover());
             let caps = egui::Rect::from_min_size(egui::pos2(left, top + 5.0), Vec2::new(KEY_W - 8.0, 20.0));
