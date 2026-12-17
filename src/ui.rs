@@ -789,7 +789,9 @@ impl App {
                         egui::StrokeKind::Inside,
                     );
                     // the box's icon tells its commands (fayt.rs)
-                    let icon_r = Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(22.0));
+                    // closed in a narrow bar the box is its icon alone, centred (no subfolders toggle)
+                    let only_icon = !p.filter_open && filter_w < 60.0;
+                    let icon_r = Rect::from_center_size(if only_icon { rect.center() } else { rect.left_center() + Vec2::new(16.0, 0.0) }, Vec2::splat(22.0));
                     let tip = tr("Filter: letters in order, *.mkv, or /regular expression/\n>command  runs it here (⏎ in a terminal, ⇧⏎ silently)\n]name  goes to a folder\n=2*(3+4)  works it out (⏎ copies)\ntag:name  the items with that tag\nCtrl+⏎  selects what matches");
                     let help = ui.interact(icon_r, id.with("help"), Sense::hover()).on_hover_text(tip);
                     if help.hovered() {
@@ -802,8 +804,12 @@ impl App {
                     let icons_w = if p.filter_open { 48.0 } else { 30.0 } + if adv_icon { 24.0 } else { 0.0 };
                     let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(icons_w, 0.0));
                     // lights the search of the subfolders (SynoFile's and rynas's toggle)
-                    let sr = Rect::from_center_size(Pos2::new(rect.right() - if p.filter_open { 35.0 } else { 15.0 }, rect.center().y), Vec2::splat(22.0));
-                    let can_search = p.can_search();
+                    let sr = if only_icon {
+                        Rect::NOTHING
+                    } else {
+                        Rect::from_center_size(Pos2::new(rect.right() - if p.filter_open { 35.0 } else { 15.0 }, rect.center().y), Vec2::splat(22.0))
+                    };
+                    let can_search = p.can_search() && !only_icon;
                     let sresp = ui
                         .interact(sr, id.with("subfolders"), if can_search { Sense::click() } else { Sense::hover() })
                         .on_hover_text(tr("Search all the subfolders: words in the name, or *.mkv"));
@@ -813,6 +819,7 @@ impl App {
                     } else if sresp.hovered() && can_search {
                         ui.painter().rect_filled(sr, CornerRadius::same(5), pal.surface3);
                     }
+                    if !only_icon {
                     crate::widgets::glyph(
                         ui.painter(),
                         sr.center(),
@@ -826,6 +833,7 @@ impl App {
                             pal.subtle
                         },
                     );
+                    }
                     // the advanced search, left of the toggle: lit while its results show
                     if adv_icon {
                         let ar = sr.translate(Vec2::new(-24.0, 0.0));
