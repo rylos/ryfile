@@ -1020,6 +1020,7 @@ pub static IT: &[(&str, &str)] = &[
     ("After", "Dopo"),
     ("Preset", "Preset"),
     ("No preset", "Nessun preset"),
+    ("Page {} of {}", "Pagina {} di {}"),
     ("a space", "uno spazio"),
     ("{} spaces", "{} spazi"),
     ("Photos: date and time taken", "Foto: data e ora di scatto"),

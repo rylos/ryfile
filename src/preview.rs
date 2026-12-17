@@ -34,6 +34,60 @@ pub enum Content {
     Archive(ArchiveLook),
     /// a video or a song, played by libmpv (mpv.rs)
     Media(Box<MediaLook>),
+    /// a PDF's pages, drawn by poppler (pdf.rs) as they come into view
+    Pdf(Box<PdfLook>),
+}
+
+/// A PDF in the quick look: its pages' sizes, the pages drawn so far and the thread that
+/// draws them, newest request first.
+pub struct PdfLook {
+    sizes: Vec<(f32, f32)>,
+    /// each page's texture and the width it was drawn at
+    pages: std::cell::RefCell<std::collections::HashMap<usize, (u32, TextureHandle)>>,
+    asked: std::cell::RefCell<std::collections::HashSet<(usize, u32)>>,
+    tx: std::sync::mpsc::Sender<(usize, u32)>,
+    rx: Receiver<(usize, u32, Option<ColorImage>)>,
+    /// 1 = the pages as wide as the view (at most 900 points)
+    pub zoom: std::cell::Cell<f32>,
+}
+
+impl PdfLook {
+    fn new(path: PathBuf, sizes: Vec<(f32, f32)>, ctx: &egui::Context) -> Self {
+        let (tx, req) = channel::<(usize, u32)>();
+        let (done, rx) = channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let mut queue: Vec<(usize, u32)> = Vec::new();
+            loop {
+                // everything asked meanwhile; the last asked is drawn first
+                if queue.is_empty() {
+                    match req.recv() {
+                        Ok(r) => queue.push(r),
+                        Err(_) => return,
+                    }
+                }
+                while let Ok(r) = req.try_recv() {
+                    queue.retain(|q| q != &r);
+                    queue.push(r);
+                }
+                // pages scrolled past long ago are not drawn
+                if queue.len() > 8 {
+                    queue.drain(..queue.len() - 8);
+                }
+                let Some((page, w)) = queue.pop() else { continue };
+                let img = crate::pdf::render(&path, page + 1, w);
+                if done.send((page, w, img)).is_err() {
+                    return;
+                }
+                c.request_repaint();
+            }
+        });
+        PdfLook { sizes, pages: Default::default(), asked: Default::default(), tx, rx, zoom: std::cell::Cell::new(1.0) }
+    }
+
+    pub fn zoom_by(&self, f: f32) {
+        self.zoom.set((self.zoom.get() * f).clamp(0.25, 4.0));
+    }
 }
 
 /// A video or a song in the quick look: the player and, for a song, its facts.
@@ -64,6 +118,8 @@ enum Loaded {
     Archive(ArchiveLook),
     /// what mpv opens (a path, or a stream's address) and the file's facts
     Media(String, String),
+    /// a PDF (a local copy for a server's) and its pages' sizes
+    Pdf(PathBuf, Vec<(f32, f32)>),
 }
 
 /// The volume of the last video or song, for the next one (mpv's scale, 0–130).
@@ -123,6 +179,7 @@ impl Preview {
                 Loaded::Text(lines, truncated) => Content::Text { lines, truncated },
                 Loaded::Nothing(s) => Content::Nothing(s),
                 Loaded::Archive(a) => Content::Archive(a),
+                Loaded::Pdf(path, sizes) => Content::Pdf(Box::new(PdfLook::new(path, sizes, ctx))),
                 Loaded::Media(url, facts) => {
                     let volume = f64::from_bits(VOLUME.load(std::sync::atomic::Ordering::Relaxed));
                     match crate::mpv::Player::open(&url, ctx, volume) {
@@ -249,6 +306,73 @@ fn icon_font(size: f32) -> FontId {
 }
 
 /// A head button (rynas's .icon-btn on the quick look): a glyph, filled under the pointer.
+/// A PDF's pages one under the other, drawn as they come into view (and the pages around);
+/// Ctrl+wheel and + - 0 zoom. The page in the middle of the view is told at the bottom.
+fn pdf_look(ui: &mut egui::Ui, body: Rect, d: &PdfLook) {
+    let ctx = ui.ctx().clone();
+    while let Ok((page, w, img)) = d.rx.try_recv() {
+        if let Some(img) = img {
+            let tex = ctx.load_texture(format!("pdf-{page}"), img, TextureOptions::LINEAR);
+            d.pages.borrow_mut().insert(page, (w, tex));
+        }
+    }
+    if ui.rect_contains_pointer(body) {
+        // Ctrl+wheel and the touchpad's pinch, as egui turns them into a zoom
+        let z = ui.input(|i| i.zoom_delta());
+        if z != 1.0 {
+            d.zoom_by(z);
+        }
+    }
+    let ppp = ctx.pixels_per_point();
+    let width = ((body.width() - 40.0).min(900.0) * d.zoom.get()).max(120.0);
+    // drawn at the width shown, by steps of 128 pixels (a zoom does not redraw every frame)
+    let px = (((width * ppp) / 128.0).ceil() as u32 * 128).clamp(256, 4096);
+    const GAP: f32 = 16.0;
+    let heights: Vec<f32> = d.sizes.iter().map(|(w, h)| width * h / w).collect();
+    let total: f32 = heights.iter().sum::<f32>() + GAP * heights.len() as f32;
+    let mut shown_page = 0;
+    egui::ScrollArea::both().id_salt("ql-pdf").auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+        let full_w = width.max(ui.available_width());
+        ui.set_min_size(Vec2::new(full_w, total));
+        let origin = ui.min_rect().min;
+        let left = origin.x + (full_w - width) / 2.0;
+        let mid = view.center().y;
+        let ahead = view.height();
+        let mut y = 0.0;
+        for (i, h) in heights.iter().enumerate() {
+            let top = y;
+            y += h + GAP;
+            if top <= mid {
+                shown_page = i;
+            }
+            if top + h < view.top() - ahead || top > view.bottom() + ahead {
+                continue;
+            }
+            let r = Rect::from_min_size(Pos2::new(left, origin.y + top), Vec2::new(width, *h));
+            let have = d.pages.borrow().get(&i).map(|(w, t)| (*w, t.id()));
+            if have.is_none_or(|(w, _)| w != px) && d.asked.borrow_mut().insert((i, px)) {
+                let _ = d.tx.send((i, px));
+            }
+            match have {
+                Some((_, id)) => {
+                    ui.painter().image(id, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                None => {
+                    ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_gray(245));
+                    ui.put(Rect::from_center_size(r.center(), Vec2::splat(24.0)), egui::Spinner::new().color(Color32::from_gray(120)));
+                }
+            }
+        }
+    });
+    // the page now in view, of how many
+    let label = trf("Page {} of {}", &[&(shown_page + 1), &d.sizes.len()]);
+    let font = crate::widgets::tnum(12.0);
+    let g = ui.painter().layout_no_wrap(label, font, QL_TEXT);
+    let pill = Rect::from_center_size(Pos2::new(body.center().x, body.bottom() - 22.0), g.size() + Vec2::new(20.0, 10.0));
+    ui.painter().rect_filled(pill, CornerRadius::same(10), Color32::from_black_alpha(170));
+    ui.painter().galley(pill.center() - g.size() / 2.0, g, QL_TEXT);
+}
+
 /// The list of the audio tracks or of the subtitles, above their button; a click picks one.
 fn track_menu(
     ui: &egui::Ui,
@@ -405,6 +529,18 @@ impl App {
             return;
         }
         let Some(pv) = &mut self.preview else { return };
+        if let Content::Pdf(d) = &pv.content {
+            let typed: Vec<String> = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect());
+            for t in typed {
+                match t.as_str() {
+                    "+" | "=" => d.zoom_by(1.25),
+                    "-" | "_" => d.zoom_by(0.8),
+                    "0" => d.zoom.set(1.0),
+                    _ => {}
+                }
+            }
+            return;
+        }
         if !matches!(pv.content, Content::Image { .. }) {
             return;
         }
@@ -579,7 +715,8 @@ impl App {
                         let num_w = cw * (digits + 2) as f32;
                         ui.spacing_mut().item_spacing.y = 0.0;
                         egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, line_h, rows, |ui, range| {
-                            let origin = ui.max_rect().min;
+                            // show_rows lays out from the first row in view: line 0 is above it
+                            let origin = ui.max_rect().min - Vec2::new(0.0, range.start as f32 * line_h);
                             let sel = pv.sel.map(ordered);
                             for i in range {
                                 if i >= n {
@@ -707,6 +844,7 @@ impl App {
                         fullscreen = true;
                     }
                 }
+                Content::Pdf(d) => pdf_look(&mut child, body, d),
                 Content::Nothing(s) => {
                     let glyph = pv.entry.as_ref().map(crate::icons::glyph).unwrap_or("\u{f0214}");
                     let c = body.center();
@@ -1063,7 +1201,7 @@ fn load_remote(path: &Path, dark: bool) -> Loaded {
             Err(err) => Loaded::Nothing(crate::vfs::describe(&err)),
         };
     }
-    if crate::icons::is_image(&name) {
+    if crate::icons::is_image(&name) || crate::pdf::is_pdf(&name) && crate::pdf::available() {
         if e.size > 256 << 20 {
             return Loaded::Nothing(format!("{} · {}", crate::fsx::human(e.size), crate::open::mime_of(path, false)));
         }
@@ -1117,6 +1255,12 @@ fn load(path: &Path, dark: bool) -> Loaded {
     }
     if crate::media::is_av(&crate::fsx::ext(&name)) && crate::mpv::available() {
         return Loaded::Media(path.to_string_lossy().into_owned(), song_facts(path, &name));
+    }
+    if crate::pdf::is_pdf(&name)
+        && crate::pdf::available()
+        && let Some(sizes) = crate::pdf::pages(path)
+    {
+        return Loaded::Pdf(path.to_path_buf(), sizes);
     }
     // text: anything that reads as UTF-8 in its first megabyte
     let mut buf = Vec::new();

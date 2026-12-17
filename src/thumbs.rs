@@ -51,7 +51,9 @@ fn fail_file(path: &Path) -> PathBuf {
 }
 
 pub fn can_thumb(name: &str) -> bool {
-    crate::icons::is_image(name) || (crate::icons::is_video(name) && crate::open::has("ffmpegthumbnailer"))
+    crate::icons::is_image(name)
+        || (crate::icons::is_video(name) && crate::open::has("ffmpegthumbnailer"))
+        || (crate::pdf::is_pdf(name) && crate::pdf::available())
 }
 
 impl Thumbs {
@@ -211,6 +213,8 @@ fn make(path: &Path, mtime: i64) -> Option<ColorImage> {
         image_thumb(path, mtime, &cached)
     } else if crate::icons::is_video(&name) {
         video_thumb(path, &cached)
+    } else if crate::pdf::is_pdf(&name) {
+        crate::pdf::first_page(path, SIZE).and_then(|t| store(path, mtime, &cached, t))
     } else {
         None
     };
@@ -238,7 +242,11 @@ pub fn decode_file(path: &Path, max: u32) -> Option<image::DynamicImage> {
 
 fn image_thumb(path: &Path, mtime: i64, cached: &Path) -> Option<ColorImage> {
     let img = decode_file(path, SIZE)?;
-    let t = img.thumbnail(SIZE, SIZE).to_rgba8();
+    store(path, mtime, cached, img.thumbnail(SIZE, SIZE).to_rgba8())
+}
+
+/// A thumbnail written to the shared cache with the keys the spec asks for, and returned.
+fn store(path: &Path, mtime: i64, cached: &Path, t: image::RgbaImage) -> Option<ColorImage> {
     // the shared cache, with the keys the spec asks for
     if let Some(d) = cached.parent() {
         let _ = std::fs::create_dir_all(d);
@@ -304,6 +312,10 @@ pub fn large(path: &Path, px: u32) -> Option<ColorImage> {
     if crate::icons::is_image(&name) {
         let img = orient(decode_file(path, px)?, path);
         let t = img.thumbnail(px, px).to_rgba8();
+        return Some(ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw()));
+    }
+    if crate::pdf::is_pdf(&name) && crate::pdf::available() {
+        let t = crate::pdf::first_page(path, px)?;
         return Some(ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw()));
     }
     if !crate::icons::is_video(&name) || !crate::open::has("ffmpegthumbnailer") {
