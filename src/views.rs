@@ -138,6 +138,14 @@ impl App {
                     p.filter_focus = true;
                     return;
                 }
+                // the filter box's commands (fayt.rs) open it with their character
+                '>' | ']' | '=' if !typing => {
+                    let p = self.pane_mut();
+                    p.filter = c.to_string();
+                    p.filter_open = true;
+                    p.filter_focus = true;
+                    return;
+                }
                 '+' | '-' | '?' if !typing => {}
                 'j' | 'k' | 'h' | 'l' | 'g' | 'G' if vim => self.vim(c, ctx),
                 c => self.pane_mut().type_ahead(c),

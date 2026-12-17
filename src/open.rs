@@ -541,7 +541,12 @@ fn exec_flag(term: &str) -> &'static [&'static str] {
 
 /// Opens a terminal running `cmd` (ssh for a folder on an SFTP server).
 pub fn open_terminal_running(cmd: &[String], configured: &str) -> Result<(), String> {
-    spawn(&terminal_running(cmd, configured), Some(&crate::fsx::home()))
+    open_terminal_in(cmd, configured, &crate::fsx::home())
+}
+
+/// Opens a terminal in `dir` running `cmd`.
+pub fn open_terminal_in(cmd: &[String], configured: &str, dir: &Path) -> Result<(), String> {
+    spawn(&terminal_running(cmd, configured), Some(dir))
 }
 
 /// The command line of a terminal that runs `cmd`.

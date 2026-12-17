@@ -726,6 +726,46 @@ impl App {
         });
     }
 
+    /// The folders `]` in the filter box offers (fayt.rs): the favorites, the folders this
+    /// pane and the others were in lately, the subfolders of this one.
+    pub fn jump_candidates(&self, tab: usize, side: usize) -> Vec<(PathBuf, crate::fayt::Source)> {
+        use crate::fayt::Source;
+        let here = &self.tabs[tab].panes[side];
+        let mut out: Vec<(PathBuf, Source)> = self.fav_entries().into_iter().map(|f| (f.path, Source::Favorite)).collect();
+        let others = self.tabs.iter().flat_map(|t| t.panes.iter()).filter(|p| !std::ptr::eq(*p, here));
+        let seen = here.history().chain(others.flat_map(|p| std::iter::once(&p.loc).chain(p.history())));
+        out.extend(seen.filter_map(|l| l.path()).filter(|d| Some(*d) != here.dir()).map(|d| (d.to_path_buf(), Source::Recent)));
+        out.extend(here.entries.iter().filter(|e| e.is_dir_like() && e.path.parent() == here.dir()).map(|e| (e.path.clone(), Source::Subfolder)));
+        out
+    }
+
+    /// Runs a command typed in the filter box (`>`) in the pane's folder: in a terminal, or
+    /// silently with its exit status told at the end. Local folders only.
+    pub fn run_filter_command(&mut self, tab: usize, side: usize, cmd: String, silent: bool) {
+        let dir = self.tabs[tab].panes[side].dir().map(Path::to_path_buf);
+        let Some(dir) = dir.filter(|d| crate::vfs::split(d).is_none() && !crate::arcfs::in_archive(d)) else {
+            self.toast(tr("Commands run only in local folders"), true);
+            return;
+        };
+        if !silent {
+            if let Err(e) = crate::open::open_terminal_in(&crate::fayt::terminal_argv(&cmd), &self.cfg.terminal, &dir) {
+                self.toast(e, true);
+            }
+            return;
+        }
+        self.in_background(move || {
+            let msg = match crate::fayt::run_silently(&cmd, &dir) {
+                Ok(st) if st.success() => BgDone::Toast(trf("Done: {}", &[&cmd]), false),
+                Ok(st) => match st.code() {
+                    Some(c) => BgDone::Toast(trf("{} ended with status {}", &[&cmd, &c]), true),
+                    None => BgDone::Toast(trf("{} was stopped", &[&cmd]), true),
+                },
+                Err(e) => BgDone::Toast(trf("Cannot run {}: {}", &[&cmd, &e]), true),
+            };
+            vec![msg, BgDone::Reload]
+        });
+    }
+
     pub fn terminal_here(&mut self) {
         let dir = self.pane().dir().map(Path::to_path_buf).unwrap_or_else(fsx::home);
         self.terminal_at(&dir);
@@ -1849,8 +1889,17 @@ impl App {
                 }
                 ctx.memory_mut(|m| m.request_focus(egui::Id::NULL));
             }
-            // arrows move the cursor while the filter is focused
-            if self.pane().filter_open && self.pane().path_edit.is_none() {
+            // arrows move the cursor while the filter is focused; with `]` they walk its folders
+            let jumping = matches!(crate::fayt::FilterMode::parse(&self.pane().filter), crate::fayt::FilterMode::Jump(_));
+            if jumping && self.pane().filter_open && self.pane().path_edit.is_none() {
+                let p = self.pane_mut();
+                if k(none, Key::ArrowDown) {
+                    p.jump_lit = (p.jump_lit + 1).min(crate::fayt::JUMP_MAX - 1);
+                }
+                if k(none, Key::ArrowUp) {
+                    p.jump_lit = p.jump_lit.saturating_sub(1);
+                }
+            } else if self.pane().filter_open && self.pane().path_edit.is_none() {
                 let c = self.pane().cursor as isize;
                 if k(none, Key::ArrowDown) {
                     self.pane_mut().move_cursor(c + 1, false);

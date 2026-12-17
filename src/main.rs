@@ -29,6 +29,7 @@ mod devices;
 mod dialogs;
 mod dnd;
 mod editor;
+mod fayt;
 mod fsx;
 mod heif;
 mod i18n;

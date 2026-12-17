@@ -33,7 +33,7 @@ impl Pane {
 
     /// The rows with the opened folders' items under them; a filter keeps a folder when
     /// it, or something inside it, matches. The items are appended to `entries`.
-    pub(super) fn tree_rows(&mut self, cfg: &Config, filter: &str) -> Vec<usize> {
+    pub(super) fn tree_rows(&mut self, cfg: &Config, filter: &crate::fayt::Matcher) -> Vec<usize> {
         let mut out = Vec::with_capacity(self.top_len);
         for i in 0..self.top_len {
             let e = &self.entries[i];
@@ -44,7 +44,7 @@ impl Pane {
         out
     }
 
-    fn tree_walk(&mut self, idx: usize, depth: u16, out: &mut Vec<usize>, cfg: &Config, filter: &str) {
+    fn tree_walk(&mut self, idx: usize, depth: u16, out: &mut Vec<usize>, cfg: &Config, filter: &crate::fayt::Matcher) {
         let start = out.len();
         out.push(idx);
         let e = &self.entries[idx];
@@ -62,7 +62,7 @@ impl Pane {
                 self.tree_walk(j, depth + 1, out, cfg, filter);
             }
         }
-        if !filter.is_empty() && out.len() == start + 1 && fsx::fuzzy_score(filter, &self.entries[idx].name).is_none() {
+        if !filter.is_all() && out.len() == start + 1 && !filter.matches(&self.entries[idx].name) {
             out.truncate(start);
         }
     }

@@ -128,6 +128,8 @@ pub struct Pane {
     pub filter: String,
     pub filter_open: bool,
     pub filter_focus: bool,
+    /// the folder lit by the arrows in the list of `]` (fayt.rs)
+    pub jump_lit: usize,
     /// The filter box searches the subfolders (its icon is lit), as SynoFile's and rynas's do
     pub sub_mode: bool,
     /// When the search of what was typed starts (a pause in the typing)
@@ -220,6 +222,7 @@ impl Pane {
             filter: String::new(),
             filter_open: false,
             filter_focus: false,
+            jump_lit: 0,
             sub_mode: false,
             search_due: None,
             search: None,
@@ -366,6 +369,11 @@ impl Pane {
             let parent = parent.to_path_buf();
             self.go(Loc::Dir(parent), ctx);
         }
+    }
+
+    /// The places gone back and forward from, the latest first.
+    pub fn history(&self) -> impl Iterator<Item = &Loc> {
+        self.back.iter().rev().chain(self.fwd.iter().rev())
     }
 
     pub fn can_back(&self) -> bool {
@@ -555,7 +563,7 @@ impl Pane {
         self.entries = own;
         let in_search = self.search.is_some() || self.flat || matches!(self.loc, Loc::Trash | Loc::Recent);
         // what the box searches the subfolders for does not also filter the results
-        let filter = if self.sub_mode { String::new() } else { self.filter.trim().to_string() };
+        let filter = if self.sub_mode { crate::fayt::Matcher::All } else { crate::fayt::Matcher::new(&self.filter) };
         self.depth.clear();
         self.depth.resize(self.top_len, 0);
         if self.tree_on(cfg) && !self.tree.is_empty() {
@@ -564,9 +572,7 @@ impl Pane {
             self.visible = (0..self.entries.len())
                 .filter(|&i| {
                     let e = &self.entries[i];
-                    (cfg.show_hidden || in_search || !e.hidden())
-                        && (filter.is_empty() || fsx::fuzzy_score(&filter, &e.name).is_some())
-                        && self.only.as_ref().is_none_or(|f| f(&e.name, e.is_dir_like()))
+                    (cfg.show_hidden || in_search || !e.hidden()) && filter.matches(&e.name) && self.only.as_ref().is_none_or(|f| f(&e.name, e.is_dir_like()))
                 })
                 .collect();
         }

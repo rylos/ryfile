@@ -432,6 +432,8 @@ impl App {
         // a view chosen from the » menu: list, grid, columns, flat
         let mut want_over: Option<u8> = None;
         let mut want_adv = false;
+        // a command of the filter box (fayt.rs), done once the pane is no longer borrowed
+        let mut filter_act: Option<FilterAct> = None;
         let bar = egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -729,24 +731,35 @@ impl App {
                     }
                     // the filter box (rynas's `.filter-box`): always there, typed into to filter
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(filter_w, 30.0), Sense::click());
+                    // `]`: the folders to go to (fayt.rs), worked out before the pane is borrowed
+                    let jumps = match crate::fayt::FilterMode::parse(&self.tabs[tab].panes[side].filter) {
+                        crate::fayt::FilterMode::Jump(q) if self.tabs[tab].panes[side].filter_open => {
+                            crate::fayt::jump_matches(q, &self.jump_candidates(tab, side))
+                        }
+                        _ => Vec::new(),
+                    };
                     let p = &mut self.tabs[tab].panes[side];
                     let id = ui.scope_id().with(("filter", tab, side));
                     let focused_box = ui.memory(|m| m.has_focus(id));
+                    // a regular expression that does not compile: the box turns red
+                    let bad = p.filter.trim_start().starts_with('/') && crate::fayt::bad_regex(&p.filter);
                     ui.painter().rect(
                         rect,
                         CornerRadius::same(7),
                         pal.surface2,
-                        Stroke::new(1.0, if focused_box { pal.accent } else { pal.border }),
+                        Stroke::new(1.0, if bad { pal.crit } else if focused_box { pal.accent } else { pal.border }),
                         egui::StrokeKind::Inside,
                     );
-                    crate::widgets::glyph(
-                        ui.painter(),
-                        rect.left_center() + Vec2::new(16.0, 0.0),
-                        16.0,
-                        "@filter",
-                        if focused_box { pal.text } else { pal.muted },
-                    );
-                    // the advanced search's icon where the box has room for it
+                    // the box's icon tells its commands (fayt.rs)
+                    let icon_r = Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(22.0));
+                    let tip = tr("Filter: letters in order, *.mkv, or /regular expression/\n>command  runs it here (⏎ in a terminal, ⇧⏎ silently)\n]name  goes to a folder\n=2*(3+4)  works it out (⏎ copies)\nCtrl+⏎  selects what matches");
+                    let help = ui.interact(icon_r, id.with("help"), Sense::hover()).on_hover_text(tip);
+                    if help.hovered() {
+                        ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, "?", FontId::proportional(15.0), pal.text);
+                    } else {
+                        crate::widgets::glyph(ui.painter(), icon_r.center(), 16.0, "@filter", if focused_box { pal.text } else { pal.muted });
+                    }
+                                        // the advanced search's icon where the box has room for it
                     let adv_icon = filter_w >= 150.0;
                     let icons_w = if p.filter_open { 48.0 } else { 30.0 } + if adv_icon { 24.0 } else { 0.0 };
                     let text_rect = Rect::from_min_max(rect.min + Vec2::new(28.0, 0.0), rect.max - Vec2::new(icons_w, 0.0));
@@ -835,13 +848,25 @@ impl App {
                         if p.filter_focus {
                             r.request_focus();
                             p.filter_focus = false;
+                            // opened by typing a command's character: the caret after it
+                            if p.filter.chars().count() == 1 {
+                                let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(1))));
+                                st.store(ui.ctx(), id);
+                            }
                         }
                         if r.gained_focus() || r.clicked() {
                             events.push(Event::Focus);
                         }
+                        let typed = p.filter.clone();
+                        let mode = crate::fayt::FilterMode::parse(&typed);
                         if r.changed() {
+                            p.jump_lit = 0;
                             if p.sub_mode {
-                                p.search_due = Some(Instant::now() + SEARCH_PAUSE);
+                                // a command is not searched for
+                                if mode.searches() {
+                                    p.search_due = Some(Instant::now() + SEARCH_PAUSE);
+                                }
                             } else {
                                 let cfg = self.cfg.clone();
                                 p.refresh(&cfg);
@@ -852,15 +877,60 @@ impl App {
                         if r.lost_focus() && p.filter.is_empty() && !p.sub_mode && !ui.rect_contains_pointer(rect) {
                             p.filter_open = false;
                         }
-                        // Enter searches the subfolders at once, lighting the icon
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !p.filter.trim().is_empty() && p.can_search() {
-                            if p.sub_mode {
-                                p.run_sub_search(&ctx);
-                                p.filter_focus = true;
-                            } else {
-                                let cfg = self.cfg.clone();
-                                p.set_sub_mode(true, &cfg, &ctx);
+                        // under the box: what a command does, the result of a sum, the folders of `]`
+                        let open_list = focused_box || r.has_focus();
+                        p.jump_lit = p.jump_lit.min(jumps.len().saturating_sub(1));
+                        let note = match mode {
+                            crate::fayt::FilterMode::Command(c) if !c.is_empty() => Some((tr("Run in terminal ⏎ · silently ⇧⏎").to_string(), false)),
+                            crate::fayt::FilterMode::Command(_) => Some((tr("Type a command to run in this folder").to_string(), false)),
+                            crate::fayt::FilterMode::Calc(e) => match crate::fayt::calc(e) {
+                                Some(v) => Some((trf("= {}  · ⏎ copies it", &[&crate::fayt::show_number(v)]), false)),
+                                None => Some((tr("Type a sum: + - * / and parentheses").to_string(), false)),
+                            },
+                            crate::fayt::FilterMode::Jump(_) if jumps.is_empty() => Some((tr("No folder matches").to_string(), false)),
+                            crate::fayt::FilterMode::Regex(_) if bad => Some((tr("Not a valid regular expression").to_string(), true)),
+                            _ => None,
+                        };
+                        let mut jump_to: Option<PathBuf> = None;
+                        if open_list && let Some((text, err)) = &note {
+                            filter_note(ui, &pal, id, rect, text, *err);
+                        } else if open_list && !jumps.is_empty() {
+                            jump_to = jump_list(ui, &pal, id, rect, &jumps, p.jump_lit);
+                        }
+                        // Enter: a command runs, `]` goes, a sum is copied, Ctrl+Enter selects
+                        // what matches; otherwise it searches the subfolders at once, lighting the icon
+                        let enter = (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let mods = ui.input(|i| i.modifiers);
+                        match mode {
+                            crate::fayt::FilterMode::Command(c) if enter && !c.is_empty() => filter_act = Some(FilterAct::Run(c.to_string(), mods.shift)),
+                            crate::fayt::FilterMode::Jump(_) if enter => jump_to = jumps.get(p.jump_lit).map(|(d, _)| d.clone()),
+                            crate::fayt::FilterMode::Calc(e) if enter => {
+                                if let Some(v) = crate::fayt::calc(e) {
+                                    filter_act = Some(FilterAct::Copy(crate::fayt::show_number(v)));
+                                }
                             }
+                            m if enter && mods.command && m.filters() && !p.sub_mode => {
+                                p.select_all();
+                                p.filter.clear();
+                                p.filter_open = false;
+                                ui.memory_mut(|mem| mem.surrender_focus(id));
+                                let cfg = self.cfg.clone();
+                                p.refresh(&cfg);
+                            }
+                            m if enter && r.lost_focus() && m.searches() && p.can_search() => {
+                                if p.sub_mode {
+                                    p.run_sub_search(&ctx);
+                                    p.filter_focus = true;
+                                } else {
+                                    let cfg = self.cfg.clone();
+                                    p.set_sub_mode(true, &cfg, &ctx);
+                                }
+                            }
+                            _ => {}
+                        }
+                        if let Some(d) = jump_to {
+                            ui.memory_mut(|mem| mem.surrender_focus(id));
+                            p.go(Loc::Dir(d), &ctx);
                         }
                         // closes the filter, as Esc does
                         let xr = Rect::from_center_size(Pos2::new(rect.right() - 13.0, rect.center().y), Vec2::splat(18.0));
@@ -917,6 +987,20 @@ impl App {
                 0 => self.new_folder(false),
                 1 => self.new_folder(true),
                 _ => self.new_tab_here(),
+            }
+        }
+        if let Some(a) = filter_act {
+            let p = &mut self.tabs[tab].panes[side];
+            p.filter.clear();
+            p.filter_open = false;
+            let cfg = self.cfg.clone();
+            p.refresh(&cfg);
+            match a {
+                FilterAct::Run(cmd, silent) => self.run_filter_command(tab, side, cmd, silent),
+                FilterAct::Copy(text) => {
+                    crate::clip::copy_text(&ctx, text.clone());
+                    self.toast(trf("Copied {}", &[&text]), false);
+                }
             }
         }
         if want_info {
@@ -1757,6 +1841,69 @@ pub fn path_typed_id() -> egui::Id {
 /// shown).
 pub fn path_state_id() -> egui::Id {
     egui::Id::unique("path-state")
+}
+
+/// What the filter box's Enter asks of the app (fayt.rs).
+enum FilterAct {
+    /// a command, and whether silently
+    Run(String, bool),
+    /// a result of the calculator
+    Copy(String),
+}
+
+/// A line under the filter box: what a command does, a sum's result, an error in red.
+fn filter_note(ui: &egui::Ui, pal: &crate::theme::Palette, id: egui::Id, field: Rect, text: &str, err: bool) {
+    egui::Area::new(id.with("note")).order(egui::Order::Foreground).fixed_pos(field.left_bottom() + Vec2::new(0.0, 4.0)).show(ui.ctx(), |ui| {
+        egui::Frame::menu(ui.style())
+            .fill(pal.surface2)
+            .corner_radius(CornerRadius::same(8))
+            .stroke(Stroke::new(1.0, if err { pal.crit } else { pal.border_strong }))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.label(RichText::new(text).size(13.0).color(if err { pal.crit } else { pal.muted }));
+            });
+    });
+}
+
+/// The folders `]` offers under the filter box, the one lit by the arrows filled; returns
+/// the one pressed.
+fn jump_list(ui: &egui::Ui, pal: &crate::theme::Palette, id: egui::Id, field: Rect, jumps: &[(PathBuf, crate::fayt::Source)], lit: usize) -> Option<PathBuf> {
+    let mut picked = None;
+    let w = field.width().clamp(320.0, 520.0);
+    egui::Area::new(id.with("jump")).order(egui::Order::Foreground).fixed_pos(field.left_bottom() + Vec2::new(0.0, 4.0)).constrain(true).show(ui.ctx(), |ui| {
+        egui::Frame::menu(ui.style())
+            .fill(pal.surface2)
+            .corner_radius(CornerRadius::same(10))
+            .stroke(Stroke::new(1.0, pal.border_strong))
+            .inner_margin(egui::Margin::same(5))
+            .show(ui, |ui| {
+                ui.set_width(w - 10.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, (path, src)) in jumps.iter().enumerate() {
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+                    let on = lit == i;
+                    if on || r.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), if on { pal.sel } else { pal.surface3 });
+                    }
+                    let (glyph, color) = match src {
+                        crate::fayt::Source::Favorite => (G_STAR, pal.warn),
+                        crate::fayt::Source::Recent => (G_RECENT, pal.muted),
+                        crate::fayt::Source::Subfolder => (G_FOLDER, pal.t_blue),
+                    };
+                    crate::widgets::glyph(ui.painter(), rect.left_center() + Vec2::new(16.0, 0.0), 15.0, glyph, color);
+                    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                    let font = FontId::proportional(14.0);
+                    let painter = ui.painter().with_clip_rect(rect.shrink(2.0));
+                    let nr = painter.text(rect.left_center() + Vec2::new(32.0, 0.0), Align2::LEFT_CENTER, &name, font, pal.text);
+                    let parent = path.parent().map(fsx::tilde).unwrap_or_default();
+                    painter.text(nr.right_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, parent, FontId::proportional(12.0), pal.subtle);
+                    if r.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+                        picked = Some(path.clone());
+                    }
+                }
+            });
+    });
+    picked
 }
 
 /// The list of names under the path field (pathcomplete.rs): a folder or file icon, the

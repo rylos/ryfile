@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Commands in the filter box, as in Directory Opus: `>command` runs it in the folder (Enter in a terminal, Shift+Enter silently, with its exit status told), `]name` lists favorites, recent folders and subfolders to jump to (arrows, Enter), `/pattern/` filters with a regular expression (the box turns red when it is not valid), `*.mkv` with a glob, `=2*(3+4)` works out a sum (Enter copies it). Ctrl+Enter selects what the filter matches. Typing `>`, `]` or `=` in the list opens the box with it; the box's icon tells all this on hover
 - Info panel: the picture grows with the panel (now up to half the window) and takes the shape of the photo or video, sharper when wide; ▶ plays a video or a song inside the panel with small controls (as in Dolphin); Preview, Open and Edit buttons next to Copy path
 - Layouts, as Directory Opus's: ≡ › Layouts › Save layout… keeps the open tabs under a name (their panes, folders, views and sort, the pinned ones, the tab shown); a click on a layout opens it in place of the tabs, “Reopen previous tabs” brings those back. Rename and delete on the layout's row. Folders on a server connect again
 - Ctrl+Tab goes by the order of use: held, a list of the tabs (last used first) shows in the middle, Tab and Shift+Tab move in it, letting go of Ctrl shows the tab; a quick Ctrl+Tab goes back to the tab before. Ctrl+PgDn/PgUp go along the bar
