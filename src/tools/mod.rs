@@ -61,7 +61,12 @@ impl<T: Read + Seek + Send> ReadSeek for T {}
 /// connection of the tool's own, so browsing goes on meanwhile.
 pub enum Tree {
     Local(PathBuf),
-    Remote { base: Vec<String>, fs: Box<dyn Fs> },
+    /// `smb`: a Windows share, which may be a FAT or exFAT disk keeping local times
+    Remote {
+        base: Vec<String>,
+        fs: Box<dyn Fs>,
+        smb: bool,
+    },
 }
 
 /// The names the tools never look into: trash folders, a NAS's recycle bins and
@@ -81,7 +86,10 @@ impl Tree {
     /// The tree at `root`; a server's connection is opened here (blocking).
     pub fn open(root: &Path) -> io::Result<Tree> {
         match crate::vfs::split(root) {
-            Some((id, base)) => Ok(Tree::Remote { base, fs: crate::vfs::connect(&id)? }),
+            Some((id, base)) => {
+                let smb = crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Smb);
+                Ok(Tree::Remote { base, fs: crate::vfs::connect(&id)?, smb })
+            }
             None => Ok(Tree::Local(root.to_path_buf())),
         }
     }
@@ -120,7 +128,7 @@ impl Tree {
                     out.items.push((name.to_string(), meta));
                 }
             }
-            Tree::Remote { base, fs } => {
+            Tree::Remote { base, fs, .. } => {
                 for e in fs.list(&Self::parts(base, rel))? {
                     if skipped_name(&e.name) || (e.link && e.is_dir()) {
                         continue;
@@ -141,7 +149,7 @@ impl Tree {
                 use std::os::unix::fs::MetadataExt;
                 (if m.is_dir() { 0 } else { m.len() }, m.mtime(), m.is_dir())
             }),
-            Tree::Remote { base, fs } => fs.stat(&Self::parts(base, rel)).map(|e| (if e.is_dir() { 0 } else { e.size }, e.mtime, e.is_dir())),
+            Tree::Remote { base, fs, .. } => fs.stat(&Self::parts(base, rel)).map(|e| (if e.is_dir() { 0 } else { e.size }, e.mtime, e.is_dir())),
         };
         match r {
             Ok(v) => Ok(Some(v)),
@@ -153,15 +161,18 @@ impl Tree {
     pub fn reader(&self, rel: &Path) -> io::Result<Box<dyn ReadSeek>> {
         match self {
             Tree::Local(root) => Ok(Box::new(std::fs::File::open(root.join(rel))?)),
-            Tree::Remote { base, fs } => Ok(Box::new(fs.reader(&Self::parts(base, rel))?)),
+            Tree::Remote { base, fs, .. } => Ok(Box::new(fs.reader(&Self::parts(base, rel))?)),
         }
     }
 
     /// Whether the tree is on a filesystem that keeps local times (FAT, exFAT, and FUSE
-    /// ones such as exfat-fuse): there a whole hour of difference is the daylight saving
-    /// time of whoever wrote the file, not a newer file.
+    /// ones such as exfat-fuse), or may be (a Windows share): there a whole hour of
+    /// difference is the daylight saving time of whoever wrote the file, not a newer file.
     pub fn local_time(&self) -> bool {
-        let Tree::Local(root) = self else { return false };
+        let root = match self {
+            Tree::Local(root) => root,
+            Tree::Remote { smb, .. } => return *smb,
+        };
         use std::os::unix::ffi::OsStrExt;
         const MSDOS: i64 = 0x4d44;
         const EXFAT: i64 = 0x2011_bab0;

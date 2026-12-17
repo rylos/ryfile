@@ -1833,6 +1833,9 @@ impl App {
         if act(Action::DualPane) && !chooser {
             self.toggle_split();
         }
+        if act(Action::Sync) && !chooser {
+            self.start_sync();
+        }
         if k(cs, Key::L) && !chooser {
             self.toggle_lock();
         }

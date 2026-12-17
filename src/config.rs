@@ -223,6 +223,8 @@ pub struct Config {
     pub commands: Vec<crate::usercmd::UserCommand>,
     /// the keys of the main actions by their id ("rename" = "Ctrl+R"), over the defaults
     pub keys: std::collections::BTreeMap<String, String>,
+    /// the mode of the folder synchronization last compared with
+    pub sync_mode: crate::tools::sync::Mode,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -350,6 +352,7 @@ impl Default for Config {
             saved_searches: Vec::new(),
             commands: Vec::new(),
             keys: Default::default(),
+            sync_mode: Default::default(),
         }
     }
 }

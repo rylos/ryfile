@@ -43,10 +43,55 @@ pub enum Op {
     /// `dest`, as rynas's copy out of an archive: an extraction of those members
     ExtractMembers,
     /// the synchronization of two folders: every source lies below `base` and lands at the
-    /// same relative path below `dest`, over what is there (its old version to the trash)
+    /// same relative path below `dest`, over what is there (its old version to the trash).
+    /// `expect`: both sides of each item as the comparison saw them, by relative path; an
+    /// item that is no longer so is skipped
     Sync {
         base: PathBuf,
+        expect: std::collections::BTreeMap<PathBuf, Expect>,
     },
+}
+
+/// A side of a synchronized item as the comparison saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub size: u64,
+    pub mtime: i64,
+    pub dir: bool,
+}
+
+/// Both sides of a synchronized item as the comparison saw them; `None`: not there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Expect {
+    pub src: Option<Seen>,
+    pub dst: Option<Seen>,
+}
+
+impl Expect {
+    /// Whether both sides are still as seen: the same kind, a file the same size and date
+    /// (a folder is merged into, its date does not count), and nothing where nothing was.
+    pub fn holds(&self, src: Option<Seen>, dst: Option<Seen>) -> bool {
+        fn same(was: Option<Seen>, now: Option<Seen>) -> bool {
+            match (was, now) {
+                (None, None) => true,
+                (Some(w), Some(n)) => w.dir == n.dir && (w.dir || (w.size == n.size && w.mtime == n.mtime)),
+                _ => false,
+            }
+        }
+        same(self.src, src) && same(self.dst, dst)
+    }
+}
+
+/// One folder inside the other, or the same: a synchronization between them would write
+/// into what it reads.
+pub fn nested(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// A path a synchronization may take below its folders: plain names only, nothing that
+/// leads out of them.
+fn plain_rel(rel: &Path) -> bool {
+    !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 #[derive(Clone, Debug)]
@@ -597,7 +642,7 @@ fn run(job: &Job) {
     let result = match &job.spec.op {
         Op::ExtractMembers => extract_members(&mut cx),
         Op::Copy | Op::Move if remote => rjobs::transfer(&mut cx),
-        Op::Sync { base } if remote => rjobs::sync(&mut cx, base),
+        Op::Sync { base, expect } if remote => rjobs::sync(&mut cx, base, expect),
         Op::Trash | Op::Delete if remote => rjobs::delete(&mut cx),
         Op::Compress { .. } | Op::Extract { .. } if remote => {
             cx.error(&job.spec.dest, tr("Archives on a server: copy them here first").into());
@@ -608,7 +653,7 @@ fn run(job: &Job) {
         Op::Delete => delete_all(&mut cx),
         Op::Compress { name, format, level } => compress(&mut cx, name.clone(), *format, *level),
         Op::Extract { into_folder } => extract(&mut cx, *into_folder),
-        Op::Sync { base } => sync(&mut cx, base),
+        Op::Sync { base, expect } => sync(&mut cx, base, expect),
     };
     cx.sample(true);
     let mut p = job.prog.lock().unwrap();
@@ -1209,21 +1254,43 @@ fn delete_one(cx: &mut Ctx, p: &Path) -> R<()> {
 
 /// Copies each source to its place below the destination (an `Op::Sync`): folders that are
 /// missing are made, a file that is there goes to the trash first (rynas puts it in the
-/// recycle bin), then the copy as any other.
-fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
+/// recycle bin), then the copy as any other. An item that changed since the comparison,
+/// on either side, is skipped; a file that cannot go to the trash is not replaced.
+fn sync(cx: &mut Ctx, base: &Path, expect: &std::collections::BTreeMap<PathBuf, Expect>) -> R<()> {
     let spec = cx.job.spec.clone();
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if nested(base, &spec.dest) || nested(&real(base), &real(&spec.dest)) {
+        cx.error(&spec.dest, tr("A folder is not synchronized with one inside it or holding it").into());
+        return Ok(());
+    }
     scan(cx, &spec.sources)?;
+    if !local_room(cx, base, &spec.dest) {
+        return Ok(());
+    }
     cx.p().status = Status::Running;
+    let seen = |p: &Path| fs::symlink_metadata(p).ok().map(|m| Seen { size: if m.is_dir() { 0 } else { m.len() }, mtime: m.mtime(), dir: m.is_dir() });
     for src in &spec.sources {
-        let Ok(rel) = src.strip_prefix(base) else {
-            cx.error(src, tr("Invalid path").into());
-            continue;
+        cx.checkpoint(0)?;
+        let rel = match src.strip_prefix(base) {
+            Ok(rel) if plain_rel(rel) => rel,
+            _ => {
+                cx.error(src, tr("Invalid path").into());
+                continue;
+            }
         };
         let target = spec.dest.join(rel);
         let Ok(sm) = fs::symlink_metadata(src) else {
             cx.error(src, tr("No longer exists").into());
             continue;
         };
+        if let Some(e) = expect.get(rel)
+            && !e.holds(seen(src), seen(&target))
+        {
+            cx.error(src, tr("Changed after the comparison: skipped").into());
+            let s = tree_size(src, &sm);
+            cx.skip_bytes(s.0, s.1);
+            continue;
+        }
         if let Some(parent) = target.parent()
             && let Err(e) = fs::create_dir_all(parent)
         {
@@ -1236,7 +1303,7 @@ fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
             match crate::trash::trash(&target) {
                 Ok(to) => cx.p().trashed.push((to, target.clone())),
                 Err(e) => {
-                    cx.error(&target, trf("The existing item could not be moved to the trash: {}", &[&e]));
+                    cx.error(&target, trf("Not replaced: it could not be moved to the trash: {}", &[&e]));
                     let s = tree_size(src, &sm);
                     cx.skip_bytes(s.0, s.1);
                     continue;
@@ -1246,6 +1313,27 @@ fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
         copy_tree(cx, src, &target, &sm, true)?;
     }
     Ok(())
+}
+
+/// Whether what was scanned fits in the free space of `dest`'s file system (an error when
+/// not). Within one file system it is let go: a copy there may be clones taking no room.
+fn local_room(cx: &mut Ctx, from: &Path, dest: &Path) -> bool {
+    let dev = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+    if dev(from).is_some() && dev(from) == dev(dest) {
+        return true;
+    }
+    let need = cx.p().total_bytes;
+    match fsx::space(dest) {
+        Some((free, _)) if free < need => {
+            cx.error(dest, no_room_text(need, free));
+            false
+        }
+        _ => true,
+    }
+}
+
+fn no_room_text(need: u64, free: u64) -> String {
+    trf("Not enough free space: {} needed, {} free", &[&fsx::human(need), &fsx::human(free)])
 }
 
 fn compress(cx: &mut Ctx, name: String, format: crate::archive::Format, level: crate::archive::Level) -> R<()> {
@@ -2223,7 +2311,16 @@ mod tests {
         fs::write(base.join("tree/new/deep/n.txt"), b"new").unwrap();
         fs::write(base.join("tree/sub/small.txt"), b"hello again").unwrap();
         let sources = vec![base.join("tree/new/deep/n.txt"), base.join("tree/sub/small.txt")];
-        let p = wait(&m.start(Spec { op: Op::Sync { base: base.clone() }, sources, dest: remote_dir.clone(), verify: false, policy: Conflict::Overwrite }, 0));
+        let p = wait(&m.start(
+            Spec {
+                op: Op::Sync { base: base.clone(), expect: Default::default() },
+                sources,
+                dest: remote_dir.clone(),
+                verify: false,
+                policy: Conflict::Overwrite,
+            },
+            0,
+        ));
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(crate::vfs::read_head(&remote_dir.join("tree/new/deep/n.txt"), 100).unwrap(), b"new");
         assert_eq!(crate::vfs::read_head(&remote_dir.join("tree/sub/small.txt"), 100).unwrap(), b"hello again");
@@ -2246,7 +2343,7 @@ mod tests {
         fs::write(a.join("whole/in/g.txt"), b"g").unwrap();
         let mut m = Manager::new(egui::Context::default());
         let spec = Spec {
-            op: Op::Sync { base: a.clone() },
+            op: Op::Sync { base: a.clone(), expect: Default::default() },
             sources: vec![a.join("x/y/f.txt"), a.join("whole")],
             dest: b.clone(),
             verify: false,
@@ -2257,6 +2354,75 @@ mod tests {
         assert_eq!(fs::read(b.join("x/y/f.txt")).unwrap(), b"f");
         assert_eq!(fs::read(b.join("whole/in/g.txt")).unwrap(), b"g");
         assert!(!b.join("x/y/g.txt").exists());
+    }
+
+    /// An item changed on either side after the comparison is skipped, never written over;
+    /// the others go on.
+    #[test]
+    fn sync_skips_what_changed_since_the_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        for n in ["ok", "src_changed", "dst_changed", "dst_appeared"] {
+            fs::write(a.join(n), b"new").unwrap();
+        }
+        // nothing replaced goes through: the trash is left alone
+        fs::write(b.join("src_changed"), b"old").unwrap();
+        fs::write(b.join("dst_changed"), b"old").unwrap();
+        let seen = |p: &Path| {
+            let m = fs::symlink_metadata(p).unwrap();
+            Seen { size: m.len(), mtime: m.mtime(), dir: false }
+        };
+        let mut expect = std::collections::BTreeMap::new();
+        for n in ["src_changed", "dst_changed"] {
+            expect.insert(PathBuf::from(n), Expect { src: Some(seen(&a.join(n))), dst: Some(seen(&b.join(n))) });
+        }
+        for n in ["ok", "dst_appeared"] {
+            expect.insert(PathBuf::from(n), Expect { src: Some(seen(&a.join(n))), dst: None });
+        }
+        // then, before the job: each changes on one side
+        fs::write(a.join("src_changed"), b"newer still").unwrap();
+        fs::write(b.join("dst_changed"), b"edited on the right").unwrap();
+        fs::write(b.join("dst_appeared"), b"made meanwhile").unwrap();
+        let sources = ["ok", "src_changed", "dst_changed", "dst_appeared"].iter().map(|n| a.join(n)).collect();
+        let mut m = Manager::new(egui::Context::default());
+        let spec = Spec { op: Op::Sync { base: a.clone(), expect }, sources, dest: b.clone(), verify: false, policy: Conflict::Overwrite };
+        let p = wait(&m.start(spec, 0));
+        assert_eq!(fs::read(b.join("ok")).unwrap(), b"new");
+        assert_eq!(fs::read(b.join("src_changed")).unwrap(), b"old");
+        assert_eq!(fs::read(b.join("dst_changed")).unwrap(), b"edited on the right");
+        assert_eq!(fs::read(b.join("dst_appeared")).unwrap(), b"made meanwhile");
+        let mut skipped: Vec<String> = p.errors.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        skipped.sort();
+        assert_eq!(skipped, ["dst_appeared", "dst_changed", "src_changed"]);
+        assert!(p.trashed.is_empty());
+    }
+
+    /// A synchronization between a folder and one inside it is refused, and nothing is
+    /// written; so is a path that leads out of the folders.
+    #[test]
+    fn sync_refuses_nested_folders_and_odd_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        fs::create_dir_all(a.join("in")).unwrap();
+        fs::write(a.join("f"), b"f").unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        for (base, dest) in [(a.clone(), a.join("in")), (a.join("in"), a.clone())] {
+            let spec = Spec {
+                op: Op::Sync { base: base.clone(), expect: Default::default() },
+                sources: vec![a.join("f")],
+                dest,
+                verify: false,
+                policy: Conflict::Overwrite,
+            };
+            let p = wait(&m.start(spec, 0));
+            assert!(matches!(p.status, Status::Failed(_)));
+            assert!(!a.join("in/f").exists());
+        }
+        assert!(nested(Path::new("/x/y"), Path::new("/x")) && nested(Path::new("/x"), Path::new("/x")));
+        assert!(!nested(Path::new("/x/y"), Path::new("/x/yz")));
+        assert!(plain_rel(Path::new("a/b")) && !plain_rel(Path::new("a/../b")) && !plain_rel(Path::new("")) && !plain_rel(Path::new("/a")));
     }
 
     /// A folder chosen with a file inside it (search results list both): the file goes along

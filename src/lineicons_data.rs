@@ -66,6 +66,10 @@ pub static ICONS: &[(&str, &str)] = &[
     ("x", r#"<circle cx="12" cy="12" r="9"/><path d="M15 9l-6 6M9 9l6 6"/>"#),
     ("minimize", r#"<path d="M5 19h14"/>"#),
     ("transfers", r#"<path d="M7 4v16M7 20l-4-4M7 20l4-4M17 20V4M17 4l-4 4M17 4l4 4"/>"#),
+    // synchronization: which way a difference goes, and the swap of the two sides
+    ("arrowRight", r#"<path d="M4 12h15M13 6l6 6-6 6"/>"#),
+    ("arrowLeft", r#"<path d="M20 12H5M11 6l-6 6 6 6"/>"#),
+    ("swap", r#"<path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/>"#),
     ("sidebar", r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#),
     ("sort", r#"<path d="M3 6h12M3 12h8M3 18h4M17 8V20M17 20l-3-3M17 20l3-3"/>"#),
     ("more", r#"<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>"#),

@@ -12,13 +12,13 @@ use crate::config::Conflict;
 use crate::egui::{self, Align2, FontId, RichText, Sense, Vec2};
 use crate::fsx;
 use crate::i18n::{tr, trf};
-use crate::jobs::{Op, Spec};
+use crate::jobs::{Expect, Op, Seen, Spec};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
 
 /// Differences answered at most.
 const MAX: usize = 20000;
@@ -65,7 +65,8 @@ pub struct Outcome {
     pub more: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// copies to the right what is new or newer on the left
     #[default]
@@ -213,10 +214,19 @@ fn still(seen: Option<Side>, dir: bool, now: Option<(u64, i64, bool)>) -> bool {
 /// The work of a synchronization, checked against the trees as they are now: what changed
 /// on either side since the comparison is left alone.
 pub struct Work {
-    pub to_b: Vec<String>,
-    pub to_a: Vec<String>,
+    /// each with both of its sides as compared: the worker checks them again right before
+    /// writing it
+    pub to_b: Vec<(String, Expect)>,
+    pub to_a: Vec<(String, Expect)>,
     pub del: Vec<String>,
     pub changed: usize,
+}
+
+/// Both sides of a difference as compared, from the side copied (`flip`: from the right).
+pub fn expect_of(d: &Diff, flip: bool) -> Expect {
+    let seen = |s: Option<Side>| s.map(|s| Seen { size: s.size, mtime: s.mtime, dir: d.dir });
+    let (src, dst) = if flip { (d.b, d.a) } else { (d.a, d.b) };
+    Expect { src: seen(src), dst: seen(dst) }
 }
 
 pub fn recheck(a: &Tree, b: &Tree, plan: &[(Diff, Act)]) -> Work {
@@ -229,8 +239,8 @@ pub fn recheck(a: &Tree, b: &Tree, plan: &[(Diff, Act)]) -> Work {
             continue;
         }
         match act {
-            Act::AtoB => w.to_b.push(d.path.clone()),
-            Act::BtoA => w.to_a.push(d.path.clone()),
+            Act::AtoB => w.to_b.push((d.path.clone(), expect_of(d, false))),
+            Act::BtoA => w.to_a.push((d.path.clone(), expect_of(d, true))),
             Act::Del => w.del.push(d.path.clone()),
             Act::None => {}
         }
@@ -273,22 +283,9 @@ impl Drop for SyncDlg {
     }
 }
 
-static LAST_MODE: Mutex<Mode> = Mutex::new(Mode::Update);
-
 impl SyncDlg {
-    pub fn new(a: PathBuf, b: PathBuf) -> Self {
-        SyncDlg {
-            a,
-            b,
-            mode: *LAST_MODE.lock().unwrap(),
-            run: None,
-            result: None,
-            plan: Vec::new(),
-            summary: String::new(),
-            error: None,
-            confirm: false,
-            checking: None,
-        }
+    pub fn new(a: PathBuf, b: PathBuf, mode: Mode) -> Self {
+        SyncDlg { a, b, mode, run: None, result: None, plan: Vec::new(), summary: String::new(), error: None, confirm: false, checking: None }
     }
 
     fn reset(&mut self) {
@@ -299,10 +296,12 @@ impl SyncDlg {
         self.result = None;
         self.plan.clear();
         self.error = None;
+        // a check of the plan of the sides as they were: its answer must not be run
+        self.checking = None;
+        self.confirm = false;
     }
 
     fn start(&mut self, ctx: &egui::Context) {
-        *LAST_MODE.lock().unwrap() = self.mode;
         self.reset();
         let cancel = Arc::new(AtomicBool::new(false));
         let folders = Arc::new(AtomicU64::new(0));
@@ -431,27 +430,58 @@ fn what_text(w: What) -> &'static str {
     }
 }
 
+/// Why two folders cannot be synchronized, or `None` when they can: the same folder, one
+/// inside the other, inside an archive, a phone (it keeps no dates), a server's list of
+/// shares.
+pub fn refusal(a: &Path, b: &Path) -> Option<&'static str> {
+    for p in [a, b] {
+        if crate::arcfs::in_archive(p) {
+            return Some(tr("Folders inside an archive cannot be synchronized"));
+        }
+        if let Some((id, parts)) = crate::vfs::split(p) {
+            if crate::vfs::connection(&id).is_some_and(|c| c.kind == crate::conns::Kind::Mtp) {
+                return Some(tr("A phone keeps no dates for its files: its folders cannot be synchronized"));
+            }
+            if parts.is_empty() {
+                return Some(tr("Open a shared folder of the server first"));
+            }
+        }
+    }
+    if a == b {
+        return Some(tr("Both panes show the same folder"));
+    }
+    let real = |p: &Path| if crate::vfs::is_remote(p) { p.to_path_buf() } else { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) };
+    if real(a) == real(b) {
+        return Some(tr("Both panes show the same folder"));
+    }
+    if crate::jobs::nested(a, b) || crate::jobs::nested(&real(a), &real(b)) {
+        return Some(tr("One folder is inside the other: choose two separate ones"));
+    }
+    None
+}
+
 impl App {
-    /// "Synchronize folders…": the folders of the two panes, the left one on the left.
+    /// "Synchronize folders…": the folder of the active pane (the left side, A) with the
+    /// other pane's (B). Always offered: when it cannot start, a toast says why.
     pub fn start_sync(&mut self) {
+        if self.tools.sync.is_some() {
+            return;
+        }
         let t = self.tab();
         if t.panes.len() != 2 {
             self.toast(tr("Open the dual pane (F3) with the two folders to synchronize"), false);
             return;
         }
-        let (Some(a), Some(b)) = (t.panes[0].dir().map(Path::to_path_buf), t.panes[1].dir().map(Path::to_path_buf)) else {
-            self.toast(tr("Only two folders can be synchronized: not the trash or a search"), false);
+        let (fa, fb) = (t.focus.min(1), 1 - t.focus.min(1));
+        let (Some(a), Some(b)) = (t.panes[fa].dir().map(Path::to_path_buf), t.panes[fb].dir().map(Path::to_path_buf)) else {
+            self.toast(tr("Only two folders can be synchronized: not the trash or the recent files"), false);
             return;
         };
-        if a == b {
-            self.toast(tr("Both panes show the same folder"), false);
+        if let Some(why) = refusal(&a, &b) {
+            self.toast(why, false);
             return;
         }
-        if a.starts_with(&b) || b.starts_with(&a) {
-            self.toast(tr("One folder is inside the other: choose two separate ones"), false);
-            return;
-        }
-        self.tools.sync = Some(SyncDlg::new(a, b));
+        self.tools.sync = Some(SyncDlg::new(a, b, self.cfg.sync_mode));
     }
 
     pub(super) fn draw_sync(&mut self, ctx: &egui::Context) {
@@ -466,6 +496,7 @@ impl App {
             want = Want::Run(w);
         }
         let mut open = true;
+        let mut compared = false;
         egui::Window::new(tr("Synchronize folders"))
             .id(egui::Id::unique("ryfile-sync"))
             .title_bar(false)
@@ -498,7 +529,7 @@ impl App {
                             });
                     };
                     end(ui, &s.a);
-                    if crate::ui::tool_button(ui, "@transfers", tr("Swap sides"), true, false, &pal).clicked() {
+                    if crate::ui::tool_button(ui, "@swap", tr("Swap sides"), true, false, &pal).clicked() {
                         std::mem::swap(&mut s.a, &mut s.b);
                         s.reset();
                     }
@@ -512,6 +543,7 @@ impl App {
                     ui.add_space(10.0);
                     if filled(ui, &pal, tr("Compare"), pal.accent, s.run.is_none()).clicked() {
                         s.start(ui.ctx());
+                        compared = true;
                     }
                 });
                 let hint = match s.mode {
@@ -576,13 +608,25 @@ impl App {
                     });
                 });
             });
+        if compared && self.cfg.sync_mode != s.mode {
+            self.cfg.sync_mode = s.mode;
+            self.cfg.save();
+        }
         if s.confirm {
             let (over_b, over_a) = s.replaced();
             let del: Vec<String> = s.plan.iter().filter(|p| p.on && p.act == Act::Del).map(|p| p.d.path.clone()).collect();
             let (remote_a, remote_b) = (crate::vfs::is_remote(&s.a), crate::vfs::is_remote(&s.b));
             let mut go = None;
             let modal = crate::widgets::modal_block(ctx, egui::Id::unique("ryfile-sync-confirm"), &pal, crate::widgets::DLG_W, |ui| {
-                crate::widgets::window_head(ui, &pal, "@refresh", tr("Synchronize the folders?"), crate::widgets::Tone::Accent, false);
+                let danger = (remote_b && (!del.is_empty() || !over_b.is_empty())) || (remote_a && !over_a.is_empty());
+                let (glyph, title, tone) = if danger {
+                    ("@trash", tr("Delete permanently?"), crate::widgets::Tone::Danger)
+                } else if !del.is_empty() {
+                    ("@trash", tr("Move to the trash?"), crate::widgets::Tone::Accent)
+                } else {
+                    ("@refresh", tr("Synchronize the folders?"), crate::widgets::Tone::Accent)
+                };
+                crate::widgets::window_head(ui, &pal, glyph, title, tone, false);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 // files replaced on each side: their old version goes to that side's trash, or is lost on a server
                 let lost = if remote_b { over_b.len() } else { 0 } + if remote_a { over_a.len() } else { 0 };
@@ -628,7 +672,6 @@ impl App {
                     ui.label(RichText::new(super::some_of(&items, 50)).monospace().size(11.5).color(pal.muted));
                 });
                 ui.horizontal(|ui| {
-                    let danger = lost > 0 || (!del.is_empty() && remote_b);
                     if filled(ui, &pal, tr("Synchronize"), if danger { pal.crit } else { pal.accent }, true).clicked() {
                         go = Some(true);
                     }
@@ -668,9 +711,9 @@ impl App {
                     self.toast(tr("Nothing to do"), false);
                     return;
                 }
-                let job = |list: &[String], from: &Path, to: &Path| Spec {
-                    op: Op::Sync { base: from.to_path_buf() },
-                    sources: list.iter().map(|p| from.join(p)).collect(),
+                let job = |list: &[(String, Expect)], from: &Path, to: &Path| Spec {
+                    op: Op::Sync { base: from.to_path_buf(), expect: list.iter().map(|(p, e)| (PathBuf::from(p), *e)).collect() },
+                    sources: list.iter().map(|(p, _)| from.join(p)).collect(),
                     dest: to.to_path_buf(),
                     verify: false,
                     policy: Conflict::Overwrite,
@@ -717,13 +760,25 @@ impl SyncDlg {
                 }
                 let color = if p.act == Act::Del { pal.crit } else { pal.accent };
                 super::check(ui, pal, egui::Rect::from_min_size(rect.min, Vec2::new(16.0, row_h)), p.on, enabled, color);
-                let (arrow, ac) = match p.act {
-                    Act::AtoB => ("→", pal.accent),
-                    Act::BtoA => ("←", pal.accent),
-                    Act::Del => ("✕", pal.crit),
-                    Act::None => ("·", pal.muted),
+                // what is done, as a badge: a copy on the accent, a removal on red; dimmed
+                // when not ticked
+                let at = rect.left_center() + Vec2::new(31.0, 0.0);
+                let badge = match p.act {
+                    Act::AtoB => Some(("@arrowRight", pal.accent, pal.accent_soft())),
+                    Act::BtoA => Some(("@arrowLeft", pal.accent, pal.accent_soft())),
+                    Act::Del => Some(("@trash", pal.crit, pal.crit_soft())),
+                    Act::None => None,
                 };
-                ui.painter().text(rect.left_center() + Vec2::new(31.0, 0.0), Align2::CENTER_CENTER, arrow, FontId::proportional(14.0), ac);
+                match badge {
+                    Some((glyph, fg, bg)) => {
+                        let (fg, bg) = if p.on { (fg, bg) } else { (fg.gamma_multiply(0.45), bg.gamma_multiply(0.5)) };
+                        ui.painter().rect_filled(egui::Rect::from_center_size(at, Vec2::new(22.0, 16.0)), 5.0, bg);
+                        crate::widgets::glyph(ui.painter(), at, 12.0, glyph, fg);
+                    }
+                    None => {
+                        ui.painter().text(at, Align2::CENTER_CENTER, "·", FontId::proportional(14.0), pal.muted);
+                    }
+                }
                 // the two sides on the right, the path in what is left
                 let side_w = 170.0;
                 let wide = rect.width() > 620.0;
@@ -744,7 +799,22 @@ impl SyncDlg {
                     flip = Some(i);
                 }
                 if resp.hovered() {
-                    resp.on_hover_text(format!("{}\n{}\n← {}\n→ {}", path, what_text(p.d.what), side_text(p.d.a, p.d.dir), side_text(p.d.b, p.d.dir)));
+                    let act = match p.act {
+                        Act::AtoB => tr("copy to the right"),
+                        Act::BtoA => tr("copy to the left"),
+                        Act::Del => tr("remove on the right"),
+                        Act::None => tr("nothing is done"),
+                    };
+                    resp.on_hover_text(format!(
+                        "{}\n{} · {}\n{}: {}\n{}: {}",
+                        path,
+                        what_text(p.d.what),
+                        act,
+                        tr("Left"),
+                        side_text(p.d.a, p.d.dir),
+                        tr("Right"),
+                        side_text(p.d.b, p.d.dir)
+                    ));
                 }
             }
         });
@@ -860,7 +930,45 @@ mod tests {
         fs::write(a.join("y"), "longer now").unwrap();
         fs::write(a.join("z"), "z").unwrap();
         let w = recheck(&ta, &tb, &plan);
-        assert_eq!((w.to_b, w.del, w.changed), (vec!["x".to_string()], Vec::<String>::new(), 2));
+        let to_b: Vec<&str> = w.to_b.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!((to_b, w.del, w.changed), (vec!["x"], Vec::<String>::new(), 2));
+        // the worker gets x as compared: on the left, nothing on the right
+        let e = w.to_b[0].1;
+        assert!(e.src.is_some_and(|s| s.size == 1 && !s.dir) && e.dst.is_none());
+    }
+
+    #[test]
+    fn what_is_expected_follows_the_direction() {
+        let d = Diff { path: "f".into(), what: What::NewerB, dir: false, a: Some(Side { size: 1, mtime: 10 }), b: Some(Side { size: 2, mtime: 20 }) };
+        let seen = |size, mtime| Some(Seen { size, mtime, dir: false });
+        assert_eq!(expect_of(&d, false), Expect { src: seen(1, 10), dst: seen(2, 20) });
+        assert_eq!(expect_of(&d, true), Expect { src: seen(2, 20), dst: seen(1, 10) });
+        let e = expect_of(&d, true);
+        assert!(e.holds(seen(2, 20), seen(1, 10)));
+        assert!(!e.holds(seen(2, 21), seen(1, 10)), "the source changed");
+        assert!(!e.holds(seen(2, 20), None), "the target went away");
+        // a folder is merged into: its date does not count, its kind does
+        let dir = |mtime| Some(Seen { size: 0, mtime, dir: true });
+        let f = Expect { src: dir(1), dst: None };
+        assert!(f.holds(dir(99), None));
+        assert!(!f.holds(seen(0, 1), None));
+        assert!(!f.holds(dir(1), dir(1)), "something appeared on the other side");
+    }
+
+    #[test]
+    fn nested_or_same_folders_are_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let (a, b) = (base.path().join("a"), base.path().join("b"));
+        fs::create_dir_all(a.join("in")).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        assert!(refusal(&a, &b).is_none());
+        assert!(refusal(&a, &a).is_some());
+        assert!(refusal(&a, &a.join("in")).is_some());
+        assert!(refusal(&a.join("in"), &a).is_some());
+        // the same folder through a link
+        std::os::unix::fs::symlink(&a, base.path().join("link")).unwrap();
+        assert!(refusal(&base.path().join("link"), &a).is_some());
+        assert!(refusal(&base.path().join("link"), &a.join("in")).is_some());
     }
 
     #[test]

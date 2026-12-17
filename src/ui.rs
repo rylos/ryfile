@@ -187,6 +187,10 @@ impl App {
                 if menu_row(ui, &pal, "@transfers", tr("Transfers"), "Ctrl+J", false).clicked() {
                     self.drawer_open = true;
                 }
+                let k_sync = crate::usercmd::label(&self.cfg.keys, crate::usercmd::Action::Sync, "Ctrl+Shift+Y");
+                if menu_row(ui, &pal, "@refresh", tr("Synchronize folders…"), &k_sync, false).clicked() {
+                    self.start_sync();
+                }
                 if menu_row(ui, &pal, "@external", tr("Default applications and file types…"), "", false).clicked() {
                     self.assoc = Some(crate::assoc_ui::Assoc::new(ui.ctx()));
                 }
@@ -1331,6 +1335,7 @@ impl App {
         let (k_cut, k_copy, k_paste, k_rename) = (km(Action::Cut, "Ctrl+X"), km(Action::Copy, "Ctrl+C"), km(Action::Paste, "Ctrl+V"), km(Action::Rename, "F2"));
         let (k_folder, k_file, k_trash) = (km(Action::NewFolder, "F7"), km(Action::NewFile, "Shift+F7"), km(Action::Delete, "Del"));
         let (k_look, k_term) = (km(Action::QuickLook, "Space"), km(Action::Terminal, "F4"));
+        let k_sync = km(Action::Sync, "Ctrl+Shift+Y");
         // the "Sort by" row of the empty space's menu: drawn with its submenu after the menu
         let mut sort_row = None;
         // the "Label" and "Rating" rows of an item's menu, drawn so too (marks.rs)
@@ -1639,12 +1644,13 @@ impl App {
                             if full && !arch && item(ui, "Find duplicates…", "") {
                                 self.find_duplicates(d.clone());
                             }
-                            if full && self.tab().panes.len() == 2 && !arch && item(ui, "Synchronize folders…", "") {
-                                self.start_sync();
-                            }
                             if item(ui, if self.is_favorite(&d) { "Remove from favorites" } else { "Add to favorites" }, "Ctrl+D") {
                                 self.toggle_favorite(d);
                             }
+                        }
+                        // always offered: when it cannot start, a toast says why
+                        if full && item(ui, "Synchronize folders…", &k_sync) {
+                            self.start_sync();
                         }
                         if item(ui, if self.cfg.show_hidden { "Hide hidden files" } else { "Show hidden files" }, "Ctrl+H") {
                             self.toggle_hidden();
@@ -1839,6 +1845,7 @@ pub(crate) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+PgDn / PgUp, Alt+1…9", "Next / previous tab, tab number"),
             ("F3", "Dual pane"),
             ("Ctrl+Shift+L", "Navigation lock: the other pane follows"),
+            ("Ctrl+Shift+Y", "Synchronize the folders of the two panes"),
             ("Tab", "The other pane"),
             ("Ctrl+B / Ctrl+I", "Sidebar / info panel"),
         ],

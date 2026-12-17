@@ -69,6 +69,7 @@ pub enum Action {
     QuickLook,
     Filter,
     Search,
+    Sync,
 }
 
 /// Each action: its id in `[keys]`, its key by default (none for the search), its name.
@@ -85,6 +86,7 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
     (Action::QuickLook, "quick_look", "Space", mark("Quick preview")),
     (Action::Filter, "filter", "Ctrl+F", mark("Filter the folder")),
     (Action::Search, "search", "", mark("Search the subfolders")),
+    (Action::Sync, "sync", "Ctrl+Shift+Y", mark("Synchronize folders")),
 ];
 
 fn entry(a: Action) -> &'static (Action, &'static str, &'static str, &'static str) {

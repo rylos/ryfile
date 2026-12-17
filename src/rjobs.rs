@@ -137,6 +137,25 @@ impl Sides {
         }
     }
 
+    /// The size, date and kind of `p` as a comparison sees them (a link as itself);
+    /// `None` when it is not there or cannot be read.
+    fn seen(&self, p: &Path) -> Option<super::Seen> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => {
+                self.get(&id).stat(&parts).ok().map(|e| super::Seen { size: if e.is_dir() { 0 } else { e.size }, mtime: e.mtime, dir: e.is_dir() })
+            }
+            None => std::fs::symlink_metadata(p).ok().map(|m| super::Seen { size: if m.is_dir() { 0 } else { m.len() }, mtime: m.mtime(), dir: m.is_dir() }),
+        }
+    }
+
+    /// The free bytes where `p` lies, when known.
+    fn free(&self, p: &Path) -> Option<u64> {
+        match crate::vfs::split(p) {
+            Some((id, parts)) => self.get(&id).space(&parts).map(|(free, _)| free),
+            None => crate::fsx::space(p).map(|(free, _)| free),
+        }
+    }
+
     /// Never over an existing item.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         match (crate::vfs::split(from), crate::vfs::split(to)) {
@@ -387,9 +406,15 @@ pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, mov
 /// The synchronization of two folders where one is on a server (an `Op::Sync`): each source
 /// below `base` lands at its relative path below the destination; missing folders are
 /// made, an existing file is replaced (on this computer its old version goes to the trash
-/// first; a server has none, the confirmation said so).
-pub(super) fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
+/// first, else it is not replaced; a server has none, the confirmation said so). An item
+/// that changed since the comparison, on either side, is skipped.
+pub(super) fn sync(cx: &mut Ctx, base: &Path, expect: &std::collections::BTreeMap<PathBuf, super::Expect>) -> R<()> {
     let spec = cx.job.spec.clone();
+    let real = |p: &Path| if crate::vfs::is_remote(p) { p.to_path_buf() } else { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) };
+    if super::nested(base, &spec.dest) || super::nested(&real(base), &real(&spec.dest)) {
+        cx.error(&spec.dest, tr("A folder is not synchronized with one inside it or holding it").into());
+        return Ok(());
+    }
     let mut sides = Sides { fss: HashMap::new() };
     for p in spec.sources.iter().chain(std::iter::once(&spec.dest)) {
         if let Err(e) = sides.ready(p) {
@@ -398,11 +423,24 @@ pub(super) fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
         }
     }
     scan(cx, &sides, &spec.sources)?;
+    let need = cx.p().total_bytes;
+    let same_place = same_server(base, &spec.dest);
+    if !same_place
+        && let Some(free) = sides.free(&spec.dest)
+        && free < need
+    {
+        cx.error(&spec.dest, super::no_room_text(need, free));
+        return Ok(());
+    }
     cx.p().status = Status::Running;
     for src in &spec.sources {
-        let Ok(rel) = src.strip_prefix(base) else {
-            cx.error(src, tr("Invalid path").into());
-            continue;
+        cx.checkpoint(0)?;
+        let rel = match src.strip_prefix(base) {
+            Ok(rel) if super::plain_rel(rel) => rel,
+            _ => {
+                cx.error(src, tr("Invalid path").into());
+                continue;
+            }
         };
         let target = spec.dest.join(rel);
         let sm = match sides.meta(src) {
@@ -412,6 +450,13 @@ pub(super) fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
                 continue;
             }
         };
+        if let Some(e) = expect.get(rel)
+            && !e.holds(sides.seen(src), sides.seen(&target))
+        {
+            cx.error(src, tr("Changed after the comparison: skipped").into());
+            skip_tree(cx, &sides, src, sm);
+            continue;
+        }
         // the folders above it, made when missing
         let mut missing = Vec::new();
         let mut up = target.parent();
@@ -433,7 +478,7 @@ pub(super) fn sync(cx: &mut Ctx, base: &Path) -> R<()> {
             match crate::trash::trash(&target) {
                 Ok(to) => cx.p().trashed.push((to, target.clone())),
                 Err(e) => {
-                    cx.error(&target, trf("The existing item could not be moved to the trash: {}", &[&e]));
+                    cx.error(&target, trf("Not replaced: it could not be moved to the trash: {}", &[&e]));
                     skip_tree(cx, &sides, src, sm);
                     continue;
                 }
@@ -694,6 +739,8 @@ fn copy_on_server(cx: &mut Ctx, sides: &Sides, src: &Path, part: &Path) -> R<boo
         p.done_bytes -= last;
         p.cur_done = 0;
     }
+    // a copy stopped half way leaves nothing behind
+    let _ = fs.remove(&pb, false);
     match stop {
         Some(s) => Err(s),
         None => Ok(false),
