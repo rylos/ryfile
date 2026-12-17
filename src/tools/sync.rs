@@ -506,6 +506,8 @@ impl App {
             .pivot(Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .min_width(560.0)
+            // a window already widened by the old arithmetic comes back to a sensible size
+            .max_width((ctx.content_rect().width() - 40.0).clamp(560.0, 1400.0))
             .show(ctx, |ui| {
                 if crate::widgets::window_head(ui, &pal, "@refresh", tr("Synchronize folders"), crate::widgets::Tone::Accent, true) {
                     open = false;
@@ -514,7 +516,10 @@ impl App {
                 // the two ends and the swap between them
                 let w = ui.available_width();
                 ui.horizontal(|ui| {
-                    let half = ((w - 40.0) / 2.0).max(100.0);
+                    // each end with its frame (9 px margins, 1 px border) plus the swap button and the
+                    // two gaps must stay inside the window: a few pixels over and it widens every frame
+                    let gap = ui.spacing().item_spacing.x;
+                    let half = ((w - 32.0 - 2.0 * gap) / 2.0).floor().max(100.0);
                     let end = |ui: &mut egui::Ui, p: &Path| {
                         let text = super::shown(p);
                         egui::Frame::NONE
@@ -523,8 +528,8 @@ impl App {
                             .corner_radius(7)
                             .inner_margin(egui::Margin::symmetric(9, 6))
                             .show(ui, |ui| {
-                                ui.set_width(half - 20.0);
-                                let g = super::tail(ui, &text, FontId::monospace(12.0), pal.text, half - 20.0);
+                                ui.set_width(half - 22.0);
+                                let g = super::tail(ui, &text, FontId::monospace(12.0), pal.text, half - 22.0);
                                 ui.add(egui::Label::new(g)).on_hover_text(text);
                             });
                     };

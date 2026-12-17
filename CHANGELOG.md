@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.26 (2026-12-17)
+
+- The folder sync window no longer widens as the mouse moves over it (its two paths were a few pixels wider than the room they had)
+
 ## 0.8.25 (2026-12-17)
 
 - Quick look on videos: a ⓘ button (I) shows the technical details over the picture: hardware or software decoding (nvdec, vaapi…), codecs, size and pixel format, frame rate, bitrates, container, frames dropped, cache; HDR10 and HLG named
