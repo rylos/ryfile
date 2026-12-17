@@ -52,6 +52,8 @@ pub static ICONS: &[(&str, &str)] = &[
     ("pause", r#"<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>"#),
     ("play", r#"<path d="M6 4l14 8-14 8z"/>"#),
     ("volume", r#"<path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>"#),
+    ("audiotrack", r#"<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>"#),
+    ("subtitles", r#"<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 15h4M13 15h5M6 11h8M16 11h2"/>"#),
     ("mute", r#"<path d="M11 5L6 9H2v6h4l5 4z"/><path d="M22 9l-6 6"/><path d="M16 9l6 6"/>"#),
     (
         "fullscreen",

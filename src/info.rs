@@ -516,8 +516,16 @@ impl App {
                         {
                             self.info.compute_size(vec![e.path.clone()], &ctx);
                         }
+                        // named for what it does with this file: plays it, shows the picture, or a preview
+                        let (look_g, look_l) = if crate::media::is_av(&fsx::ext(&e.name)) {
+                            ("@play", tr("Play"))
+                        } else if crate::icons::is_image(&e.name) {
+                            ("@eye", tr("View"))
+                        } else {
+                            ("@eye", tr("Preview"))
+                        };
                         if !e.is_dir_like()
-                            && crate::widgets::btn(ui, &pal, Some("@eye"), tr("Preview"), crate::widgets::Btn::Normal, true, true)
+                            && crate::widgets::btn(ui, &pal, Some(look_g), look_l, crate::widgets::Btn::Normal, true, true)
                                 .on_hover_text(tr("Space"))
                                 .clicked()
                         {

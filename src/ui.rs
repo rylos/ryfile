@@ -2022,7 +2022,7 @@ fn complete_list(
 }
 
 /// The frame of rynas's menus.
-fn menu_frame(ui: &egui::Ui, pal: &crate::theme::Palette) -> egui::Frame {
+pub fn menu_frame(ui: &egui::Ui, pal: &crate::theme::Palette) -> egui::Frame {
     egui::Frame::menu(ui.style())
         .fill(pal.surface2)
         .corner_radius(CornerRadius::same(10))

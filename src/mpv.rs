@@ -60,6 +60,8 @@ struct Lib {
     set_option_string: unsafe extern "C" fn(*mut Handle, *const c_char, *const c_char) -> c_int,
     set_property_string: unsafe extern "C" fn(*mut Handle, *const c_char, *const c_char) -> c_int,
     get_property: unsafe extern "C" fn(*mut Handle, *const c_char, c_int, *mut c_void) -> c_int,
+    get_property_string: unsafe extern "C" fn(*mut Handle, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
     command: unsafe extern "C" fn(*mut Handle, *const *const c_char) -> c_int,
     wait_event: unsafe extern "C" fn(*mut Handle, c_double) -> *mut Event,
     set_wakeup_callback: unsafe extern "C" fn(*mut Handle, Option<Cb>, *mut c_void),
@@ -97,6 +99,8 @@ fn lib() -> Option<&'static Lib> {
                 set_option_string: sym!("mpv_set_option_string"),
                 set_property_string: sym!("mpv_set_property_string"),
                 get_property: sym!("mpv_get_property"),
+                get_property_string: sym!("mpv_get_property_string"),
+                free: sym!("mpv_free"),
                 command: sym!("mpv_command"),
                 wait_event: sym!("mpv_wait_event"),
                 set_wakeup_callback: sym!("mpv_set_wakeup_callback"),
@@ -182,6 +186,21 @@ struct Mpv(*mut Handle);
 unsafe impl Send for Mpv {}
 unsafe impl Sync for Mpv {}
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TrackKind {
+    Audio,
+    Sub,
+}
+
+/// An audio or subtitle track: mpv's id, what it says of it, whether it plays.
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub kind: TrackKind,
+    pub id: i64,
+    pub label: String,
+    pub selected: bool,
+}
+
 /// One file played: mpv's handle, its render side, and the context it wakes.
 pub struct Player {
     mpv: Arc<Mpv>,
@@ -216,6 +235,10 @@ impl Player {
                 ("idle", "yes"),
                 ("audio-display", "embedded-first"),
                 ("volume", vol.as_str()),
+                // Italian first, then English; subtitles only when forced or marked default
+                ("alang", "ita,it,eng,en"),
+                ("slang", "ita,it,eng,en"),
+                ("subs-fallback", "default"),
             ] {
                 let (k, v) = (CString::new(k).ok()?, CString::new(v).ok()?);
                 (lib.set_option_string)(h, k.as_ptr(), v.as_ptr());
@@ -323,6 +346,79 @@ impl Player {
     /// Whether mpv is still opening the file (or waiting for the network).
     pub fn loading(&self) -> bool {
         self.double(c"time-pos").is_none()
+    }
+
+    fn string(&self, name: &str) -> Option<String> {
+        let lib = lib()?;
+        let n = CString::new(name).ok()?;
+        // SAFETY: mpv gives a C string of its own or NULL, freed with mpv_free
+        unsafe {
+            let p = (lib.get_property_string)(self.mpv.0, n.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (lib.free)(p.cast());
+            Some(s)
+        }
+    }
+
+    /// The file's audio and subtitle tracks, as mpv lists them.
+    pub fn tracks(&self) -> Vec<Track> {
+        let n: usize = self.string("track-list/count").and_then(|s| s.parse().ok()).unwrap_or(0);
+        (0..n.min(64))
+            .filter_map(|i| {
+                let get = |k: &str| self.string(&format!("track-list/{i}/{k}")).filter(|s| !s.is_empty());
+                let kind = match get("type")?.as_str() {
+                    "audio" => TrackKind::Audio,
+                    "sub" => TrackKind::Sub,
+                    _ => return None,
+                };
+                let id: i64 = get("id")?.parse().ok()?;
+                let mut parts = Vec::new();
+                if let Some(l) = get("lang") {
+                    parts.push(l.to_uppercase());
+                }
+                if let Some(t) = get("title") {
+                    parts.push(t);
+                }
+                let mut tech = Vec::new();
+                if let Some(c) = get("codec") {
+                    tech.push(c.to_uppercase());
+                }
+                if let Some(ch) = get("demux-channel-count").and_then(|c| c.parse::<u32>().ok()) {
+                    tech.push(match ch {
+                        1 => "mono".into(),
+                        2 => "stereo".into(),
+                        6 => "5.1".into(),
+                        8 => "7.1".into(),
+                        n => format!("{n} ch"),
+                    });
+                }
+                if get("forced").as_deref() == Some("yes") {
+                    tech.push("forced".into());
+                }
+                if get("external").as_deref() == Some("yes") {
+                    tech.push("external".into());
+                }
+                if parts.is_empty() {
+                    parts.push(format!("#{id}"));
+                }
+                let label = if tech.is_empty() { parts.join(" · ") } else { format!("{} ({})", parts.join(" · "), tech.join(", ")) };
+                Some(Track { kind, id, label, selected: get("selected").as_deref() == Some("yes") })
+            })
+            .collect()
+    }
+
+    /// Plays the audio track `id`, or shows the subtitles `id` (None: no subtitles).
+    pub fn pick(&self, kind: TrackKind, id: Option<i64>) {
+        let v = id.map_or_else(|| "no".to_string(), |i| i.to_string());
+        self.set(if kind == TrackKind::Audio { "aid" } else { "sid" }, &v);
+    }
+
+    /// The next audio track, or the next subtitles (then none), as mpv's # and j keys.
+    pub fn cycle(&self, kind: TrackKind) {
+        self.command(&["cycle", if kind == TrackKind::Audio { "audio" } else { "sub" }]);
     }
 
     pub fn toggle_pause(&self) {

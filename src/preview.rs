@@ -44,6 +44,10 @@ pub struct MediaLook {
     seeking: std::cell::Cell<Option<f64>>,
     /// full screen: when the pointer last moved (the controls show for a while after)
     moved: std::cell::Cell<f64>,
+    /// the audio and subtitle tracks, read again every second (time read, tracks)
+    tracks: std::cell::RefCell<(f64, Vec<crate::mpv::Track>)>,
+    /// the track list open above its button
+    picking: std::cell::Cell<Option<crate::mpv::TrackKind>>,
 }
 
 /// The first items of an archive (folders first) and its totals: files, folders, bytes.
@@ -122,7 +126,14 @@ impl Preview {
                 Loaded::Media(url, facts) => {
                     let volume = f64::from_bits(VOLUME.load(std::sync::atomic::Ordering::Relaxed));
                     match crate::mpv::Player::open(&url, ctx, volume) {
-                        Some(player) => Content::Media(Box::new(MediaLook { player, facts, seeking: Default::default(), moved: Default::default() })),
+                        Some(player) => Content::Media(Box::new(MediaLook {
+                            player,
+                            facts,
+                            seeking: Default::default(),
+                            moved: Default::default(),
+                            tracks: Default::default(),
+                            picking: Default::default(),
+                        })),
                         None => Content::Nothing(if facts.is_empty() { tr("This file cannot be played").into() } else { facts }),
                     }
                 }
@@ -226,6 +237,8 @@ const G_PLAY: &str = "@play";
 const G_PAUSE: &str = "@pause";
 const G_VOLUME: &str = "@volume";
 const G_MUTE: &str = "@mute";
+const G_SUBTITLES: &str = "@subtitles";
+const G_AUDIOTRACK: &str = "@audiotrack";
 const G_FULLSCREEN: &str = "@fullscreen";
 const G_EXTERNAL: &str = "@external";
 const G_PREV: &str = "@back";
@@ -236,6 +249,44 @@ fn icon_font(size: f32) -> FontId {
 }
 
 /// A head button (rynas's .icon-btn on the quick look): a glyph, filled under the pointer.
+/// The list of the audio tracks or of the subtitles, above their button; a click picks one.
+fn track_menu(
+    ui: &egui::Ui,
+    button: Rect,
+    p: &crate::mpv::Player,
+    kind: crate::mpv::TrackKind,
+    tracks: &[crate::mpv::Track],
+    open: &std::cell::Cell<Option<crate::mpv::TrackKind>>,
+) {
+    use crate::mpv::TrackKind;
+    let pal = crate::theme::DARK;
+    let id = egui::Id::unique(if kind == TrackKind::Sub { "ql-tracks-sub" } else { "ql-tracks-audio" });
+    let area = egui::Area::new(id).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(Pos2::new(button.right(), button.top() - 6.0)).show(
+        ui.ctx(),
+        |ui| {
+            crate::ui::menu_frame(ui, &pal).show(ui, |ui| {
+                ui.set_min_width(220.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let none_on = !tracks.iter().any(|t| t.kind == kind && t.selected);
+                if kind == TrackKind::Sub && crate::widgets::menu_row(ui, &pal, if none_on { "@check" } else { "" }, tr("No subtitles"), "", false).clicked() {
+                    p.pick(kind, None);
+                    open.set(None);
+                }
+                for t in tracks.iter().filter(|t| t.kind == kind) {
+                    if crate::widgets::menu_row(ui, &pal, if t.selected { "@check" } else { "" }, &t.label, "", false).clicked() {
+                        p.pick(kind, Some(t.id));
+                        open.set(None);
+                    }
+                }
+            });
+        },
+    );
+    // a click elsewhere closes it (but not the one on its own button)
+    if ui.input(|i| i.pointer.any_click()) && !area.response.hovered() && !ui.rect_contains_pointer(button) {
+        open.set(None);
+    }
+}
+
 fn head_button(ui: &mut egui::Ui, rect: Rect, glyph: &str, tip: &str, id: &str) -> bool {
     let r = ui.interact(rect, ui.scope_id().with(("ql", id)), Sense::click()).on_hover_text(tip);
     if r.hovered() {
@@ -308,6 +359,13 @@ impl App {
             }
             if pressed(Key::M) {
                 p.toggle_mute();
+            }
+            // as in mpv: # the next audio track, V the next subtitles
+            if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "#"))) {
+                p.cycle(crate::mpv::TrackKind::Audio);
+            }
+            if pressed(Key::V) {
+                p.cycle(crate::mpv::TrackKind::Sub);
             }
             if pressed(Key::J) {
                 p.seek_by(-10.0);
@@ -828,7 +886,35 @@ fn media_look(ui: &mut egui::Ui, body: Rect, m: &MediaLook, entry: Option<&Entry
     ) {
         p.toggle_mute();
     }
-    right -= 42.0;
+    right -= 38.0;
+    // the subtitles and the audio tracks, when there is a choice
+    let tracks = {
+        let now = ui.input(|i| i.time);
+        let mut t = m.tracks.borrow_mut();
+        if t.1.is_empty() && now - t.0 > 0.3 || now - t.0 > 1.0 {
+            *t = (now, p.tracks());
+        }
+        t.1.clone()
+    };
+    use crate::mpv::TrackKind;
+    for (kind, glyph, tip, key) in [(TrackKind::Sub, G_SUBTITLES, tr("Subtitles"), "V"), (TrackKind::Audio, G_AUDIOTRACK, tr("Audio track"), "#")] {
+        let n = tracks.iter().filter(|t| t.kind == kind).count();
+        if n == 0 || kind == TrackKind::Audio && n < 2 {
+            continue;
+        }
+        let r = Rect::from_center_size(Pos2::new(right - 15.0, row.center().y), Vec2::splat(30.0));
+        if m.picking.get() == Some(kind) {
+            ui.painter().rect_filled(r, CornerRadius::same(7), Color32::from_white_alpha(30));
+        }
+        if head_button(ui, r, glyph, &format!("{tip} ({key})"), if kind == TrackKind::Sub { "ql-subs" } else { "ql-audio" }) {
+            m.picking.set(if m.picking.get() == Some(kind) { None } else { Some(kind) });
+        }
+        if m.picking.get() == Some(kind) {
+            track_menu(ui, r, p, kind, &tracks, &m.picking);
+        }
+        right -= 38.0;
+    }
+    right -= 4.0;
     let len = ui.painter().text(Pos2::new(right, row.center().y), Align2::RIGHT_CENTER, dur.map(clock).unwrap_or_default(), font, QL_SMALL);
     let seek_r = Rect::from_min_max(Pos2::new(now.right() + 14.0, row.top()), Pos2::new(len.left() - 14.0, row.bottom()));
     if let Some(d) = dur
