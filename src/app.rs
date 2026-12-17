@@ -2198,6 +2198,9 @@ impl eframe::App for App {
         }
         if info {
             self.draw_info(ui);
+        } else {
+            // a hidden panel plays nothing
+            self.info.player = None;
         }
         let mods = ctx.input(|i| i.modifiers);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(self.pal.surface)).show(ui, |ui| {

@@ -266,7 +266,7 @@ impl App {
 
     /// Enter (or the open button) on the quick look: the file with its application, from a
     /// local copy when it is on a server or inside an archive; an archive opens as a folder.
-    fn open_previewed(&mut self, path: PathBuf) {
+    pub fn open_previewed(&mut self, path: PathBuf) {
         // a file chooser: the file looked at is the one picked (saving: its name)
         if self.chooser.is_some() {
             self.chooser_open(&path);
@@ -696,7 +696,7 @@ impl App {
 /// What an archive holds, as rynas's quick look shows it: the totals, an "Open as folder"
 /// button (true when clicked), the first 400 items.
 /// "1:05" or "1:02:05".
-fn clock(secs: f64) -> String {
+pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
@@ -704,15 +704,20 @@ fn clock(secs: f64) -> String {
 /// A bar of the media controls: the track, filled to `frac`, with a knob under the pointer;
 /// the fraction pointed at while it is pressed or dragged.
 fn bar(ui: &mut egui::Ui, rect: Rect, id: &str, frac: f32) -> (egui::Response, Option<f32>) {
+    bar_in(ui, rect, id, frac, [Color32::from_white_alpha(46), QL_TEXT, Color32::WHITE])
+}
+
+/// [`bar`] in other colours: the track, its filled part, the knob.
+pub fn bar_in(ui: &mut egui::Ui, rect: Rect, id: &str, frac: f32, [track_c, fill, knob]: [Color32; 3]) -> (egui::Response, Option<f32>) {
     let r = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
     let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 4.0));
     let p = ui.painter();
-    p.rect_filled(track, CornerRadius::same(2), Color32::from_white_alpha(46));
+    p.rect_filled(track, CornerRadius::same(2), track_c);
     let x = track.left() + track.width() * frac.clamp(0.0, 1.0);
-    p.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), CornerRadius::same(2), QL_TEXT);
+    p.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), CornerRadius::same(2), fill);
     if r.hovered() || r.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        p.circle_filled(Pos2::new(x, track.center().y), 6.0, Color32::WHITE);
+        p.circle_filled(Pos2::new(x, track.center().y), 6.0, knob);
     }
     let at = (r.dragged() || r.clicked() || r.drag_stopped())
         .then(|| r.interact_pointer_pos().map(|q| ((q.x - track.left()) / track.width()).clamp(0.0, 1.0)))

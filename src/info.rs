@@ -72,6 +72,15 @@ pub struct InfoState {
     sum_key: String,
     pub mime: String,
     pub sel_key: u64,
+    /// a bigger picture than the thumbnail, for a wide panel (asked once per file)
+    big: Option<egui::TextureHandle>,
+    big_rx: Option<Receiver<Option<egui::ColorImage>>>,
+    big_asked: bool,
+    /// the video or song played in the panel, and the address of a server's file on its way
+    pub player: Option<crate::mpv::Player>,
+    player_rx: Option<Receiver<Result<String, String>>>,
+    player_error: Option<String>,
+    seeking: Option<f64>,
 }
 
 impl InfoState {
@@ -331,10 +340,16 @@ impl App {
         let sel_key: u64 = if multi { selection_key(p) } else { 0 };
         let entry = if !multi { p.cursor_entry().cloned() } else { None };
         let mut copied = false;
+        let mut act = None;
+        // the quick look plays on its own
+        if self.preview.is_some() {
+            self.info.player = None;
+        }
+        let most = (ctx.content_rect().width() * 0.5).max(500.0);
         let resp = egui::Panel::right("info")
             .resizable(true)
             .default_size(290.0)
-            .size_range(200.0..=500.0)
+            .size_range(200.0..=most)
             .frame(egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::same(16)))
             .show(ui, |ui| {
                 // rynas's `.info`: the surface, a line on its left
@@ -369,32 +384,71 @@ impl App {
                         return;
                     };
                     self.info.select(&e, &ctx);
-                    // a large icon or the thumbnail
+                    // a large icon, the thumbnail, a bigger picture or the video playing
                     let tint = crate::icons::tint(&e);
                     let color = if self.cfg.colors { pal.tint(tint) } else { pal.text };
                     let mut pick = None;
-                    // the preview box (`.preview-box`): 170 px on the page's background, a border,
-                    // 10 px corners; a folder's opens the icon picker (`.preview-box.pick`)
+                    let width = ui.available_width();
+                    self.media_poll(&e, &ctx, width);
+                    let thumb = if self.cfg.thumbnails && crate::thumbs::can_thumb(&e.name) { self.thumbs.get(&e.path, e.mtime).cloned() } else { None };
+                    let picture = self.info.big.clone().or(thumb);
+                    // the box follows the picture's shape (`.preview-box`, 170 px without one)
+                    let aspect = match self.info.player.as_ref().and_then(|p| p.video_size()) {
+                        Some((w, h)) => Some((w / h) as f32),
+                        None => picture.as_ref().map(|t| t.aspect_ratio()),
+                    };
+                    let height = match aspect {
+                        Some(a) if a > 0.0 => ((width - 16.0) / a + 16.0).clamp(120.0, (width * 1.25).min(ctx.content_rect().height() * 0.6)),
+                        _ => 170.0,
+                    };
+                    // the box (`.preview-box`): on the page's background, a border, 10 px corners;
+                    // a folder's opens the icon picker (`.preview-box.pick`)
                     let pickable = e.is_dir_like() && e.trash.is_none() && !crate::arcfs::inside(&e.path);
-                    let (boxed, br) =
-                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), if pickable { egui::Sense::click() } else { egui::Sense::hover() });
+                    let (boxed, br) = ui.allocate_exact_size(Vec2::new(width, height), if pickable { egui::Sense::click() } else { egui::Sense::hover() });
                     let stroke = if pickable && br.hovered() { pal.accent } else { pal.border };
                     ui.painter().rect(boxed, egui::CornerRadius::same(10), pal.bg, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-                    let mut shown = false;
-                    if self.cfg.thumbnails
-                        && crate::thumbs::can_thumb(&e.name)
-                        && let Some(tex) = self.thumbs.get(&e.path, e.mtime)
-                    {
-                        let s = tex.resolution_vec2();
-                        let inner = boxed.shrink(8.0);
-                        let k = (inner.width() / s.x).min(inner.height() / s.y);
-                        let r = egui::Rect::from_center_size(inner.center(), s * k);
+                    let inner = boxed.shrink(8.0);
+                    let fit = |s: Vec2| egui::Rect::from_center_size(inner.center(), s * (inner.width() / s.x).min(inner.height() / s.y));
+                    let video = self.info.player.as_ref().and_then(|p| p.video_size());
+                    if let (Some(p), Some((w, h))) = (&self.info.player, video) {
+                        let r = fit(Vec2::new(w as f32, h as f32));
+                        ui.painter().rect_filled(r, egui::CornerRadius::ZERO, egui::Color32::BLACK);
+                        p.paint(ui.painter(), r);
+                    } else if let Some(tex) = &picture {
+                        let r = fit(tex.resolution_vec2());
                         ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                        shown = true;
-                    }
-                    if !shown {
+                    } else {
                         let ic = crate::icons::icon_color(&e, color, &pal);
                         ui.painter().text(boxed.center(), egui::Align2::CENTER_CENTER, crate::icons::glyph(&e), crate::widgets::icons(64.0), ic);
+                    }
+                    if let Some(p) = &self.info.player
+                        && video.is_none()
+                    {
+                        // a song (or a video still opening): mpv's render side on one pixel
+                        p.paint(ui.painter(), egui::Rect::from_min_size(boxed.min, Vec2::splat(1.0)));
+                    }
+                    // ▶ over a video or a song that can play here
+                    let playable = !e.is_dir_like() && crate::media::is_av(&fsx::ext(&e.name)) && !crate::arcfs::inside(&e.path) && crate::mpv::available();
+                    if playable && self.info.player.is_none() && self.info.player_rx.is_none() {
+                        let pr = egui::Rect::from_center_size(boxed.center(), Vec2::splat(46.0));
+                        let r = ui.interact(pr, ui.scope_id().with("info-play"), egui::Sense::click()).on_hover_text(tr("Play here"));
+                        ui.painter().circle_filled(pr.center(), 23.0, egui::Color32::from_black_alpha(if r.hovered() { 200 } else { 150 }));
+                        crate::widgets::glyph(ui.painter(), pr.center() + Vec2::new(2.0, 0.0), 20.0, "@play", egui::Color32::WHITE);
+                        if r.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if r.clicked() {
+                            self.info_play(&e, &ctx);
+                        }
+                    } else if self.info.player_rx.is_some() {
+                        ui.put(egui::Rect::from_center_size(boxed.center(), Vec2::splat(22.0)), egui::Spinner::new());
+                    }
+                    if self.info.player.is_some() {
+                        ui.add_space(6.0);
+                        self.info_controls(ui);
+                    }
+                    if let Some(err) = &self.info.player_error {
+                        ui.label(RichText::new(err).size(12.0).color(pal.crit));
                     }
                     if pickable {
                         if br.hovered() {
@@ -462,6 +516,19 @@ impl App {
                         {
                             self.info.compute_size(vec![e.path.clone()], &ctx);
                         }
+                        if !e.is_dir_like()
+                            && crate::widgets::btn(ui, &pal, Some("@eye"), tr("Preview"), crate::widgets::Btn::Normal, true, true)
+                                .on_hover_text(tr("Space"))
+                                .clicked()
+                        {
+                            act = Some(InfoAct::Preview(e.path.clone()));
+                        }
+                        if crate::widgets::btn(ui, &pal, Some("@external"), tr("Open"), crate::widgets::Btn::Normal, true, true).clicked() {
+                            act = Some(InfoAct::Open(e.path.clone()));
+                        }
+                        if editable(&e) && crate::widgets::btn(ui, &pal, Some("@rename"), tr("Edit"), crate::widgets::Btn::Normal, true, true).clicked() {
+                            act = Some(InfoAct::Edit(e.path.clone()));
+                        }
                         if crate::widgets::btn(ui, &pal, Some("@link"), tr("Copy path"), crate::widgets::Btn::Normal, true, true).clicked() {
                             crate::clip::copy_text(&ctx, crate::vfs::display(&e.path));
                             copied = true;
@@ -483,6 +550,21 @@ impl App {
                 });
             });
         self.info_width = resp.response.rect.width();
+        match act {
+            Some(InfoAct::Preview(p)) => {
+                self.info.player = None;
+                self.preview = Some(crate::preview::Preview::open(p, self.pal.dark, &ctx));
+            }
+            Some(InfoAct::Open(p)) => {
+                if self.pane().entries.iter().any(|e| e.path == p && e.is_dir_like()) {
+                    self.open_path(&p);
+                } else {
+                    self.open_previewed(p);
+                }
+            }
+            Some(InfoAct::Edit(p)) => self.edit_file(p),
+            None => {}
+        }
         if copied {
             self.toast(trf("Copied {} as text", &[&crate::app::plural(1, "path", "paths")]), false);
         }
@@ -598,6 +680,148 @@ impl App {
             Some(Err(())) => {
                 ui.label(RichText::new(tr("Different")).strong().color(pal.crit));
             }
+        }
+    }
+}
+
+/// The panel's buttons under the facts.
+enum InfoAct {
+    Preview(PathBuf),
+    Open(PathBuf),
+    Edit(PathBuf),
+}
+
+/// A file the editor opens: not a picture, a video, a song or an archive, not too big.
+fn editable(e: &Entry) -> bool {
+    e.kind == fsx::Kind::File
+        && e.size <= crate::editor::MAX_SIZE
+        && !crate::icons::is_image(&e.name)
+        && !crate::media::is_av(&fsx::ext(&e.name))
+        && crate::arcfs::format(&e.name).is_none()
+        && !crate::arcfs::inside(&e.path)
+}
+
+impl App {
+    /// The bigger picture and the player's address, when they come; the bigger picture asked
+    /// for once the panel is wider than the thumbnail.
+    fn media_poll(&mut self, e: &Entry, ctx: &egui::Context, width: f32) {
+        if let Some(rx) = &self.info.big_rx
+            && let Ok(img) = rx.try_recv()
+        {
+            self.info.big = img.map(|i| ctx.load_texture("info-big", i, egui::TextureOptions::LINEAR));
+            self.info.big_rx = None;
+        }
+        if let Some(rx) = &self.info.player_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            self.info.player_rx = None;
+            match r {
+                Ok(url) => self.start_player(&url, ctx),
+                Err(err) => self.info.player_error = Some(err),
+            }
+        }
+        let want = width * ctx.pixels_per_point() > 300.0;
+        if want
+            && !self.info.big_asked
+            && self.cfg.thumbnails
+            && crate::thumbs::can_thumb(&e.name)
+            && !crate::vfs::is_remote(&e.path)
+            && !crate::arcfs::inside(&e.path)
+        {
+            self.info.big_asked = true;
+            let (tx, rx) = channel();
+            let (p, c) = (e.path.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::thumbs::large(&p, 1024));
+                c.request_repaint();
+            });
+            self.info.big_rx = Some(rx);
+        }
+        if let Some(p) = &self.info.player {
+            p.drain();
+            if !p.paused() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+
+    /// ▶: a local file plays at once, a server's from the stream's address (on a thread).
+    fn info_play(&mut self, e: &Entry, ctx: &egui::Context) {
+        self.info.player_error = None;
+        if !crate::vfs::is_remote(&e.path) {
+            let url = e.path.to_string_lossy().into_owned();
+            self.start_player(&url, ctx);
+            return;
+        }
+        let (tx, rx) = channel();
+        let (p, c) = (e.path.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::stream::serve(&p).map_err(|e| crate::vfs::describe(&e)));
+            c.request_repaint();
+        });
+        self.info.player_rx = Some(rx);
+    }
+
+    fn start_player(&mut self, url: &str, ctx: &egui::Context) {
+        match crate::mpv::Player::open(url, ctx, 100.0) {
+            Some(p) => self.info.player = Some(p),
+            None => self.info.player_error = Some(tr("This file cannot be played").into()),
+        }
+    }
+
+    /// Under the picture: play/pause, the time, the seek bar, mute, stop.
+    fn info_controls(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let Some(p) = &self.info.player else { return };
+        let mut stop = false;
+        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), egui::Sense::hover());
+        let icon_btn = |ui: &mut egui::Ui, x: f32, glyph: &str, tip: &str, id: &str| -> bool {
+            let r = egui::Rect::from_center_size(egui::pos2(x, row.center().y), Vec2::splat(24.0));
+            let resp = ui.interact(r, ui.scope_id().with(id), egui::Sense::click()).on_hover_text(tip);
+            if resp.hovered() {
+                ui.painter().rect_filled(r, egui::CornerRadius::same(5), pal.surface3);
+            }
+            crate::widgets::glyph(ui.painter(), r.center(), 14.0, glyph, if resp.hovered() { pal.text } else { pal.muted });
+            resp.clicked()
+        };
+        let paused = p.paused() || p.at_end();
+        if icon_btn(ui, row.left() + 12.0, if paused { "@play" } else { "@pause" }, if paused { tr("Play") } else { tr("Pause") }, "info-pp") {
+            p.toggle_pause();
+        }
+        if icon_btn(ui, row.right() - 12.0, "@stop", tr("Stop"), "info-stop") {
+            stop = true;
+        }
+        let muted = p.muted();
+        if icon_btn(ui, row.right() - 38.0, if muted { "@mute" } else { "@volume" }, if muted { tr("Sound on") } else { tr("Mute") }, "info-mute") {
+            p.toggle_mute();
+        }
+        let font = crate::widgets::tnum(11.0);
+        let pos = self.info.seeking.unwrap_or_else(|| p.position());
+        let t = ui.painter().text(egui::pos2(row.left() + 30.0, row.center().y), egui::Align2::LEFT_CENTER, crate::preview::clock(pos), font, pal.muted);
+        if let Some(d) = p.duration() {
+            let r = egui::Rect::from_min_max(egui::pos2(t.right() + 10.0, row.top()), egui::pos2(row.right() - 56.0, row.bottom()));
+            if r.width() > 20.0 {
+                let (resp, at) = crate::preview::bar_in(ui, r, "info-seek", (pos / d) as f32, [pal.border_strong, pal.accent, pal.accent]);
+                if let Some(h) = resp.hover_pos() {
+                    let f = ((h.x - r.left()) / r.width()).clamp(0.0, 1.0);
+                    resp.clone().on_hover_text_at_pointer(format!("{} / {}", crate::preview::clock(f64::from(f) * d), crate::preview::clock(d)));
+                }
+                if let Some(f) = at {
+                    let to = f64::from(f) * d;
+                    if resp.drag_stopped() || resp.clicked() {
+                        p.seek_exact(to);
+                        self.info.seeking = None;
+                    } else {
+                        if self.info.seeking.is_none_or(|s| (s - to).abs() > 0.2) {
+                            p.seek_to(to);
+                        }
+                        self.info.seeking = Some(to);
+                    }
+                }
+            }
+        }
+        if stop {
+            self.info.player = None;
         }
     }
 }

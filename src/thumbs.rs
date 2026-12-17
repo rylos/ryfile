@@ -297,6 +297,36 @@ fn orientation(path: &Path) -> Option<u32> {
     v.as_u16().map(u32::from).or_else(|| v.as_u32())
 }
 
+/// A bigger picture of a local photo or video than the thumbnail (the info panel made wide),
+/// `px` on its longer side; not cached. A video's frame comes from ffmpegthumbnailer.
+pub fn large(path: &Path, px: u32) -> Option<ColorImage> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    if crate::icons::is_image(&name) {
+        let img = orient(decode_file(path, px)?, path);
+        let t = img.thumbnail(px, px).to_rgba8();
+        return Some(ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw()));
+    }
+    if !crate::icons::is_video(&name) || !crate::open::has("ffmpegthumbnailer") {
+        return None;
+    }
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let out = dir.join(format!("ryfile-frame-{}-{}.png", std::process::id(), md5_hex(&path.to_string_lossy())));
+    let ok = std::process::Command::new("ffmpegthumbnailer")
+        .arg("-i")
+        .arg(path)
+        .arg("-o")
+        .arg(&out)
+        .args(["-s", &px.to_string(), "-c", "png"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let img = if ok { load_png(&out) } else { None };
+    let _ = std::fs::remove_file(&out);
+    img
+}
+
 fn video_thumb(path: &Path, cached: &Path) -> Option<ColorImage> {
     if let Some(d) = cached.parent() {
         let _ = std::fs::create_dir_all(d);
