@@ -14,6 +14,7 @@ macro_rules! t {
     };
 }
 
+mod about;
 mod app;
 mod arcfs;
 mod archive;

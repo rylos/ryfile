@@ -1788,30 +1788,7 @@ impl App {
     }
 
     pub fn draw_settings(&mut self, ctx: &egui::Context) {
-        if self.about_open {
-            use crate::widgets::{self, Btn, Tone};
-            let pal = self.pal;
-            let mut close = false;
-            let modal = widgets::modal(ctx, egui::Id::unique("about"), &pal, 460.0, |ui| {
-                widgets::head(ui, &pal, "@info", &format!("ryfile {}", env!("CARGO_PKG_VERSION")), Tone::Accent);
-                widgets::body(ui, |ui| {
-                    widgets::para(ui, &pal, tr("A fast file manager for the Linux desktop, in pure Rust."));
-                    widgets::para(ui, &pal, tr("The desktop sibling of the rynas file manager."));
-                    ui.add_space(4.0);
-                    for url in ["https://github.com/rylos/ryfile", "https://github.com/rylos/rynas"] {
-                        if widgets::link(ui, &pal, url).clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                        }
-                    }
-                    ui.add_space(10.0);
-                    widgets::hint(ui, &pal, tr("AGPL-3.0-or-later · icons and colours from eza (MIT)"));
-                });
-                widgets::foot(ui, |_| {}, |ui| close = widgets::button(ui, &pal, tr("Close"), Btn::Primary).clicked());
-            });
-            if close || modal.should_close() {
-                self.about_open = false;
-            }
-        }
+        self.draw_about(ctx);
         self.draw_settings_window(ctx);
     }
 }
