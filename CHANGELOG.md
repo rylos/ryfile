@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.28 (2026-12-21)
 
 - About ryfile has the look of rynas's: the logo with the name and the version, the authors, and links with their icons to the project, the contributors, the issues and the license
 
