@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.27 (2026-12-21)
 
 - README rewritten, with new high-resolution screenshots.
 - Byte counts use the English thousands separator in English ("651,730 bytes").
