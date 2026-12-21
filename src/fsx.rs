@@ -369,11 +369,16 @@ pub fn human(bytes: u64) -> String {
 }
 
 pub fn human_count(n: u64) -> String {
+    group_digits(n, if crate::i18n::current() == crate::i18n::Lang::It { '.' } else { ',' })
+}
+
+/// `n` with its thousands apart: 651730 → "651,730" in English, "651.730" in Italian.
+fn group_digits(n: u64, sep: char) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push('.');
+            out.push(sep);
         }
         out.push(c);
     }
@@ -804,6 +809,13 @@ pub fn fuzzy_score(query: &str, name: &str) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thousands_follow_the_language() {
+        assert_eq!(super::group_digits(651_730, ','), "651,730");
+        assert_eq!(super::group_digits(1_234_567, '.'), "1.234.567");
+        assert_eq!(super::group_digits(999, ','), "999");
+    }
+
     use super::*;
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {

@@ -381,7 +381,8 @@ impl Player {
             ));
         }
         if let Some(v) = video {
-            out.push(("Video", v));
+            // ffmpeg's long name lists its aliases: "H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10"
+            out.push(("Video", v.split(" / ").next().unwrap_or(&v).to_string()));
         }
         if let (Some(w), Some(h)) = (get("video-params/w"), get("video-params/h")) {
             let mut t = format!("{w} × {h}");
@@ -416,7 +417,7 @@ impl Player {
             out.push(("Audio bitrate", rate(b)));
         }
         if let Some(f) = get("file-format") {
-            out.push(("Container", f));
+            out.push(("Container", container(&f, get("filename").as_deref().unwrap_or(""))));
         }
         let dropped = num("frame-drop-count").unwrap_or(0.0) + num("decoder-frame-drop-count").unwrap_or(0.0);
         if out.iter().any(|(k, _)| *k == "Video") {
@@ -652,5 +653,30 @@ impl Drop for Player {
             }
             (lib.terminate_destroy)(self.mpv.0);
         }
+    }
+}
+
+/// The container for people: ffmpeg names a demuxer by every format it reads
+/// ("mov,mp4,m4a,3gp,3g2,mj2"), so the file's own extension is picked when it is one of them.
+fn container(format: &str, file: &str) -> String {
+    let ext = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let mut parts = format.split(',');
+    if !ext.is_empty() && format.split(',').any(|p| p == ext) {
+        return ext.to_ascii_uppercase();
+    }
+    match parts.next().unwrap_or(format) {
+        "matroska" => "Matroska".into(),
+        p => p.to_ascii_uppercase(),
+    }
+}
+
+#[cfg(test)]
+mod container_tests {
+    #[test]
+    fn the_extension_names_the_container() {
+        assert_eq!(super::container("mov,mp4,m4a,3gp,3g2,mj2", "Fjord flight.mp4"), "MP4");
+        assert_eq!(super::container("matroska,webm", "film.mkv"), "Matroska");
+        assert_eq!(super::container("matroska,webm", "clip.webm"), "WEBM");
+        assert_eq!(super::container("mpegts", "a.ts"), "MPEGTS");
     }
 }

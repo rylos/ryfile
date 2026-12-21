@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- README rewritten, with new high-resolution screenshots.
+- Byte counts use the English thousands separator in English ("651,730 bytes").
+- The video details name the codec and the container shortly ("H.264", "MP4").
+- `mpv` is among the optional dependencies of the packages.
+
 ## 0.8.26 (2026-12-17)
 
 - The folder sync window no longer widens as the mouse moves over it (its two paths were a few pixels wider than the room they had)
