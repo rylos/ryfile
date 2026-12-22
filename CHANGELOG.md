@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.29 (2026-12-22)
 
 - The transfer window says what is going on: the operation and the name on top (a long name is cut in the middle and keeps its extension), then where it comes from and where it goes, each on its own line with its server
 - The time left and the time it ends are next to the percentage; the figures under the chart take one row
