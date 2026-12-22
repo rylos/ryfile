@@ -37,6 +37,8 @@ pub struct Uses {
     outs: BTreeSet<PathBuf>,
     /// it writes in this folder, under names not known yet
     into: Vec<PathBuf>,
+    /// the `outs` that are there already, on this computer: it writes over them
+    replaces: BTreeSet<PathBuf>,
 }
 
 /// A folder with its links followed, one that is not there yet (or its end) included.
@@ -101,10 +103,12 @@ impl Uses {
             (Some(d), Some(n)) if crate::vfs::split(p).is_none() => seen.entry(d.to_path_buf()).or_insert_with(|| real_dir(d)).join(n),
             _ => p.clone(),
         };
+        let outs: BTreeSet<PathBuf> = u.outs.iter().map(&mut real).collect();
         Uses {
             removes: u.removes,
             sources: u.sources.iter().map(&mut real).collect(),
-            outs: u.outs.iter().map(&mut real).collect(),
+            replaces: outs.iter().filter(|o| crate::vfs::split(o).is_none() && std::fs::symlink_metadata(o).is_ok()).cloned().collect(),
+            outs,
             into: u.into.iter().map(|d| if crate::vfs::split(d).is_none() { real_dir(d) } else { d.clone() }).collect(),
         }
     }
@@ -120,6 +124,7 @@ impl Uses {
             || before.removes && (meet(&self.outs, &before.sources) || into(&self.into, &before.sources))
             // over what it reads; something new beside it does no harm
             || self.outs.iter().any(|o| holds(o, &before.sources))
+            || meet(&self.replaces, &before.sources)
     }
 }
 
@@ -185,6 +190,7 @@ impl Queue {
             w.uses.sources.extend(uses.sources);
             w.uses.outs.extend(uses.outs);
             w.uses.into.extend(uses.into);
+            w.uses.replaces.extend(uses.replaces);
             for i in at..s.waiting.len() {
                 let w = &s.waiting[i].uses;
                 let more: Vec<u64> = if i == at {
@@ -486,6 +492,21 @@ mod tests {
         drop(two);
         assert!(q.turn(3, &go, || {}).is_some());
         drop(one);
+    }
+
+    /// A folder is being copied: what is new may come into it, what is there is replaced
+    /// only after.
+    #[test]
+    fn a_file_being_read_is_not_replaced() {
+        let t = std::env::temp_dir().join(format!("ryfile-qover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("down")).unwrap();
+        std::fs::write(t.join("down/old"), b"x").unwrap();
+        let down = t.join("down").to_string_lossy().into_owned();
+        let backup = Uses::real(&spec(Op::Copy, &down, "/usb"), None);
+        assert!(Uses::real(&spec(Op::Copy, "/b/old", &down), None).needs(&backup));
+        assert!(!Uses::real(&spec(Op::Copy, "/b/new", &down), None).needs(&backup));
+        std::fs::remove_dir_all(&t).unwrap();
     }
 
     /// The second copies through a link what the first writes; it is seen whichever of the two

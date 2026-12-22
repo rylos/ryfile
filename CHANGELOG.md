@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A transfer waits for the ones before it that are still writing, moving or removing what it uses, whatever the disks and also through links: a copy of a copy is never taken halfway. "Start now" and dragging do not put it before them
+- A transfer waits for the ones before it that are still writing, moving or removing what it uses, whatever the disks and also through links: a copy of a copy is never taken halfway, and a file is not replaced while another transfer reads it. "Start now" and dragging do not put it before them
 - A server is the same by name and by address, and a btrfs on several disks counts them all
 - "Try again" on a move says which originals stay and why (changed since, or their copy is gone); it no longer leaves any behind on file systems with rounded dates or past 20,000 files
 - Cancelling a transfer and its queue stops what waits first, so that nothing starts in between
