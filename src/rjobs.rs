@@ -234,8 +234,12 @@ struct LocalReader {
 
 impl LocalReader {
     fn open(p: &Path) -> io::Result<Self> {
-        let f = std::fs::File::open(p)?;
+        // a pipe would keep the open waiting for its other end, for good
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(p)?;
         let m = f.metadata()?;
+        if !m.is_file() {
+            return Err(io::Error::other(tr("Special files (devices, sockets, pipes) are not copied")));
+        }
         Ok(LocalReader { len: m.len(), mtime: m.mtime(), f })
     }
 }
@@ -322,8 +326,8 @@ pub(super) fn measure(job: &super::Job) {
 }
 
 /// The end of a second try of a move: with everything arrived, the originals copied by the
-/// first try go, each only if its copy is there with the same size and date, then the folders
-/// left empty.
+/// first try go, each only if it is still what was copied and its copy is there; then the
+/// folders left empty. What stays is said.
 pub(super) fn finish_move(cx: &mut Ctx) {
     let Some(retry) = cx.job.retry.as_ref() else { return };
     {
@@ -333,17 +337,29 @@ pub(super) fn finish_move(cx: &mut Ctx) {
         }
     }
     let mut sides = Sides { fss: HashMap::new() };
-    if retry.copied.iter().flat_map(|(a, b)| [a, b]).chain(&retry.roots).any(|p| sides.ready(p).is_err()) {
-        return;
+    for p in retry.copied.iter().flat_map(|c| [&c.src, &c.dst]).chain(&retry.roots) {
+        if let Err(e) = sides.ready(p) {
+            cx.error(p, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
+            return;
+        }
     }
     cx.step(Step::Remove);
-    for (src, dst) in &retry.copied {
-        if let (Some(a), Some(b)) = (sides.seen(src), sides.seen(dst))
-            && !a.dir
-            && a == b
-            && let Err(e) = sides.remove(src, false)
-        {
-            cx.error(src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
+    for c in &retry.copied {
+        if cx.checkpoint(0).is_err() {
+            return;
+        }
+        // a link by itself or by what it leads to, as the first try saw it
+        let now = |p: &Path| [sides.seen(p), sides.meta(p).ok().map(|m| super::Seen { size: m.size, mtime: m.mtime, dir: m.dir })];
+        let src = now(&c.src);
+        if src[0].is_none() {
+            continue;
+        }
+        if !src.contains(&Some(c.was)) {
+            cx.error(&c.src, tr("Changed since it was copied: the original stays").into());
+        } else if !now(&c.dst).into_iter().flatten().any(|d| !d.dir && d.size == c.was.size) {
+            cx.error(&c.src, tr("Its copy is no longer there: the original stays").into());
+        } else if let Err(e) = sides.remove(&c.src, false) {
+            cx.error(&c.src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
         }
     }
     for r in &retry.roots {
@@ -496,12 +512,14 @@ pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, mov
         if moving && same_server(src, &target) && move_on_server(cx, &mut sides, src, &target, sm)? {
             continue;
         }
+        let mark = cx.copied();
         let ok = copy_tree(cx, &mut sides, src, &target, sm, true)?;
         if moving && ok {
             cx.step(Step::Remove);
             let r = if sm.dir { sides.remove_tree(src) } else { sides.remove(src, false) };
-            if let Err(e) = r {
-                cx.error(src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
+            match r {
+                Ok(()) => cx.gone(mark),
+                Err(e) => cx.error(src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)])),
             }
         }
     }
@@ -685,6 +703,9 @@ fn skip_tree(cx: &mut Ctx, sides: &Sides, p: &Path, m: Meta) {
 fn copy_tree(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, top: bool) -> R<bool> {
     let Some(before) = cx.enter(src, sm.dir, sm.size) else { return Ok(false) };
     let ok = copy_item(cx, sides, src, dst, sm, top)?;
+    if ok {
+        cx.note_copied(src, super::Seen { size: sm.size, mtime: sm.mtime, dir: sm.dir });
+    }
     cx.leave(src, dst, sm.dir, ok, before);
     Ok(ok)
 }
@@ -756,6 +777,7 @@ fn copy_item(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, 
         },
         None => dst.to_path_buf(),
     };
+    cx.landed.clone_from(&target);
     let ok = copy_file(cx, sides, src, &target, sm)?;
     if ok && top && !(existed_before.is_some() && target == dst) {
         cx.p().created.push(target);

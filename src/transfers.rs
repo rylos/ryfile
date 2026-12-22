@@ -63,7 +63,7 @@ pub struct Shown {
 }
 
 impl Shown {
-    fn of(p: &Progress, st: &Stats, counts: Option<(u64, u64)>, key: String, at: f64) -> Shown {
+    fn of(p: &Progress, st: &Stats, counts: Option<(u64, u64)>, failed: u64, key: String, at: f64) -> Shown {
         let finished = p.status.finished();
         let scanning = p.status == Status::Scanning;
         let running = xferchart::running(p);
@@ -91,8 +91,10 @@ impl Shown {
         if st.verify && st.by_bytes {
             notes.push(trf("{} of {} verified", &[&fsx::human(p.verify_bytes), &fsx::human(p.total_bytes.saturating_sub(p.verify_skip))]));
         }
-        if p.skipped > 0 {
-            notes.push(trf("{} skipped", &[&fsx::human_count(p.skipped)]));
+        // what failed is told apart
+        let skipped = p.skipped.saturating_sub(failed);
+        if skipped > 0 {
+            notes.push(trf("{} skipped", &[&fsx::human_count(skipped)]));
         }
         let left = match p.finished.filter(|_| finished) {
             Some(f) => trf("ended at {}", &[&clock_in(-(f.elapsed().as_secs_f64() * 1000.0))]),
@@ -285,7 +287,11 @@ impl App {
         let wall = ctx.input(|i| i.time) * 1000.0;
         let view = &mut self.job_view;
         if view.shown.as_ref().is_none_or(|s| s.key != key || s.sample != last_sample(&p) || wall - s.at >= TEXTS_AT_LEAST) {
-            view.shown = Some(Shown::of(&p, &st, job.files.lock().unwrap().counts(), key, wall));
+            let (counts, failed) = {
+                let f = job.files.lock().unwrap();
+                (f.counts(), f.tally().2)
+            };
+            view.shown = Some(Shown::of(&p, &st, counts, failed, key, wall));
         }
         let shown = view.shown.clone().unwrap_or_default();
         let mut close = false;
@@ -482,16 +488,20 @@ impl App {
                                         });
                                     });
                                     ui.add_space(4.0);
-                                    egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                                        for (path, e) in &p.errors {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(path.display().to_string()).size(12.0).family(egui::FontFamily::Monospace).color(pal.text),
-                                                )
-                                                .truncate(),
-                                            );
-                                            ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.crit)).wrap());
-                                            ui.add_space(3.0);
+                                    // two lines each, only the ones in sight: there may be thousands
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    egui::ScrollArea::vertical().max_height(140.0).show_rows(ui, 35.0, p.errors.len(), |ui, range| {
+                                        for (path, e) in &p.errors[range] {
+                                            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 35.0), egui::Sense::hover());
+                                            let path = crate::vfs::display(path);
+                                            let g = cut_line(ui, &path, FontId::monospace(12.0), pal.text, r.width(), 0.6);
+                                            ui.painter().galley(r.min, g, pal.text);
+                                            let g = cut_line(ui, e, FontId::proportional(12.0), pal.crit, r.width(), 0.0);
+                                            ui.painter().galley(r.min + Vec2::new(0.0, 16.0), g, pal.crit);
+                                            resp.on_hover_ui(|ui| {
+                                                ui.label(path);
+                                                ui.colored_label(pal.crit, e);
+                                            });
                                         }
                                     });
                                 });
@@ -615,7 +625,8 @@ impl App {
                                     }
                                 }
                                 if p.status == Status::Queued {
-                                    if widgets::btn(ui, &pal, Some("@play"), tr("Start now"), widgets::Btn::Normal, true, true).clicked() {
+                                    if widgets::btn(ui, &pal, Some("@play"), tr("Start now"), widgets::Btn::Normal, !self.jobs.queue.bound(id), true).clicked()
+                                    {
                                         self.jobs.queue.start_now(id);
                                     }
                                 } else if p.paused {
@@ -674,7 +685,7 @@ impl App {
             }
         }
         if cancel_all {
-            self.jobs.jobs.iter().filter(|j| j.id == id || j.prog.lock().unwrap().status == Status::Queued).for_each(|j| j.cancel());
+            self.jobs.cancel_all(id);
         }
         match queue_act {
             QueueAct::None => {}

@@ -1,13 +1,13 @@
 //! Transfers and other long operations, each on its own thread: copy and move with a
 //! reflink first (instant on btrfs, xfs and bcachefs), then copy_file_range; pause,
 //! speed limit, conflicts, optional xxh3 verification; trash, delete, compress, extract.
-//! Two jobs run at a time, the others wait in the queue.
+//! Jobs that use the same disk or server wait for each other (jobqueue.rs).
 
 use crate::config::Conflict;
 use crate::egui;
 use crate::fsx;
 use crate::i18n::{tr, trf};
-use crate::joblist::{FileState, Files, Retry};
+use crate::joblist::{Copied, FileState, Files, Retry};
 use crate::jobqueue::Queue;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -368,7 +368,7 @@ impl Manager {
             if retry.roots.is_empty() {
                 retry.roots = old.spec.sources.clone();
             }
-            retry.copied.extend(files.rows.iter().filter(|r| r.state == FileState::Done).filter_map(|r| Some((r.path.clone(), r.dst.clone()?))));
+            retry.copied.extend(files.copied.iter().cloned());
         }
         let unattended = old.unattended.load(Ordering::Relaxed);
         Some(self.launch(spec, old.limit.load(Ordering::Relaxed), None, Some(retry), unattended))
@@ -406,13 +406,13 @@ impl Manager {
         });
         self.next += 1;
         self.jobs.push(job.clone());
-        self.queue.add(job.id, &job.spec);
+        self.queue.add(job.id, &job.spec, job.retry.as_ref().map(|r| &r.pairs));
         let queue = self.queue.clone();
         let j = job.clone();
         std::thread::Builder::new()
             .name(format!("ryfile-job-{}", j.id))
             .spawn(move || {
-                queue.set_keys(j.id, crate::jobqueue::keys(&j.spec));
+                queue.set_keys(j.id, crate::jobqueue::keys(&j.spec), crate::jobqueue::Uses::real(&j.spec, j.retry.as_ref().map(|r| &r.pairs)));
                 let held = || {
                     // how much it is, for the list of what waits
                     let j = j.clone();
@@ -430,6 +430,14 @@ impl Manager {
             })
             .expect("job thread");
         job
+    }
+
+    /// Cancels job `id` and all that wait. Those first: with the running one gone, one of
+    /// them could start before its own turn to be cancelled.
+    pub fn cancel_all(&self, id: u64) {
+        let (waiting, running): (Vec<_>, Vec<_>) = self.jobs.iter().partition(|j| j.prog.lock().unwrap().status == Status::Queued);
+        waiting.iter().for_each(|j| j.cancel());
+        running.iter().filter(|j| j.id == id).for_each(|j| j.cancel());
     }
 
     pub fn clear_finished(&mut self) {
@@ -468,6 +476,8 @@ struct Ctx<'a> {
     window_bytes: u64,
     /// the last item was skipped because its name was there, without asking
     exists: bool,
+    /// where the last file went: another name than asked when both were kept
+    landed: PathBuf,
 }
 
 /// How things stood before an item, to tell afterwards what it has come to.
@@ -615,11 +625,27 @@ impl Ctx<'_> {
         if !dir {
             if let Some(r) = f.set(src, state) {
                 r.error = error;
-                r.dst = ok.then(|| dst.to_path_buf());
             }
         } else if !ok && (state != FileState::Failed || deepest) {
             f.set_below(src, state);
         }
+    }
+
+    /// Notes a file that has been copied by a move, its original still there.
+    fn note_copied(&self, src: &Path, was: Seen) {
+        if self.job.spec.op == Op::Move && !was.dir {
+            self.job.files.lock().unwrap().copied.push(Copied { src: src.to_path_buf(), dst: self.landed.clone(), was });
+        }
+    }
+
+    /// How many files of a move still have their original; [`Ctx::gone`] goes back to it once
+    /// those after it have lost theirs.
+    fn copied(&self) -> usize {
+        self.job.files.lock().unwrap().copied.len()
+    }
+
+    fn gone(&self, mark: usize) {
+        self.job.files.lock().unwrap().copied.truncate(mark);
     }
 
     fn step(&mut self, s: Step) {
@@ -831,6 +857,7 @@ fn run(job: &Job) {
         window_start: Instant::now(),
         window_bytes: 0,
         exists: false,
+        landed: PathBuf::new(),
     };
     // the first sample, where the job starts
     cx.sample(true);
@@ -983,11 +1010,12 @@ fn transfer(cx: &mut Ctx) -> R<()> {
             move_rename(cx, src, &target, &sm)?;
             continue;
         }
+        let mark = cx.copied();
         let ok = copy_tree(cx, src, &target, &sm, true)?;
         if moving && ok {
             cx.step(Step::Remove);
             match crate::trash::remove_tree(src) {
-                Ok(()) => {}
+                Ok(()) => cx.gone(mark),
                 Err(e) => cx.error(src, trf("Copied, but the original could not be removed: {}", &[&fsx::describe(&e)])),
             }
         }
@@ -1136,6 +1164,9 @@ fn copy_tree(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
     let dir = sm.is_dir();
     let Some(before) = cx.enter(src, dir, if sm.is_file() { sm.len() } else { 0 }) else { return Ok(false) };
     let ok = copy_item(cx, src, dst, sm, top)?;
+    if ok {
+        cx.note_copied(src, Seen { size: sm.len(), mtime: sm.mtime(), dir });
+    }
     cx.leave(src, dst, dir, ok, before);
     Ok(ok)
 }
@@ -1215,6 +1246,7 @@ fn copy_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
         },
         Err(_) => dst.to_path_buf(),
     };
+    cx.landed.clone_from(&target);
     if ft.is_symlink() {
         let link = match fs::read_link(src) {
             Ok(l) => l,
@@ -2294,12 +2326,173 @@ mod tests {
             if changed {
                 fs::write(a.join("d/ok"), b"newer text").unwrap();
             }
-            assert_eq!(wait(&m.retry_failed(j.id).unwrap()).status, Status::Done);
+            let p = wait(&m.retry_failed(j.id).unwrap());
+            // what stays is said
+            assert_eq!(p.errors.iter().map(|e| e.0.clone()).collect::<Vec<_>>(), if changed { vec![a.join("d/ok")] } else { vec![] });
             assert_eq!(fs::read(b.join("d/p")).unwrap(), b"now");
             assert_eq!(a.join("d").exists(), changed);
             assert_eq!(a.join("d/ok").exists(), changed);
         }
         let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    /// A copy, and a copy of that copy to another file system started before the first has
+    /// ended: the second waits and takes all of it. Then the trash of it waits too.
+    #[test]
+    fn a_copy_of_a_copy_is_whole() {
+        let id = std::process::id();
+        let (a, b) = (std::env::temp_dir().join(format!("ryfile-chain-{id}")), PathBuf::from(format!("/dev/shm/ryfile-chain-{id}")));
+        if !fsx::writable(Path::new("/dev/shm")) {
+            return;
+        }
+        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+        for d in [a.join("src/d"), a.join("mid"), b.clone()] {
+            fs::create_dir_all(d).unwrap();
+        }
+        for i in 0..8 {
+            fs::write(b.join(format!("s{i}")), vec![i as u8; 200_000]).unwrap();
+        }
+        let sources: Vec<PathBuf> = (0..8).map(|i| b.join(format!("s{i}"))).collect();
+        fs::create_dir_all(b.join("end")).unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        let spec = |op, sources, dest: PathBuf| Spec { op, sources, dest, verify: false, policy: Conflict::Ask };
+        // slow enough to be caught halfway
+        let one = m.start(spec(Op::Copy, sources, a.join("mid")), 4_000_000);
+        let two = m.start(spec(Op::Copy, vec![a.join("mid")], b.join("end")), 0);
+        let three = m.start(spec(Op::Delete, vec![a.join("mid")], PathBuf::new()), 0);
+        assert!(m.queue.bound(two.id) && m.queue.bound(three.id));
+        for j in [&one, &two, &three] {
+            assert_eq!(wait(j).status, Status::Done);
+        }
+        for i in 0..8 {
+            assert_eq!(fs::read(b.join(format!("end/mid/s{i}"))).unwrap(), vec![i as u8; 200_000]);
+        }
+        assert!(!a.join("mid").exists());
+        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    /// The times with 20,000 files (and as many errors), of the copy and of the window:
+    /// `cargo test --release bench_many_files -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_many_files() {
+        const N: usize = 25_000;
+        let base = std::env::temp_dir().join(format!("ryfile-many-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("dst")).unwrap();
+        for d in 0..50 {
+            fs::create_dir_all(base.join(format!("src/{d}"))).unwrap();
+            for i in 0..N / 50 {
+                fs::write(base.join(format!("src/{d}/{i}")), b"x").unwrap();
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::setup_fonts(&ctx);
+        let mut m = Manager::new(ctx.clone());
+        let t = Instant::now();
+        let j = m.start(Spec { op: Op::Copy, sources: vec![base.join("src")], dest: base.join("dst"), verify: false, policy: Conflict::Ask }, 0);
+        let mut worst = Duration::ZERO;
+        let mut frames = 0;
+        let frame = |j: &Job| {
+            let t = Instant::now();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                crate::xferlist::files(ui, &crate::theme::DARK, j, &mut true, &mut None, 200.0);
+            });
+            out.textures_delta.clear();
+            let _ = (j.snapshot(), j.files.lock().unwrap().counts());
+            t.elapsed()
+        };
+        while !j.snapshot().status.finished() {
+            worst = worst.max(frame(&j));
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        println!("copy of {N} files: {:?}, {frames} frames, the slowest {worst:?}", t.elapsed());
+        let (rows, more) = {
+            let f = j.files.lock().unwrap();
+            (f.rows.len(), f.more)
+        };
+        println!("rows {rows}, over the list {more}");
+        j.prog.lock().unwrap().errors = (0..N).map(|i| (base.join(i.to_string()), "no".to_string())).collect();
+        println!("a frame with {N} errors: {:?}", frame(&j));
+        let t = Instant::now();
+        let sources: Vec<PathBuf> = (0..N).map(|i| base.join(format!("src/0/{i}"))).collect();
+        let q = Queue::default();
+        for k in 0..4 {
+            q.add(k, &Spec { op: Op::Move, sources: sources.clone(), dest: base.join(k.to_string()), verify: false, policy: Conflict::Ask }, None);
+        }
+        println!("4 jobs of {N} items in the queue: {:?}", t.elapsed());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A move to a server and one from it, each with a file that cannot be read at first; the
+    /// second try ends them. RYFILE_TEST_CONN and RYFILE_TEST_DIR as for the round trip;
+    /// RYFILE_TEST_LOCAL is the same folder seen from this computer. RYFILE_TEST_HOST (kind
+    /// host port user password) makes the connection first.
+    #[test]
+    #[ignore]
+    fn remote_second_try() {
+        let var = |n: &str| std::env::var(n).unwrap_or_default();
+        let (name, dir, local) = (var("RYFILE_TEST_CONN"), var("RYFILE_TEST_DIR"), PathBuf::from(var("RYFILE_TEST_LOCAL")));
+        if let [kind, host, port, user, password] = var("RYFILE_TEST_HOST").split(' ').collect::<Vec<_>>()[..] {
+            let kind = if kind == "smb" { crate::conns::Kind::Smb } else { crate::conns::Kind::Sftp };
+            let c = crate::conns::Conn {
+                id: crate::conns::new_id(),
+                name: name.clone(),
+                kind,
+                host: host.into(),
+                port: port.parse().unwrap(),
+                user: user.into(),
+                auth: "auto".into(),
+                password: password.into(),
+                ..Default::default()
+            };
+            crate::vfs::set_connections(vec![c]).unwrap();
+        }
+        let c = crate::vfs::connections().into_iter().find(|c| c.name == name).expect("no such connection");
+        let parts: Vec<String> = dir.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
+        let there = crate::conns::join(&c.id, &parts);
+        let here = std::env::temp_dir().join(format!("ryfile-2nd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&here);
+        let lock = |p: &Path, on: bool| fs::set_permissions(p, fs::Permissions::from_mode(if on { 0 } else { 0o644 })).unwrap();
+        let fill = |d: &Path| {
+            fs::create_dir_all(d.join("t/sub/deep")).unwrap();
+            for (n, len) in [("t/a", 10), ("t/sub/b", 300_000), ("t/sub/deep/bad", 70_000), ("t/z", 0)] {
+                fs::write(d.join(n), vec![7; len]).unwrap();
+            }
+        };
+        let full = |d: &Path| {
+            [("t/a", 10), ("t/sub/b", 300_000), ("t/sub/deep/bad", 70_000), ("t/z", 0)]
+                .iter()
+                .all(|(n, len)| fs::read(d.join(n)).is_ok_and(|b| b == vec![7; *len]))
+        };
+        let mut m = Manager::new(egui::Context::default());
+        for (from, to, from_seen, to_seen) in [
+            (here.join("up"), there.join("in"), here.join("up"), local.join("in")),
+            (there.join("out"), here.join("down"), local.join("out"), here.join("down")),
+        ] {
+            fill(&from_seen);
+            fs::create_dir_all(&to_seen).unwrap();
+            lock(&from_seen.join("t/sub/deep/bad"), true);
+            let j = m.start(Spec { op: Op::Move, sources: vec![from.join("t")], dest: to.clone(), verify: false, policy: Conflict::Ask }, 0);
+            let p = wait(&j);
+            assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+            assert_eq!(j.files.lock().unwrap().failed, [(from.join("t/sub/deep/bad"), to.join("t/sub/deep/bad"))]);
+            assert!(from_seen.join("t/a").exists(), "nothing goes yet");
+            lock(&from_seen.join("t/sub/deep/bad"), false);
+            let j = m.retry_failed(j.id).unwrap();
+            let p = wait(&j);
+            assert_eq!((p.status, p.total_files), (Status::Done, 1), "{:?}", p.errors);
+            assert!(full(&to_seen), "all there");
+            assert!(!from_seen.join("t").exists(), "the originals are gone");
+            println!("{} -> {}: ok", crate::vfs::display(&from), crate::vfs::display(&to));
+        }
+        // a pipe to a server is an error, not a wait without end
+        let pipe = here.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![pipe], dest: there.join("in"), verify: false, policy: Conflict::Ask }, 0));
+        assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+        fs::remove_dir_all(&here).unwrap();
     }
 
     /// The first file asks; meanwhile the third is taken out; with "no questions" turned on

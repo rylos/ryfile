@@ -295,7 +295,7 @@ pub fn queue(ui: &mut egui::Ui, pal: &Palette, jobs: &Manager, this: &Job, rate:
                 if t.clicked() {
                     act = QueueAct::Open(j.id);
                 }
-                if row_button(ui, pal, id.with(("start", j.id)), start, "@play", tr("Start now"), true) {
+                if !jobs.queue.bound(j.id) && row_button(ui, pal, id.with(("start", j.id)), start, "@play", tr("Start now"), true) {
                     act = QueueAct::Start(j.id);
                 }
                 if row_button(ui, pal, id.with(("cancel", j.id)), cancel, "@close", tr("Remove from the queue"), true) {
@@ -379,7 +379,7 @@ mod tests {
         m.queue.move_to(id, to);
         assert_eq!(order(&m), [ids[2], ids[0], ids[1]]);
 
-        m.jobs.iter().for_each(|j| j.cancel());
+        m.cancel_all(first.id);
         while m.jobs.iter().any(|j| !j.snapshot().status.finished()) {
             std::thread::sleep(Duration::from_millis(5));
         }

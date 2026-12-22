@@ -622,6 +622,8 @@ pub static IT: &[(&str, &str)] = &[
     ("Remove from the queue", "Togli dalla coda"),
     ("Error", "Errore"),
     ("Try again", "Riprova"),
+    ("Changed since it was copied: the original stays", "Cambiato dopo la copia: l'originale resta"),
+    ("Its copy is no longer there: the original stays", "La copia non c'è più: l'originale resta"),
     ("Export", "Esporta"),
     ("Save the list of the errors in the downloads", "Salva l'elenco degli errori negli Scaricati"),
     ("Other transfers are waiting: {}. Cancel them too?", "Altri trasferimenti in coda: {}. Annullo anche quelli?"),
