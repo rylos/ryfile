@@ -30,6 +30,63 @@ pub fn names(spec: &Spec) -> String {
     v.join(", ")
 }
 
+/// A job in a few words, for a row of the queue: the name, or how many items.
+pub fn what(spec: &Spec) -> String {
+    let what = if spec.sources.len() == 1 { names(spec) } else { plural(spec.sources.len(), "item", "items") };
+    match &spec.op {
+        // most of them are copies: only the others say what they are
+        Op::Copy | Op::Move | Op::Sync { .. } => what,
+        _ => title(spec).replacen(&plural(spec.sources.len(), "item", "items"), &what, 1),
+    }
+}
+
+/// An end in a few words: the server and the last folder.
+pub fn short_place(p: &Place) -> String {
+    let last = p.path.rsplit('/').find(|x| !x.is_empty()).unwrap_or(&p.path);
+    match &p.server {
+        Some(s) => format!("{} › {last}", s.rsplit_once(" (").map_or(s.as_str(), |x| x.0)),
+        None => last.to_owned(),
+    }
+}
+
+/// A time that is only an estimate, without seconds past the first minute.
+pub fn rough(ms: f64) -> String {
+    let min = (ms / 60_000.0).round() as u64;
+    match min {
+        0 => crate::xferchart::duration(ms),
+        1..=59 => trf("{} min", &[&min]),
+        _ => trf("{} h {} min", &[&(min / 60), &format!("{:02}", min % 60)]),
+    }
+}
+
+/// The errors as a list to keep: a text to read, or a table (CSV).
+pub fn errors_text(p: &Progress, csv: bool) -> String {
+    let mut out = String::new();
+    if csv {
+        out.push_str(&format!("{},{}\r\n", tr("Path"), tr("Error")));
+    }
+    for (path, e) in &p.errors {
+        let path = crate::vfs::display(path);
+        if csv {
+            let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+            out.push_str(&format!("{},{}\r\n", q(&path), q(e)));
+        } else {
+            out.push_str(&format!("{path}\n    {e}\n"));
+        }
+    }
+    out
+}
+
+/// Writes the errors in the downloads folder, under a name of its own.
+pub fn export_errors(p: &Progress, csv: bool) -> std::io::Result<std::path::PathBuf> {
+    let dir = crate::config::user_dirs().into_iter().map(|d| d.1).find(|d| d.ends_with("Downloads") || d.ends_with("Scaricati")).unwrap_or_else(fsx::home);
+    let t = fsx::local_time(fsx::now());
+    let name = format!("ryfile-{}-{:04}-{:02}-{:02}.{}", tr("errors"), t.year, t.month, t.day, if csv { "csv" } else { "txt" });
+    let path = fsx::unique_name(&dir, &name);
+    std::fs::write(&path, errors_text(p, csv))?;
+    Ok(path)
+}
+
 /// An end of the transfer.
 pub struct Place {
     /// the server with its protocol ("docker (SFTP)"), none on this computer
@@ -198,6 +255,13 @@ mod tests {
         assert_eq!(cut_middle("abcdefghijklmnop.mkv", 0.5, fits), "abcde…p.mkv");
         assert_eq!(cut_middle("àèìòùàèìòùàèìòù", 0.0, fits), "àèìòùàèìòù…");
         assert_eq!(cut_middle("anything at all", 0.5, |_| false), "…");
+    }
+
+    #[test]
+    fn the_errors_as_a_table_keep_their_commas_and_quotes() {
+        let p = Progress { errors: vec![("/a/x, \"y\".mkv".into(), "no, really".into())], ..Default::default() };
+        assert!(errors_text(&p, true).ends_with("\"/a/x, \"\"y\"\".mkv\",\"no, really\"\r\n"));
+        assert_eq!(errors_text(&p, false), "/a/x, \"y\".mkv\n    no, really\n");
     }
 
     #[test]

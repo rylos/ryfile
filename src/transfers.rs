@@ -8,6 +8,7 @@ use crate::i18n::{mark, tr, trf};
 use crate::jobs::{Answer, Job, Progress, Status};
 use crate::widgets;
 use crate::xferchart::{self, Pt, Stats, duration, speed};
+use crate::xferlist::QueueAct;
 use crate::xfertext;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -62,7 +63,7 @@ pub struct Shown {
 }
 
 impl Shown {
-    fn of(p: &Progress, st: &Stats, key: String, at: f64) -> Shown {
+    fn of(p: &Progress, st: &Stats, counts: Option<(u64, u64)>, key: String, at: f64) -> Shown {
         let finished = p.status.finished();
         let scanning = p.status == Status::Scanning;
         let running = xferchart::running(p);
@@ -71,13 +72,15 @@ impl Shown {
         } else {
             (fsx::human_count(p.done_files), trf("of {}", &[&fsx::human_count(p.total_files)]))
         };
+        // the files alone when they are listed, else folders too
+        let files_done = counts.unwrap_or((p.done_files, p.total_files));
         let files = if scanning {
             trf("Scanning: {} files, {} found…", &[&fsx::human_count(p.total_files), &fsx::human(p.total_bytes)])
-        } else if st.by_bytes && p.total_files <= 1 {
+        } else if st.by_bytes && files_done.1 <= 1 {
             // one file: the data say it all
             String::new()
         } else if st.by_bytes {
-            trf("{} of {} files", &[&fsx::human_count(p.done_files), &fsx::human_count(p.total_files)])
+            trf("{} of {} files", &[&fsx::human_count(files_done.0), &fsx::human_count(files_done.1)])
         } else {
             trf("{} items", &[&fsx::human_count(p.total_files)])
         };
@@ -146,6 +149,12 @@ pub struct JobView {
     close_at_end: Option<bool>,
     /// the window was open while the job was running: only then may it close by itself
     saw_running: bool,
+    /// the list of the files is open, the one it last scrolled to; the queue is closed
+    files_open: bool,
+    files_at: Option<usize>,
+    queue_closed: bool,
+    /// Cancel was clicked with other jobs waiting: which ones, it asks
+    ask_cancel: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -276,11 +285,15 @@ impl App {
         let wall = ctx.input(|i| i.time) * 1000.0;
         let view = &mut self.job_view;
         if view.shown.as_ref().is_none_or(|s| s.key != key || s.sample != last_sample(&p) || wall - s.at >= TEXTS_AT_LEAST) {
-            view.shown = Some(Shown::of(&p, &st, key, wall));
+            view.shown = Some(Shown::of(&p, &st, job.files.lock().unwrap().counts(), key, wall));
         }
         let shown = view.shown.clone().unwrap_or_default();
         let mut close = false;
         let mut retry: Option<String> = None;
+        let mut again = false;
+        let mut export: Option<bool> = None;
+        let mut cancel_all = false;
+        let mut queue_act = QueueAct::None;
         let mut axis_time = self.cfg.xfer_axis_time;
         let frame = widgets::dlg_frame(&pal).corner_radius(CornerRadius::same(14));
         egui::Window::new(&job.title)
@@ -292,205 +305,289 @@ impl App {
             .fixed_size([520.0, 0.0])
             .frame(frame)
             .show(ctx, |ui| {
+                // what is left of a low window, for the lists
+                let room = ctx.content_rect().height() - 520.0;
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 // the head (`.xf-head`): the operation's tile, the title (cut short) and its
                 // state, the route; the close button keeps its own place on the right
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 0 }).show(ui, |ui| {
                     close = head(ui, &pal, &job, &p);
                 });
-                egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 0 }).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    // the percentage, big, the data and items on the right (`.xf-pct`)
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.label(RichText::new(&shown.pct).font(widgets::tnum_bold(22.0)).color(pal.text));
-                        ui.label(RichText::new("%").font(widgets::bold(12.0)).color(pal.muted));
-                        if !shown.left.is_empty() {
-                            ui.add_space(10.0);
-                            ui.label(RichText::new(&shown.left).font(widgets::tnum_bold(12.5)).color(if finished { pal.muted } else { pal.accent }));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                            ui.vertical(|ui| {
-                                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                                    let mut job = egui::text::LayoutJob::default();
-                                    job.append(&shown.done, 0.0, egui::TextFormat { font_id: widgets::tnum_bold(12.5), color: pal.text, ..Default::default() });
-                                    job.append(&shown.of_total, 4.0, egui::TextFormat { font_id: widgets::tnum(12.5), color: pal.muted, ..Default::default() });
-                                    ui.label(job);
-                                    if !shown.files.is_empty() {
-                                        ui.label(RichText::new(&shown.files).font(widgets::tnum(11.0)).color(pal.muted));
-                                    }
-                                });
-                            });
-                        });
-                    });
-                    ui.add_space(4.0);
-                    // the bar: the copy, and the verification after it in green
-                    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
-                    let split = st.verify && st.by_bytes && st.total_work > 0.0;
-                    let copy = if split { p.done_bytes as f64 / st.total_work } else { st.pct };
-                    widgets::pbar(ui, &pal, bar, copy as f32, bar_state(&p));
-                    if split && st.verified > 0.0 && p.status != Status::Done {
-                        let x0 = bar.left() + bar.width() * copy.min(1.0) as f32;
-                        let w = bar.width() * (st.verified / st.total_work).min(1.0) as f32;
-                        let r = Rect::from_min_size(Pos2::new(x0, bar.top()), Vec2::new(w, bar.height())).intersect(bar);
-                        if r.width() >= 1.0 {
-                            ui.painter().rect_filled(r, CornerRadius::same(5), pal.ok);
-                        }
-                    }
-                    ui.add_space(3.0);
-                    // `.xf-substate`: what holds it up on the left, the notes on the right
-                    if !shown.sub_l.is_empty() || !shown.sub_r.is_empty() {
+                // in a low window the middle scrolls: the head and the buttons stay in sight
+                let middle = ctx.content_rect().height() - 140.0;
+                egui::ScrollArea::vertical().id_salt("xf-body").max_height(middle).min_scrolled_height(middle).auto_shrink([false, true]).show(ui, |ui| {
+                    egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 0 }).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        // the percentage, big, the data and items on the right (`.xf-pct`)
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&shown.sub_l).font(widgets::tnum(11.0)).color(pal.muted));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(&shown.sub_r).font(widgets::tnum(11.0)).color(pal.muted));
-                            });
-                        });
-                    }
-                    let hide_chart = matches!(job.spec.op, crate::jobs::Op::Delete | crate::jobs::Op::Trash) && !st.by_bytes && p.samples.len() < 3;
-                    ui.add_space(6.0);
-                    if !hide_chart {
-                        if chart(ui, &mut self.job_view, &p, &st, !finished, &pal, axis_time) {
-                            axis_time = !axis_time;
-                        }
-                        ui.add_space(6.0);
-                    }
-                    // the figures (`.xf-stats`): four to a row, small capitals over the value
-                    let w = (ui.available_width() - 12.0) / 4.0;
-                    for row in shown.cells.chunks(4) {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for (k, v, hl) in row {
-                                stat(ui, &pal, w, k, v, *hl);
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            ui.label(RichText::new(&shown.pct).font(widgets::tnum_bold(22.0)).color(pal.text));
+                            ui.label(RichText::new("%").font(widgets::bold(12.0)).color(pal.muted));
+                            if !shown.left.is_empty() {
+                                ui.add_space(10.0);
+                                ui.label(RichText::new(&shown.left).font(widgets::tnum_bold(12.5)).color(if finished { pal.muted } else { pal.accent }));
                             }
-                        });
-                        ui.add_space(4.0);
-                    }
-                    if !finished {
-                        ui.add_space(2.0);
-                        phase_box(ui, &pal, &job, &p, if st.by_bytes { st.now } else { 0.0 }, cancelling);
-                    }
-                    if let Some(c) = &p.conflict {
-                        ui.add_space(8.0);
-                        egui::Frame::NONE
-                            .fill(pal.warn_soft())
-                            .stroke(Stroke::new(1.0, pal.warn))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.label(RichText::new(tr("This name exists already")).font(widgets::bold(14.0)).color(pal.warn));
-                                ui.add(egui::Label::new(RichText::new(c.dst.display().to_string()).font(widgets::bold(13.0)).color(pal.text)).wrap());
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(trf("from {}", &[&c.src.parent().map(|p| p.display().to_string()).unwrap_or_default()]))
-                                            .size(11.5)
-                                            .color(pal.subtle),
-                                    )
-                                    .wrap(),
-                                );
-                                ui.add_space(8.0);
-                                let half = (ui.available_width() - 8.0) / 2.0;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    cmp_card(ui, &pal, half, tr("New"), c.src_size, c.src_mtime, c.src_mtime > c.dst_mtime);
-                                    cmp_card(ui, &pal, half, tr("Existing"), c.dst_size, c.dst_mtime, c.dst_mtime > c.src_mtime);
-                                });
-                                let all_id = egui::Id::unique(("apply-all", id));
-                                let mut all = ui.ctx().data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
-                                widgets::check(ui, &pal, &mut all, tr("Do the same for the next conflicts"));
-                                ui.ctx().data_mut(|d| d.insert_temp(all_id, all));
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                    if widgets::btn(ui, &pal, None, tr("Overwrite"), widgets::Btn::Danger, true, true).clicked() {
-                                        job.answer(Answer::Overwrite, all);
-                                    }
-                                    if widgets::btn(ui, &pal, None, tr("Skip"), widgets::Btn::Normal, true, true).clicked() {
-                                        job.answer(Answer::Skip, all);
-                                    }
-                                    if widgets::btn(ui, &pal, None, tr("Keep both"), widgets::Btn::Primary, true, true).clicked() {
-                                        job.answer(Answer::Rename, all);
-                                    }
-                                    if widgets::btn(ui, &pal, None, tr("Replace if newer"), widgets::Btn::Normal, true, true).clicked() {
-                                        job.answer(Answer::Newer, all);
-                                    }
-                                });
-                            });
-                    }
-                    if !p.errors.is_empty() {
-                        ui.add_space(8.0);
-                        egui::Frame::NONE
-                            .stroke(Stroke::new(1.0, pal.crit_soft()))
-                            .corner_radius(CornerRadius::same(9))
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new(trf("{} errors", &[&p.errors.len()])).font(widgets::bold(12.5)).color(pal.crit));
-                                ui.add_space(4.0);
-                                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                                    for (path, e) in &p.errors {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(path.display().to_string()).size(12.0).family(egui::FontFamily::Monospace).color(pal.text),
-                                            )
-                                            .truncate(),
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+                                ui.vertical(|ui| {
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                                        let mut job = egui::text::LayoutJob::default();
+                                        job.append(
+                                            &shown.done,
+                                            0.0,
+                                            egui::TextFormat { font_id: widgets::tnum_bold(12.5), color: pal.text, ..Default::default() },
                                         );
-                                        ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.crit)).wrap());
-                                        ui.add_space(3.0);
-                                    }
-                                });
-                            });
-                    }
-                    // rynas's `need_password` summary: the shield, the archive wants its
-                    // password, a field and Extract, which runs the job again with it
-                    if finished && !p.locked.is_empty() {
-                        ui.add_space(8.0);
-                        egui::Frame::NONE
-                            .fill(pal.crit_soft())
-                            .stroke(Stroke::new(1.0, pal.crit))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 10.0;
-                                    let (g, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                                    widgets::glyph(ui.painter(), g.center(), 20.0, crate::dialogs::G_SHIELD, pal.crit);
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        ui.label(RichText::new(tr("The archive is protected by a password")).font(widgets::bold(13.5)).color(pal.text));
-                                        let names: Vec<String> =
-                                            p.locked.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
-                                        ui.add(
-                                            egui::Label::new(RichText::new(names.join(", ")).size(11.5).family(egui::FontFamily::Monospace).color(pal.muted))
-                                                .truncate(),
+                                        job.append(
+                                            &shown.of_total,
+                                            4.0,
+                                            egui::TextFormat { font_id: widgets::tnum(12.5), color: pal.muted, ..Default::default() },
                                         );
-                                        if p.wrong_password {
-                                            ui.label(RichText::new(tr("Wrong password")).size(12.0).color(pal.crit));
+                                        ui.label(job);
+                                        if !shown.files.is_empty() {
+                                            ui.label(RichText::new(&shown.files).font(widgets::tnum(11.0)).color(pal.muted));
                                         }
                                     });
                                 });
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    let id = egui::Id::unique(("job-pw", id));
-                                    let edit = egui::TextEdit::singleline(&mut self.job_view.password)
-                                        .id(id)
-                                        .password(true)
-                                        .hint_text(widgets::placeholder(&pal, tr("Password")));
-                                    let r = widgets::input(ui, &pal, edit, ui.available_width() - 90.0);
-                                    if !r.has_focus() && !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
-                                        r.request_focus();
-                                    }
-                                    let go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                    let filled = !self.job_view.password.is_empty();
-                                    if (widgets::btn(ui, &pal, None, tr("Extract"), widgets::Btn::Primary, filled, true).clicked() || go) && filled {
-                                        retry = Some(std::mem::take(&mut self.job_view.password));
-                                    }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        // the bar: the copy, and the verification after it in green
+                        let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
+                        let split = st.verify && st.by_bytes && st.total_work > 0.0;
+                        let copy = if split && p.status != Status::Done { p.done_bytes as f64 / st.total_work } else { st.pct };
+                        widgets::pbar(ui, &pal, bar, copy as f32, bar_state(&p));
+                        if split && st.verified > 0.0 && p.status != Status::Done {
+                            let x0 = bar.left() + bar.width() * copy.min(1.0) as f32;
+                            let w = bar.width() * (st.verified / st.total_work).min(1.0) as f32;
+                            let r = Rect::from_min_size(Pos2::new(x0, bar.top()), Vec2::new(w, bar.height())).intersect(bar);
+                            if r.width() >= 1.0 {
+                                ui.painter().rect_filled(r, CornerRadius::same(5), pal.ok);
+                            }
+                        }
+                        ui.add_space(3.0);
+                        // `.xf-substate`: what holds it up on the left, the notes on the right
+                        if !shown.sub_l.is_empty() || !shown.sub_r.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&shown.sub_l).font(widgets::tnum(11.0)).color(pal.muted));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(&shown.sub_r).font(widgets::tnum(11.0)).color(pal.muted));
                                 });
                             });
-                    }
+                        }
+                        let hide_chart = matches!(job.spec.op, crate::jobs::Op::Delete | crate::jobs::Op::Trash) && !st.by_bytes && p.samples.len() < 3
+                        || finished && p.samples.len() < 3
+                        // no room for it and the lists
+                        || !finished && job.lists_files() && ctx.content_rect().height() < 780.0;
+                        ui.add_space(6.0);
+                        if !hide_chart {
+                            if chart(ui, &mut self.job_view, &p, &st, !finished, &pal, axis_time) {
+                                axis_time = !axis_time;
+                            }
+                            ui.add_space(6.0);
+                        }
+                        // the figures (`.xf-stats`): four to a row, small capitals over the value
+                        let w = (ui.available_width() - 12.0) / 4.0;
+                        for row in shown.cells.chunks(4) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (k, v, hl) in row {
+                                    stat(ui, &pal, w, k, v, *hl);
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+                        if !finished {
+                            ui.add_space(2.0);
+                            // the open list shows the file already
+                            let listed = self.job_view.files_open && job.files.lock().unwrap().rows.len() > 1;
+                            phase_box(ui, &pal, &job, &p, if st.by_bytes { st.now } else { 0.0 }, listed, cancelling);
+                        }
+                        if p.conflict.is_none() && job.lists_files() && job.files.lock().unwrap().rows.len() > 1 {
+                            ui.add_space(6.0);
+                            let v = &mut self.job_view;
+                            crate::xferlist::files(ui, &pal, &job, &mut v.files_open, &mut v.files_at, (room * 0.4).clamp(96.0, 192.0));
+                        }
+                        if let Some(c) = &p.conflict {
+                            ui.add_space(8.0);
+                            egui::Frame::NONE
+                                .fill(pal.warn_soft())
+                                .stroke(Stroke::new(1.0, pal.warn))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(egui::Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(RichText::new(tr("This name exists already")).font(widgets::bold(14.0)).color(pal.warn));
+                                    ui.add(egui::Label::new(RichText::new(c.dst.display().to_string()).font(widgets::bold(13.0)).color(pal.text)).wrap());
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(trf("from {}", &[&c.src.parent().map(|p| p.display().to_string()).unwrap_or_default()]))
+                                                .size(11.5)
+                                                .color(pal.subtle),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add_space(8.0);
+                                    let half = (ui.available_width() - 8.0) / 2.0;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        cmp_card(ui, &pal, half, tr("New"), c.src_size, c.src_mtime, c.src_mtime > c.dst_mtime);
+                                        cmp_card(ui, &pal, half, tr("Existing"), c.dst_size, c.dst_mtime, c.dst_mtime > c.src_mtime);
+                                    });
+                                    let all_id = egui::Id::unique(("apply-all", id));
+                                    let mut all = ui.ctx().data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
+                                    widgets::check(ui, &pal, &mut all, tr("Do the same for the next conflicts"));
+                                    ui.ctx().data_mut(|d| d.insert_temp(all_id, all));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                        if widgets::btn(ui, &pal, None, tr("Overwrite"), widgets::Btn::Danger, true, true).clicked() {
+                                            job.answer(Answer::Overwrite, all);
+                                        }
+                                        if widgets::btn(ui, &pal, None, tr("Skip"), widgets::Btn::Normal, true, true).clicked() {
+                                            job.answer(Answer::Skip, all);
+                                        }
+                                        if widgets::btn(ui, &pal, None, tr("Keep both"), widgets::Btn::Primary, true, true).clicked() {
+                                            job.answer(Answer::Rename, all);
+                                        }
+                                        if widgets::btn(ui, &pal, None, tr("Replace if newer"), widgets::Btn::Normal, true, true).clicked() {
+                                            job.answer(Answer::Newer, all);
+                                        }
+                                    });
+                                });
+                        }
+                        if !p.errors.is_empty() {
+                            ui.add_space(8.0);
+                            egui::Frame::NONE
+                                .stroke(Stroke::new(1.0, pal.crit_soft()))
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.set_min_height(24.0);
+                                        ui.label(
+                                            RichText::new(crate::app::plural(p.errors.len(), "error", "errors")).font(widgets::bold(13.0)).color(pal.crit),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if job.can_retry() && widgets::btn(ui, &pal, None, tr("Try again"), widgets::Btn::Primary, true, true).clicked() {
+                                                again = true;
+                                            }
+                                            for (label, csv) in [("CSV", true), ("TXT", false)] {
+                                                let r = widgets::btn(ui, &pal, None, label, widgets::Btn::Ghost, true, true);
+                                                if r.on_hover_text(tr("Save the list of the errors in the downloads")).clicked() {
+                                                    export = Some(csv);
+                                                }
+                                            }
+                                            ui.label(RichText::new(tr("Export")).size(12.0).color(pal.muted));
+                                        });
+                                    });
+                                    ui.add_space(4.0);
+                                    egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                                        for (path, e) in &p.errors {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(path.display().to_string()).size(12.0).family(egui::FontFamily::Monospace).color(pal.text),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.crit)).wrap());
+                                            ui.add_space(3.0);
+                                        }
+                                    });
+                                });
+                        }
+                        // rynas's `need_password` summary: the shield, the archive wants its
+                        // password, a field and Extract, which runs the job again with it
+                        if finished && !p.locked.is_empty() {
+                            ui.add_space(8.0);
+                            egui::Frame::NONE
+                                .fill(pal.crit_soft())
+                                .stroke(Stroke::new(1.0, pal.crit))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(egui::Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 10.0;
+                                        let (g, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                                        widgets::glyph(ui.painter(), g.center(), 20.0, crate::dialogs::G_SHIELD, pal.crit);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.label(RichText::new(tr("The archive is protected by a password")).font(widgets::bold(13.5)).color(pal.text));
+                                            let names: Vec<String> =
+                                                p.locked.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(names.join(", ")).size(11.5).family(egui::FontFamily::Monospace).color(pal.muted),
+                                                )
+                                                .truncate(),
+                                            );
+                                            if p.wrong_password {
+                                                ui.label(RichText::new(tr("Wrong password")).size(12.0).color(pal.crit));
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        let id = egui::Id::unique(("job-pw", id));
+                                        let edit = egui::TextEdit::singleline(&mut self.job_view.password)
+                                            .id(id)
+                                            .password(true)
+                                            .hint_text(widgets::placeholder(&pal, tr("Password")));
+                                        let r = widgets::input(ui, &pal, edit, ui.available_width() - 90.0);
+                                        if !r.has_focus() && !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+                                            r.request_focus();
+                                        }
+                                        let go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        let filled = !self.job_view.password.is_empty();
+                                        if (widgets::btn(ui, &pal, None, tr("Extract"), widgets::Btn::Primary, filled, true).clicked() || go) && filled {
+                                            retry = Some(std::mem::take(&mut self.job_view.password));
+                                        }
+                                    });
+                                });
+                        }
+                    });
+                    egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 0 }).show(ui, |ui| {
+                        let rate = st.eta.filter(|_| st.by_bytes).map(|e| (st.avg, e));
+                        let mut open = !self.job_view.queue_closed;
+                        queue_act = crate::xferlist::queue(ui, &pal, &self.jobs, &job, rate, &mut open, (room * 0.3).clamp(60.0, 150.0));
+                        self.job_view.queue_closed = !open;
+                        if finished {
+                            return;
+                        }
+                        if self.job_view.ask_cancel {
+                            ui.add_space(6.0);
+                            let n = self.jobs.queue.waiting().iter().filter(|w| w.0 != id).count();
+                            crate::xferlist::ask_box(ui, &pal, &trf("Other transfers are waiting: {}. Cancel them too?", &[&n]), |ui| {
+                                if widgets::btn(ui, &pal, None, tr("Only this one"), widgets::Btn::Danger, true, true).clicked() {
+                                    job.cancel();
+                                    self.job_view.ask_cancel = false;
+                                }
+                                if widgets::btn(ui, &pal, None, tr("All"), widgets::Btn::Danger, true, true).clicked() {
+                                    cancel_all = true;
+                                    self.job_view.ask_cancel = false;
+                                }
+                                if widgets::btn(ui, &pal, None, tr("Do not cancel"), widgets::Btn::Normal, true, true).clicked() {
+                                    self.job_view.ask_cancel = false;
+                                }
+                            });
+                        }
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 18.0;
+                            if job.lists_files() {
+                                let mut quiet = job.unattended.load(Ordering::Relaxed);
+                                if option(ui, &pal, &mut quiet, tr("Skip existing names without asking")) {
+                                    job.set_unattended(quiet);
+                                }
+                            }
+                            let mut c = self.job_view.close_at_end.unwrap_or(self.cfg.close_transfer_window);
+                            if option(ui, &pal, &mut c, tr("Close when done")) {
+                                self.job_view.close_at_end = Some(c);
+                            }
+                        });
+                    });
                 });
                 // the foot (`.xf-foot`): the speed limit on the left, the actions on the right
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 10 }).show(ui, |ui| {
@@ -507,18 +604,21 @@ impl App {
                                 job.limit.store(cur, Ordering::Relaxed);
                                 self.limit = cur;
                             }
-                            ui.add_space(6.0);
-                            let mut c = self.job_view.close_at_end.unwrap_or(self.cfg.close_transfer_window);
-                            if widgets::check(ui, &pal, &mut c, tr("Close when done")).changed() {
-                                self.job_view.close_at_end = Some(c);
-                            }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !p.status.finished() {
                                 if widgets::btn(ui, &pal, Some("@stop"), tr("Cancel"), widgets::Btn::Danger, true, true).clicked() {
-                                    job.cancel();
+                                    if self.jobs.queue.waiting().iter().any(|w| w.0 != id) && p.status != Status::Queued {
+                                        self.job_view.ask_cancel = true;
+                                    } else {
+                                        job.cancel();
+                                    }
                                 }
-                                if p.paused {
+                                if p.status == Status::Queued {
+                                    if widgets::btn(ui, &pal, Some("@play"), tr("Start now"), widgets::Btn::Normal, true, true).clicked() {
+                                        self.jobs.queue.start_now(id);
+                                    }
+                                } else if p.paused {
                                     if widgets::btn(ui, &pal, Some("@play"), tr("Resume"), widgets::Btn::Normal, true, true).clicked() {
                                         job.set_paused(false);
                                     }
@@ -563,6 +663,29 @@ impl App {
         {
             // the window follows the job run again
             self.job_window = Some(next.id);
+        }
+        if again && let Some(next) = self.jobs.retry_failed(id) {
+            self.job_window = Some(next.id);
+        }
+        if let Some(csv) = export {
+            match xfertext::export_errors(&p, csv) {
+                Ok(f) => self.toast(trf("Saved in {}", &[&fsx::tilde(&f)]), false),
+                Err(e) => self.toast(fsx::describe(&e), true),
+            }
+        }
+        if cancel_all {
+            self.jobs.jobs.iter().filter(|j| j.id == id || j.prog.lock().unwrap().status == Status::Queued).for_each(|j| j.cancel());
+        }
+        match queue_act {
+            QueueAct::None => {}
+            QueueAct::Open(j) => self.job_window = Some(j),
+            QueueAct::Start(j) => self.jobs.queue.start_now(j),
+            QueueAct::Move(j, to) => self.jobs.queue.move_to(j, to),
+            QueueAct::Cancel(j) => {
+                if let Some(j) = self.jobs.jobs.iter().find(|x| x.id == j) {
+                    j.cancel();
+                }
+            }
         }
         if axis_time != self.cfg.xfer_axis_time {
             self.cfg.xfer_axis_time = axis_time;
@@ -629,6 +752,12 @@ impl App {
     }
 }
 
+/// A check box as wide as its label, for a row of them; true when it changed.
+fn option(ui: &mut egui::Ui, pal: &crate::theme::Palette, value: &mut bool, label: &str) -> bool {
+    let w = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(14.0), pal.text).size().x + 25.0;
+    ui.allocate_ui_with_layout(Vec2::new(w, 30.0), egui::Layout::top_down(egui::Align::Min), |ui| widgets::check(ui, pal, value, label).changed()).inner
+}
+
 /// The glyph of a transfer's operation.
 fn op_glyph(op: &crate::jobs::Op) -> &'static str {
     use crate::jobs::Op;
@@ -691,19 +820,21 @@ fn cmp_card(ui: &mut egui::Ui, pal: &crate::theme::Palette, w: f32, title: &str,
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(w - 22.0);
-            ui.horizontal(|ui| {
-                let g = widgets::caps(ui, title, 10.5, 0.05, pal.subtle, false);
-                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                ui.painter().galley(r.min, g, pal.subtle);
-                if newer {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(tr(" newer").trim()).font(widgets::bold(10.5)).color(pal.ok));
-                    });
-                }
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let g = widgets::caps(ui, title, 10.5, 0.05, pal.subtle, false);
+                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    ui.painter().galley(r.min, g, pal.subtle);
+                    if newer {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(tr(" newer").trim()).font(widgets::bold(10.5)).color(pal.ok));
+                        });
+                    }
+                });
+                ui.add_space(3.0);
+                ui.label(RichText::new(fsx::human(size)).font(widgets::tnum(12.5)).color(pal.text));
+                ui.label(RichText::new(fsx::iso_date(mtime)).font(widgets::tnum(12.5)).color(if newer { pal.ok } else { pal.text }));
             });
-            ui.add_space(3.0);
-            ui.label(RichText::new(fsx::human(size)).font(widgets::tnum(12.5)).color(pal.text));
-            ui.label(RichText::new(fsx::iso_date(mtime)).font(widgets::tnum(12.5)).color(if newer { pal.ok } else { pal.text }));
         });
 }
 
@@ -837,7 +968,7 @@ fn ring(painter: &egui::Painter, c: Pos2, r: f32, frac: f32, color: Color32) {
 
 /// A line of text in `font`, its middle cut out when wider than `max` (see
 /// [`xfertext::cut_middle`]).
-fn cut_line(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max: f32, tail: f32) -> Arc<egui::Galley> {
+pub fn cut_line(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max: f32, tail: f32) -> Arc<egui::Galley> {
     let lay = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), color);
     lay(&xfertext::cut_middle(text, tail, |s| lay(s).size().x <= max))
 }
@@ -904,7 +1035,7 @@ fn head(ui: &mut egui::Ui, pal: &crate::theme::Palette, job: &Job, p: &Progress)
 
 /// What the job is doing right now and what comes after, the item it is at when there are
 /// several, and what slows it down or may stop it.
-fn phase_box(ui: &mut egui::Ui, pal: &crate::theme::Palette, job: &Job, p: &Progress, now_speed: f64, cancelling: bool) {
+fn phase_box(ui: &mut egui::Ui, pal: &crate::theme::Palette, job: &Job, p: &Progress, now_speed: f64, listed: bool, cancelling: bool) {
     egui::Frame::NONE
         .fill(pal.surface2)
         .stroke(Stroke::new(1.0, pal.border))
@@ -918,10 +1049,11 @@ fn phase_box(ui: &mut egui::Ui, pal: &crate::theme::Palette, job: &Job, p: &Prog
             if !next.is_empty() {
                 ui.add(egui::Label::new(RichText::new(next).size(12.0).color(pal.muted)).wrap());
             }
-            if p.total_files > 1 && !p.current.is_empty() {
+            let counts = job.files.lock().unwrap().counts().unwrap_or((p.done_files, p.total_files));
+            if !listed && counts.1 > 1 && !p.current.is_empty() && !matches!(p.status, Status::Queued | Status::Scanning) {
                 ui.add_space(4.0);
-                let at = (p.done_files + 1).min(p.total_files);
-                let count = trf("Item {} of {}", &[&fsx::human_count(at), &fsx::human_count(p.total_files)]);
+                let at = (counts.0 + 1).min(counts.1);
+                let count = trf("Item {} of {}", &[&fsx::human_count(at), &fsx::human_count(counts.1)]);
                 let pct = if p.cur_size > 0 { format!("{}%", (p.cur_done.min(p.cur_size) as f64 / p.cur_size as f64 * 100.0) as u32) } else { String::new() };
                 let w = ui.available_width();
                 let count = ui.painter().layout_no_wrap(count, widgets::tnum(12.0), pal.muted);

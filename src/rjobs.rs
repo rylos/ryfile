@@ -4,7 +4,7 @@
 //! of its own, so browsing goes on meanwhile. A connection that breaks is opened again and
 //! the file being copied starts over (twice at most).
 
-use super::{Answer, ConflictInfo, Ctx, Op, R, Status, Step, Stop};
+use super::{Answer, ConflictInfo, Ctx, FileState, Op, R, Status, Step, Stop};
 use crate::i18n::{tr, trf};
 use crate::remote::{self, Fs};
 use std::collections::HashMap;
@@ -292,10 +292,101 @@ fn name_of(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// The size of a job that waits for its turn ([`super::measure`]), one end on a server.
+pub(super) fn measure(job: &super::Job) {
+    let mut sides = Sides { fss: HashMap::new() };
+    if job.spec.sources.iter().any(|p| sides.ready(p).is_err()) {
+        return;
+    }
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut stack: Vec<PathBuf> = Vec::new();
+    for s in &job.spec.sources {
+        let Ok(m) = sides.meta(s) else { continue };
+        files += 1;
+        if m.dir { stack.push(s.clone()) } else { bytes += m.size }
+    }
+    while let Some(d) = stack.pop() {
+        if !super::waits(job) {
+            return;
+        }
+        for (n, m) in sides.children(&d).unwrap_or_default() {
+            files += 1;
+            if !m.dir {
+                bytes += m.size;
+            } else if !m.link {
+                stack.push(d.join(n));
+            }
+        }
+    }
+    super::measured(job, bytes, files);
+}
+
+/// The end of a second try of a move: with everything arrived, the originals copied by the
+/// first try go, each only if its copy is there with the same size and date, then the folders
+/// left empty.
+pub(super) fn finish_move(cx: &mut Ctx) {
+    let Some(retry) = cx.job.retry.as_ref() else { return };
+    {
+        let p = cx.p();
+        if !p.errors.is_empty() || p.skipped > 0 {
+            return;
+        }
+    }
+    let mut sides = Sides { fss: HashMap::new() };
+    if retry.copied.iter().flat_map(|(a, b)| [a, b]).chain(&retry.roots).any(|p| sides.ready(p).is_err()) {
+        return;
+    }
+    cx.step(Step::Remove);
+    for (src, dst) in &retry.copied {
+        if let (Some(a), Some(b)) = (sides.seen(src), sides.seen(dst))
+            && !a.dir
+            && a == b
+            && let Err(e) = sides.remove(src, false)
+        {
+            cx.error(src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
+        }
+    }
+    for r in &retry.roots {
+        prune(&sides, r);
+    }
+}
+
+/// Removes a folder and those in it when nothing else is left in them.
+fn prune(sides: &Sides, dir: &Path) -> bool {
+    if !sides.meta(dir).is_ok_and(|m| m.dir && !m.link) {
+        return false;
+    }
+    let Ok(kids) = sides.children(dir) else { return false };
+    let mut empty = true;
+    for (n, m) in kids {
+        empty &= m.dir && !m.link && prune(sides, &dir.join(n));
+    }
+    // asked again without leaving any name out: some servers remove a folder with all in it
+    let bare = match crate::vfs::split(dir) {
+        Some((id, parts)) => sides.get(&id).list(&parts).is_ok_and(|l| l.is_empty()),
+        None => std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none()),
+    };
+    empty && bare && sides.remove(dir, true).is_ok()
+}
+
+/// The folders above `target` that are missing, made.
+fn make_parents(sides: &Sides, target: &Path, top: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut up = target.parent();
+    while let Some(d) = up {
+        if d == top || sides.meta(d).is_ok() {
+            break;
+        }
+        missing.push(d.to_path_buf());
+        up = d.parent();
+    }
+    missing.iter().rev().try_for_each(|d| sides.mkdir(d))
+}
+
 /// Totals for the progress.
 fn scan(cx: &mut Ctx, sides: &Sides, roots: &[PathBuf]) -> R<()> {
     let (mut bytes, mut files) = (0u64, 0u64);
-    let mut stack: Vec<(PathBuf, Option<Meta>)> = roots.iter().map(|p| (p.clone(), None)).collect();
+    let mut stack: Vec<(PathBuf, Option<Meta>)> = roots.iter().rev().map(|p| (p.clone(), None)).collect();
     while let Some((p, m)) = stack.pop() {
         if cx.job.cancel.load(Ordering::SeqCst) {
             return Err(Stop::Cancelled);
@@ -310,12 +401,15 @@ fn scan(cx: &mut Ctx, sides: &Sides, roots: &[PathBuf]) -> R<()> {
         files += 1;
         if m.dir {
             if !m.link
-                && let Ok(kids) = sides.children(&p)
+                && let Ok(mut kids) = sides.children(&p)
             {
-                stack.extend(kids.into_iter().map(|(n, km)| (p.join(n), Some(km))));
+                kids.sort_by(|a, b| crate::fsx::natural_cmp(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+                // the list in the order the copy goes
+                stack.extend(kids.into_iter().rev().map(|(n, km)| (p.join(n), Some(km))));
             }
         } else {
             bytes += m.size;
+            cx.list(&p, m.size);
         }
         if files.is_multiple_of(256) {
             let mut pr = cx.p();
@@ -383,7 +477,8 @@ pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, mov
             }
         };
         let name = name_of(src);
-        if src.parent() == Some(spec.dest.as_path()) {
+        let again = cx.target(src);
+        if again.is_none() && src.parent() == Some(spec.dest.as_path()) {
             if moving {
                 continue;
             }
@@ -391,7 +486,13 @@ pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, mov
             copy_tree(cx, &mut sides, src, &target, sm, true)?;
             continue;
         }
-        let target = spec.dest.join(&name);
+        if let Some(t) = &again
+            && let Err(e) = make_parents(&sides, t, &spec.dest)
+        {
+            cx.error(t, describe(&e));
+            continue;
+        }
+        let target = again.unwrap_or_else(|| spec.dest.join(&name));
         if moving && same_server(src, &target) && move_on_server(cx, &mut sides, src, &target, sm)? {
             continue;
         }
@@ -403,6 +504,9 @@ pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, mov
                 cx.error(src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
             }
         }
+    }
+    if moving {
+        finish_move(cx);
     }
     Ok(())
 }
@@ -461,17 +565,7 @@ pub(super) fn sync(cx: &mut Ctx, base: &Path, expect: &std::collections::BTreeMa
             skip_tree(cx, &sides, src, sm);
             continue;
         }
-        // the folders above it, made when missing
-        let mut missing = Vec::new();
-        let mut up = target.parent();
-        while let Some(d) = up {
-            if d == spec.dest || sides.meta(d).is_ok() {
-                break;
-            }
-            missing.push(d.to_path_buf());
-            up = d.parent();
-        }
-        if let Some(e) = missing.iter().rev().find_map(|d| sides.mkdir(d).err()) {
+        if let Err(e) = make_parents(&sides, &target, &spec.dest) {
             cx.error(&target, describe(&e));
             continue;
         }
@@ -496,6 +590,31 @@ pub(super) fn sync(cx: &mut Ctx, base: &Path, expect: &std::collections::BTreeMa
 /// A move on one server: a rename there. `false`: not done, copy instead (a conflict asked
 /// to merge into an existing folder, or the server refused).
 fn move_on_server(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) -> R<bool> {
+    let stays = {
+        let f = cx.job.files.lock().unwrap();
+        if sm.dir { f.skips_below(src) } else { f.skips(src) }
+    };
+    if stays {
+        // something in it stays: item by item
+        return Ok(false);
+    }
+    let Some(before) = cx.enter(src, sm.dir, sm.size) else { return Ok(true) };
+    let (errors, skipped) = (before.errors, before.skipped);
+    if !rename_there(cx, sides, src, dst, sm)? {
+        return Ok(false);
+    }
+    let ok = {
+        let p = cx.p();
+        p.errors.len() == errors && p.skipped == skipped
+    };
+    cx.leave(src, dst, sm.dir, ok, before);
+    if sm.dir && ok {
+        cx.job.files.lock().unwrap().set_below(src, FileState::Done);
+    }
+    Ok(true)
+}
+
+fn rename_there(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) -> R<bool> {
     let mut target = dst.to_path_buf();
     if let Ok(dm) = sides.meta(dst) {
         if dm.dir && sm.dir {
@@ -564,6 +683,13 @@ fn skip_tree(cx: &mut Ctx, sides: &Sides, p: &Path, m: Meta) {
 }
 
 fn copy_tree(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, top: bool) -> R<bool> {
+    let Some(before) = cx.enter(src, sm.dir, sm.size) else { return Ok(false) };
+    let ok = copy_item(cx, sides, src, dst, sm, top)?;
+    cx.leave(src, dst, sm.dir, ok, before);
+    Ok(ok)
+}
+
+fn copy_item(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, top: bool) -> R<bool> {
     cx.checkpoint(0)?;
     if sm.dir {
         if sm.link {
@@ -598,7 +724,7 @@ fn copy_tree(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, 
                 cx.p().created.push(dst.to_path_buf());
             }
         }
-        let kids = match sides.children(src) {
+        let mut kids = match sides.children(src) {
             Ok(k) => k,
             Err(e) => {
                 cx.error(src, describe(&e));
@@ -606,6 +732,7 @@ fn copy_tree(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, 
             }
         };
         let mut all = true;
+        kids.sort_by(|a, b| crate::fsx::natural_cmp(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
         for (n, km) in kids {
             all &= copy_tree(cx, sides, &src.join(&n), &dst.join(&n), km, false)?;
         }

@@ -6,6 +6,14 @@
 - The time left and the time it ends are next to the percentage; the figures under the chart take one row
 - Under them, in words, what the transfer is doing (copying, checking, waiting for the last writes, deleting the original, connecting again) and what comes after, with the item it is at when there are several
 - It warns when the free space may not be enough, when no data has come for some seconds, and when the speed limit slows it down; a stalled transfer no longer shows its last speed and time left
+- Transfers that use the same disk, server or USB drive wait for each other, the others run together (before, two at a time whatever they used); what deletes or moves items waits for the copies that still read them
+- The transfer window lists what waits, with its size and the time it all takes: drag to change the order, start one at once, take one out; Cancel asks whether to stop the queue too
+- The files of a transfer are listed one by one, with what each has come to; one that has not started can be skipped
+- "Skip existing names without asking", for a long copy left alone: what was there already is noted in the list
+- "Try again" repeats only what failed, each item in its place; for a move it then removes the originals. The errors can be saved as text or CSV
+- Folders are copied in the order of the names
+- In a low window the middle of the transfer window scrolls: Pause and Cancel stay in sight
+- Fixed: the window grew wider when a name existed already; the bar stayed half full after a verified copy
 
 ## 0.8.28 (2026-12-21)
 

@@ -40,6 +40,8 @@ mod iconpick;
 mod icons;
 mod info;
 mod instance;
+mod joblist;
+mod jobqueue;
 mod jobs;
 mod lineicons;
 mod lineicons_data;
@@ -85,6 +87,7 @@ mod views;
 #[allow(dead_code)]
 mod widgets;
 mod xferchart;
+mod xferlist;
 mod xfertext;
 mod zip;
 mod zoom;
