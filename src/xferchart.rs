@@ -5,7 +5,7 @@
 //! A sample is `[t, bytes_done, files_done, verify_bytes, bytes_free]`: `t` in ms since the
 //! job started (pauses included: nothing is sampled while paused, so a pause is a hole).
 
-use crate::i18n::{self, tr, trf};
+use crate::i18n::{self, trf};
 use crate::jobs::{Op, Progress, Status};
 
 pub type Sample = [u64; 5];
@@ -33,6 +33,17 @@ pub struct Stats {
 pub fn running(p: &Progress) -> bool {
     !p.paused && matches!(p.status, Status::Scanning | Status::Running | Status::Verifying)
 }
+
+/// How long (ms) no sample has come: a job takes one with each block it moves.
+pub fn still_ms(p: &Progress) -> f64 {
+    match (p.started, p.samples.last()) {
+        (Some(start), Some(last)) => (start.elapsed().as_secs_f64() * 1000.0 - last[0] as f64).max(0.0),
+        _ => 0.0,
+    }
+}
+
+/// Past this a speed is not shown any more (a slow disk may take a few seconds for a block).
+const STILL: f64 = 5000.0;
 
 /// The work a sample counts: bytes moved plus bytes verified (never the bytes done without
 /// moving data), or items.
@@ -83,7 +94,8 @@ pub fn stats(p: &Progress, op: &Op, verify: bool) -> Stats {
         let dt = (last[0] - s[k][0]) as f64 / 1000.0;
         if dt > 0.0 { ((work(last) - work(&s[k])) / dt).max(0.0) } else { 0.0 }
     };
-    let run = running(p);
+    // with nothing coming the last speed is no longer true, nor the time left worked out of it
+    let run = running(p) && still_ms(p) < STILL;
     let now = if run { window_speed(2500.0) } else { 0.0 };
     let smooth = window_speed(10000.0);
     // the average leaves the free bytes out too; the percentage and the time left keep them
@@ -424,19 +436,6 @@ pub fn tick_count(n: f64) -> String {
 pub fn window(span_ms: f64, w: f64) -> f64 {
     let raw = span_ms / w.max(1.0) * 4.0;
     if raw <= 2000.0 { 2000.0 } else { 2000.0 * std::f64::consts::SQRT_2.powf(((raw / 2000.0).log2() * 2.0).ceil()) }
-}
-
-/// "~ 1 min 26 s", "estimating…" or "—": the time left.
-pub fn remaining_text(st: &Stats, finished: bool, scanning: bool) -> String {
-    if finished {
-        "—".into()
-    } else if let Some(e) = st.eta {
-        format!("~ {}", duration(e))
-    } else if scanning {
-        tr("estimating…").into()
-    } else {
-        "—".into()
-    }
 }
 
 #[cfg(test)]

@@ -85,6 +85,7 @@ mod views;
 #[allow(dead_code)]
 mod widgets;
 mod xferchart;
+mod xfertext;
 mod zip;
 mod zoom;
 

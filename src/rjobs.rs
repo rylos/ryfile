@@ -4,7 +4,7 @@
 //! of its own, so browsing goes on meanwhile. A connection that breaks is opened again and
 //! the file being copied starts over (twice at most).
 
-use super::{Answer, ConflictInfo, Ctx, Op, R, Status, Stop};
+use super::{Answer, ConflictInfo, Ctx, Op, R, Status, Step, Stop};
 use crate::i18n::{tr, trf};
 use crate::remote::{self, Fs};
 use std::collections::HashMap;
@@ -370,6 +370,9 @@ pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, mov
         }
     }
     scan(cx, &sides, &spec.sources)?;
+    if !spec.sources.iter().all(|s| same_server(s, &spec.dest)) {
+        super::note_room(cx, sides.free(&spec.dest));
+    }
     cx.p().status = Status::Running;
     for src in &spec.sources {
         let sm = match sides.meta(src) {
@@ -394,6 +397,7 @@ pub(super) fn transfer_items(cx: &mut Ctx, sources: &[PathBuf], dest: &Path, mov
         }
         let ok = copy_tree(cx, &mut sides, src, &target, sm, true)?;
         if moving && ok {
+            cx.step(Step::Remove);
             let r = if sm.dir { sides.remove_tree(src) } else { sides.remove(src, false) };
             if let Err(e) = r {
                 cx.error(src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
@@ -512,6 +516,7 @@ fn move_on_server(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: M
             Some(t) => target = t,
         }
     }
+    cx.step(Step::Rename);
     cx.p().current = name_of(src);
     match sides.rename(src, &target) {
         Ok(()) => {
@@ -634,6 +639,7 @@ fn copy_tree(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta, 
 fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) -> R<bool> {
     {
         let mut p = cx.p();
+        p.step = Step::Work;
         p.current = name_of(src);
         p.cur_size = sm.size;
         p.cur_done = 0;
@@ -657,6 +663,7 @@ fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) 
                     cx.free(sm.size, false);
                 }
                 if tries < TRIES && remote::retryable(&e) {
+                    cx.step(Step::Reconnect);
                     for id in [crate::vfs::split(src), crate::vfs::split(dst)].into_iter().flatten().map(|(id, _)| id) {
                         sides.reconnect(&id);
                         if let Err(e) = sides.fs(&id) {
@@ -664,6 +671,7 @@ fn copy_file(cx: &mut Ctx, sides: &mut Sides, src: &Path, dst: &Path, sm: Meta) 
                             return Ok(false);
                         }
                     }
+                    cx.step(Step::Work);
                     continue;
                 }
                 cx.error(src, describe(&e));
@@ -719,6 +727,7 @@ fn copy_on_server(cx: &mut Ctx, sides: &Sides, src: &Path, part: &Path) -> R<boo
     let r = fs.server_copy(&pa, &pb, &mut |done| {
         {
             let mut p = cx.p();
+            p.step = Step::OnServer;
             p.done_bytes += done - last;
             p.cur_done = done;
         }
@@ -736,6 +745,7 @@ fn copy_on_server(cx: &mut Ctx, sides: &Sides, src: &Path, part: &Path) -> R<boo
     }
     {
         let mut p = cx.p();
+        p.step = Step::Work;
         p.done_bytes -= last;
         p.cur_done = 0;
     }
@@ -783,6 +793,7 @@ fn copy_once(cx: &mut Ctx, sides: &Sides, src: &Path, part: &Path, sm: Meta) -> 
             return Err(stop);
         }
     }
+    cx.step(Step::Flush);
     if let Err(e) = w.finish() {
         return Ok(Err(e));
     }

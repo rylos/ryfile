@@ -8,6 +8,7 @@ use crate::i18n::{mark, tr, trf};
 use crate::jobs::{Answer, Job, Progress, Status};
 use crate::widgets;
 use crate::xferchart::{self, Pt, Stats, duration, speed};
+use crate::xfertext;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -53,13 +54,15 @@ pub struct Shown {
     done: String,
     of_total: String,
     files: String,
+    /// next to the percentage: the time left and the end
+    left: String,
     sub_l: String,
     sub_r: String,
     cells: Vec<(&'static str, String, bool)>,
 }
 
 impl Shown {
-    fn of(p: &Progress, st: &Stats, key: String, at: f64, cancelling: bool) -> Shown {
+    fn of(p: &Progress, st: &Stats, key: String, at: f64) -> Shown {
         let finished = p.status.finished();
         let scanning = p.status == Status::Scanning;
         let running = xferchart::running(p);
@@ -70,26 +73,16 @@ impl Shown {
         };
         let files = if scanning {
             trf("Scanning: {} files, {} found…", &[&fsx::human_count(p.total_files), &fsx::human(p.total_bytes)])
+        } else if st.by_bytes && p.total_files <= 1 {
+            // one file: the data say it all
+            String::new()
         } else if st.by_bytes {
             trf("{} of {} files", &[&fsx::human_count(p.done_files), &fsx::human_count(p.total_files)])
         } else {
             trf("{} items", &[&fsx::human_count(p.total_files)])
         };
-        let sub_l = if cancelling {
-            tr("Canceling…").into()
-        } else if finished {
-            end_text(p)
-        } else if p.status == Status::Queued {
-            tr("Waiting for another transfer to finish").into()
-        } else if p.paused {
-            tr("Paused").into()
-        } else if p.status == Status::Waiting {
-            tr("Waiting for your choice").into()
-        } else if scanning {
-            tr("Counting files and folders…").into()
-        } else {
-            String::new()
-        };
+        // what goes on is said under the figures (`xfertext::phase`); here, how it ended
+        let sub_l = if finished { end_text(p) } else { String::new() };
         // what no verification will read (skipped, renamed) is left out of both numbers
         let mut notes = Vec::new();
         if st.verify && st.by_bytes {
@@ -98,12 +91,9 @@ impl Shown {
         if p.skipped > 0 {
             notes.push(trf("{} skipped", &[&fsx::human_count(p.skipped)]));
         }
-        let end = if let Some(e) = st.eta {
-            clock_in(e)
-        } else if let Some(f) = p.finished.filter(|_| finished) {
-            clock_in(-(f.elapsed().as_secs_f64() * 1000.0))
-        } else {
-            "—".into()
+        let left = match p.finished.filter(|_| finished) {
+            Some(f) => trf("ended at {}", &[&clock_in(-(f.elapsed().as_secs_f64() * 1000.0))]),
+            None => xfertext::left(st.eta, scanning, clock_in),
         };
         let cells = vec![
             (
@@ -120,10 +110,20 @@ impl Shown {
             (tr("Average"), if st.by_bytes { speed(st.avg) } else { "—".into() }, false),
             (tr("Peak"), if st.by_bytes { speed(st.peak) } else { "—".into() }, false),
             (tr("Elapsed"), duration(st.elapsed), false),
-            (tr("Remaining"), xferchart::remaining_text(st, finished, scanning), true),
-            (tr("Expected end"), end, false),
         ];
-        Shown { key, at, sample: last_sample(p), pct: xferchart::pct_text(st.pct, finished), done, of_total, files, sub_l, sub_r: notes.join(" · "), cells }
+        Shown {
+            key,
+            at,
+            sample: last_sample(p),
+            pct: xferchart::pct_text(st.pct, finished),
+            done,
+            of_total,
+            files,
+            left,
+            sub_l,
+            sub_r: notes.join(" · "),
+            cells,
+        }
     }
 }
 
@@ -276,7 +276,7 @@ impl App {
         let wall = ctx.input(|i| i.time) * 1000.0;
         let view = &mut self.job_view;
         if view.shown.as_ref().is_none_or(|s| s.key != key || s.sample != last_sample(&p) || wall - s.at >= TEXTS_AT_LEAST) {
-            view.shown = Some(Shown::of(&p, &st, key, wall, cancelling));
+            view.shown = Some(Shown::of(&p, &st, key, wall));
         }
         let shown = view.shown.clone().unwrap_or_default();
         let mut close = false;
@@ -305,6 +305,10 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         ui.label(RichText::new(&shown.pct).font(widgets::tnum_bold(22.0)).color(pal.text));
                         ui.label(RichText::new("%").font(widgets::bold(12.0)).color(pal.muted));
+                        if !shown.left.is_empty() {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(&shown.left).font(widgets::tnum_bold(12.5)).color(if finished { pal.muted } else { pal.accent }));
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
                             ui.vertical(|ui| {
                                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
@@ -312,7 +316,9 @@ impl App {
                                     job.append(&shown.done, 0.0, egui::TextFormat { font_id: widgets::tnum_bold(12.5), color: pal.text, ..Default::default() });
                                     job.append(&shown.of_total, 4.0, egui::TextFormat { font_id: widgets::tnum(12.5), color: pal.muted, ..Default::default() });
                                     ui.label(job);
-                                    ui.label(RichText::new(&shown.files).font(widgets::tnum(11.0)).color(pal.muted));
+                                    if !shown.files.is_empty() {
+                                        ui.label(RichText::new(&shown.files).font(widgets::tnum(11.0)).color(pal.muted));
+                                    }
                                 });
                             });
                         });
@@ -349,9 +355,9 @@ impl App {
                         }
                         ui.add_space(6.0);
                     }
-                    // the figures (`.xf-stats`): three to a row, small capitals over the value
-                    let w = (ui.available_width() - 8.0) / 3.0;
-                    for row in shown.cells.chunks(3) {
+                    // the figures (`.xf-stats`): four to a row, small capitals over the value
+                    let w = (ui.available_width() - 12.0) / 4.0;
+                    for row in shown.cells.chunks(4) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for (k, v, hl) in row {
@@ -360,26 +366,9 @@ impl App {
                         });
                         ui.add_space(4.0);
                     }
-                    // the item being copied (`.xf-current`)
-                    if !p.current.is_empty() && !p.status.finished() {
+                    if !finished {
                         ui.add_space(2.0);
-                        egui::Frame::NONE
-                            .fill(pal.surface2)
-                            .stroke(Stroke::new(1.0, pal.border))
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(egui::Margin::symmetric(9, 5))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let name =
-                                    std::path::Path::new(&p.current).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.current.clone());
-                                ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(13.0)).color(pal.text)).truncate());
-                                ui.add(egui::Label::new(RichText::new(&p.current).size(10.5).family(egui::FontFamily::Monospace).color(pal.subtle)).truncate());
-                                if p.cur_size > 0 && p.total_files > 1 {
-                                    ui.add_space(4.0);
-                                    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
-                                    widgets::pbar(ui, &pal, bar, p.cur_done as f32 / p.cur_size.max(1) as f32, bar_state(&p));
-                                }
-                            });
+                        phase_box(ui, &pal, &job, &p, if st.by_bytes { st.now } else { 0.0 }, cancelling);
                     }
                     if let Some(c) = &p.conflict {
                         ui.add_space(8.0);
@@ -846,12 +835,19 @@ fn ring(painter: &egui::Painter, c: Pos2, r: f32, frac: f32, color: Color32) {
     painter.add(Shape::line(pts, Stroke::new(2.4, color)));
 }
 
-/// The window's head (`.xf-head`): the operation's tile, the title cut short with "…" and its
-/// state chip beside it, the route under them, the close button on the right in a place of
-/// its own. True when the close button was clicked.
+/// A line of text in `font`, its middle cut out when wider than `max` (see
+/// [`xfertext::cut_middle`]).
+fn cut_line(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max: f32, tail: f32) -> Arc<egui::Galley> {
+    let lay = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), color);
+    lay(&xfertext::cut_middle(text, tail, |s| lay(s).size().x <= max))
+}
+
+/// The window's head: the operation's tile, what it does with its state chip beside it, the
+/// name of the item (or items) under it, the close button on the right; then a line for where
+/// it comes from and one for where it goes. True when the close button was clicked.
 fn head(ui: &mut egui::Ui, pal: &crate::theme::Palette, job: &Job, p: &Progress) -> bool {
     let w = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::hover());
     let tile = Rect::from_center_size(Pos2::new(row.left() + 14.0, row.center().y), Vec2::splat(28.0));
     let close_r = Rect::from_center_size(Pos2::new(row.right() - 14.0, row.center().y), Vec2::splat(28.0));
     ui.put(tile, |ui: &mut egui::Ui| {
@@ -864,23 +860,92 @@ fn head(ui: &mut egui::Ui, pal: &crate::theme::Palette, job: &Job, p: &Progress)
     let (text, tone) = chip_of(p);
     let chip = widgets::caps(ui, text, 10.5, 0.04, chip_colors(pal, tone).1, true);
     let chip_w = chip.size().x + 14.0;
-    let truncated = |s: &str, font: FontId, color: Color32, max: f32| {
-        let mut lj = egui::text::LayoutJob::single_section(s.to_owned(), egui::TextFormat { font_id: font, color, ..Default::default() });
-        lj.wrap = egui::text::TextWrapping::truncate_at_width(max.max(10.0));
-        ui.painter().layout_job(lj)
-    };
-    let title = truncated(&job.title, widgets::bold(14.0), pal.text, x1 - x0 - chip_w - 8.0);
-    let route = truncated(&route(job), FontId::monospace(11.5), pal.muted, x1 - x0);
-    let top = row.center().y - (title.size().y + 1.0 + route.size().y) / 2.0;
+    let title = cut_line(ui, &xfertext::title(&job.spec), widgets::bold(14.0), pal.text, x1 - x0 - chip_w - 8.0, 0.0);
+    // one name keeps its extension; of several, the first ones show
+    let names = xfertext::names(&job.spec);
+    let one = job.spec.sources.len() == 1;
+    let name = cut_line(ui, &names, FontId::proportional(13.0), pal.muted, x1 - x0, if one { 0.4 } else { 0.0 });
+    let name_r = Rect::from_min_size(Pos2::new(x0, row.top() + 20.0), name.size());
     let painter = ui.painter();
-    let ty = top + title.size().y / 2.0;
-    let tw = title.size().x;
-    painter.galley(Pos2::new(x0, top), title, pal.text);
-    let cr = Rect::from_min_size(Pos2::new(x0 + tw + 8.0, ty - 8.5), Vec2::new(chip_w, 17.0));
+    let ty = row.top() + title.size().y / 2.0;
+    let cr = Rect::from_min_size(Pos2::new(x0 + title.size().x + 8.0, ty - 8.5), Vec2::new(chip_w, 17.0));
+    painter.galley(Pos2::new(x0, row.top()), title, pal.text);
     painter.rect_filled(cr, CornerRadius::same(9), chip_colors(pal, tone).0);
     painter.galley(cr.center() - chip.size() / 2.0, chip, chip_colors(pal, tone).1);
-    painter.galley(Pos2::new(x0, ty + 8.0), route, pal.muted);
+    painter.galley(name_r.min, name, pal.muted);
+    ui.interact(name_r, ui.scope_id().with("xf-name"), Sense::hover()).on_hover_text(names);
+
+    // the two ends, their labels in a column of their own
+    let ends: Vec<_> = [(xfertext::from_label(), xfertext::from(&job.spec)), (xfertext::to_label(), xfertext::to(&job.spec))]
+        .into_iter()
+        .filter_map(|(l, e)| Some((widgets::caps(ui, l, 10.0, 0.05, pal.subtle, true), e?)))
+        .collect();
+    let label_w = ends.iter().map(|(l, _)| l.size().x).fold(0.0, f32::max);
+    ui.add_space(8.0);
+    for (label, end) in ends {
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::hover());
+        let y = r.center().y;
+        let painter = ui.painter();
+        painter.galley(Pos2::new(r.left(), y - label.size().y / 2.0), label, pal.subtle);
+        let mut x = r.left() + label_w + 10.0;
+        if let Some(server) = &end.server {
+            let g = cut_line(ui, server, widgets::bold(12.5), pal.text, w * 0.45, 0.3);
+            let gw = g.size().x;
+            painter.galley(Pos2::new(x, y - g.size().y / 2.0), g, pal.text);
+            x += gw + 8.0;
+        }
+        // of a path the last folders matter most
+        let g = cut_line(ui, &end.path, FontId::monospace(12.0), pal.muted, r.right() - x, 0.7);
+        painter.galley(Pos2::new(x, y - g.size().y / 2.0), g, pal.muted);
+        resp.on_hover_text(end.full);
+    }
     close
+}
+
+/// What the job is doing right now and what comes after, the item it is at when there are
+/// several, and what slows it down or may stop it.
+fn phase_box(ui: &mut egui::Ui, pal: &crate::theme::Palette, job: &Job, p: &Progress, now_speed: f64, cancelling: bool) {
+    egui::Frame::NONE
+        .fill(pal.surface2)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(egui::Margin::symmetric(9, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let (now, next) = xfertext::phase(p, &job.spec, cancelling);
+            ui.add(egui::Label::new(RichText::new(now).font(widgets::bold(13.0)).color(pal.text)).wrap());
+            if !next.is_empty() {
+                ui.add(egui::Label::new(RichText::new(next).size(12.0).color(pal.muted)).wrap());
+            }
+            if p.total_files > 1 && !p.current.is_empty() {
+                ui.add_space(4.0);
+                let at = (p.done_files + 1).min(p.total_files);
+                let count = trf("Item {} of {}", &[&fsx::human_count(at), &fsx::human_count(p.total_files)]);
+                let pct = if p.cur_size > 0 { format!("{}%", (p.cur_done.min(p.cur_size) as f64 / p.cur_size as f64 * 100.0) as u32) } else { String::new() };
+                let w = ui.available_width();
+                let count = ui.painter().layout_no_wrap(count, widgets::tnum(12.0), pal.muted);
+                let pct = ui.painter().layout_no_wrap(pct, widgets::tnum(12.0), pal.muted);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 17.0), Sense::hover());
+                let x = r.left() + count.size().x + 10.0;
+                let name = cut_line(ui, &p.current, FontId::proportional(12.5), pal.text, r.right() - x - pct.size().x - 10.0, 0.4);
+                let mid = |g: &egui::Galley| r.center().y - g.size().y / 2.0;
+                let painter = ui.painter();
+                painter.galley(Pos2::new(r.right() - pct.size().x, mid(&pct)), pct.clone(), pal.muted);
+                painter.galley(Pos2::new(r.left(), mid(&count)), count.clone(), pal.muted);
+                painter.galley(Pos2::new(x, mid(&name)), name.clone(), pal.text);
+                resp.on_hover_text(&p.current);
+                if p.cur_size > 0 {
+                    ui.add_space(2.0);
+                    let (bar, _) = ui.allocate_exact_size(Vec2::new(w, 5.0), Sense::hover());
+                    widgets::pbar(ui, pal, bar, p.cur_done as f32 / p.cur_size.max(1) as f32, bar_state(p));
+                }
+            }
+            for (text, warn) in xfertext::notices(p, job.limit.load(Ordering::Relaxed), now_speed) {
+                ui.add_space(3.0);
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(if warn { pal.warn } else { pal.muted })).wrap());
+            }
+        });
 }
 
 /// A chip's background and text colours.

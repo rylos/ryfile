@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The transfer window says what is going on: the operation and the name on top (a long name is cut in the middle and keeps its extension), then where it comes from and where it goes, each on its own line with its server
+- The time left and the time it ends are next to the percentage; the figures under the chart take one row
+- Under them, in words, what the transfer is doing (copying, checking, waiting for the last writes, deleting the original, connecting again) and what comes after, with the item it is at when there are several
+- It warns when the free space may not be enough, when no data has come for some seconds, and when the speed limit slows it down; a stalled transfer no longer shows its last speed and time left
+
 ## 0.8.28 (2026-12-21)
 
 - About ryfile has the look of rynas's: the logo with the name and the version, the authors, and links with their icons to the project, the contributors, the issues and the license

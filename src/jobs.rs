@@ -121,6 +121,24 @@ impl Status {
     }
 }
 
+/// What a running job is at, for the window's words ([`crate::xfertext::phase`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Step {
+    /// the operation itself (the data of a copy)
+    #[default]
+    Work,
+    /// a move within one file system or server
+    Rename,
+    /// a copy the server makes by itself
+    OnServer,
+    /// all handed over: waiting for the disk or the server to have written it
+    Flush,
+    /// the original of a move, after its copy
+    Remove,
+    /// the connection broke, a new one is being made
+    Reconnect,
+}
+
 #[derive(Clone, Debug)]
 pub struct ConflictInfo {
     pub src: PathBuf,
@@ -142,6 +160,9 @@ pub enum Answer {
 #[derive(Clone, Debug)]
 pub struct Progress {
     pub status: Status,
+    pub step: Step,
+    /// what is copied may not fit: (bytes needed, bytes free), when the copy started
+    pub short_of_room: Option<(u64, u64)>,
     pub total_bytes: u64,
     pub done_bytes: u64,
     /// bytes that went by without being copied (skipped, cloned, renamed): not speed
@@ -184,6 +205,8 @@ impl Default for Progress {
     fn default() -> Self {
         Progress {
             status: Status::Queued,
+            step: Step::Work,
+            short_of_room: None,
             total_bytes: 0,
             done_bytes: 0,
             free_bytes: 0,
@@ -480,6 +503,11 @@ impl Ctx<'_> {
         self.job.repaint();
     }
 
+    fn step(&mut self, s: Step) {
+        self.p().step = s;
+        self.job.repaint();
+    }
+
     fn error(&mut self, path: &Path, msg: String) {
         self.p().errors.push((path.to_path_buf(), msg));
         self.job.repaint();
@@ -727,6 +755,11 @@ fn transfer(cx: &mut Ctx) -> R<()> {
     scan(cx, &spec.sources)?;
     cx.p().status = Status::Running;
     let dest_dev = fs::metadata(&spec.dest).map(|m| m.dev()).ok();
+    // within one file system a move takes no room, and a copy may be clones
+    let elsewhere = spec.sources.iter().any(|s| fs::symlink_metadata(s).is_ok_and(|m| Some(m.dev()) != dest_dev));
+    if elsewhere {
+        note_room(cx, fsx::space(&spec.dest).map(|(free, _)| free));
+    }
     for src in &spec.sources {
         let Ok(sm) = fs::symlink_metadata(src) else {
             cx.error(src, tr("No longer exists").into());
@@ -750,6 +783,7 @@ fn transfer(cx: &mut Ctx) -> R<()> {
         }
         let ok = copy_tree(cx, src, &target, &sm, true)?;
         if moving && ok {
+            cx.step(Step::Remove);
             match crate::trash::remove_tree(src) {
                 Ok(()) => {}
                 Err(e) => cx.error(src, trf("Copied, but the original could not be removed: {}", &[&fsx::describe(&e)])),
@@ -762,6 +796,7 @@ fn transfer(cx: &mut Ctx) -> R<()> {
 /// Moves within one file system: a rename; an existing folder is merged into.
 fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()> {
     cx.checkpoint(0)?;
+    cx.step(Step::Rename);
     cx.p().current = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let size = tree_size(src, sm);
     match fsx::rename_noreplace(src, dst) {
@@ -999,6 +1034,7 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
     let name = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
     {
         let mut p = cx.p();
+        p.step = Step::Work;
         p.current = name;
         p.cur_size = sm.len();
         p.cur_done = 0;
@@ -1046,6 +1082,9 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
     let _ = output.set_permissions(fs::Permissions::from_mode(sm.mode() & 0o7777));
     set_file_times(&output, sm);
     // a move deletes the original next: the copy must be on disk first
+    if cx.job.spec.op == Op::Move {
+        cx.step(Step::Flush);
+    }
     if cx.job.spec.op == Op::Move
         && let Err(e) = output.sync_all()
     {
@@ -1330,6 +1369,14 @@ fn local_room(cx: &mut Ctx, from: &Path, dest: &Path) -> bool {
         }
         _ => true,
     }
+}
+
+/// Remembers for the window that what was scanned may not fit in the `free` bytes of the
+/// destination. The copy goes on all the same: items may still be skipped.
+fn note_room(cx: &mut Ctx, free: Option<u64>) {
+    let mut p = cx.p();
+    let need = p.total_bytes;
+    p.short_of_room = free.filter(|f| *f < need).map(|f| (need, f));
 }
 
 fn no_room_text(need: u64, free: u64) -> String {
