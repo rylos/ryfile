@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.30 (2026-12-22)
 
 - A transfer waits for the ones before it that are still writing, moving or removing what it uses, whatever the disks and also through links: a copy of a copy is never taken halfway, and a file is not replaced while another transfer reads it. "Start now" and dragging do not put it before them
 - A server is the same by name and by address, and a btrfs on several disks counts them all
