@@ -554,7 +554,7 @@ fn ffprobe(path: &std::ffi::OsStr, out: &mut Facts) {
                     let fps = s["avg_frame_rate"].as_str().and_then(|r| {
                         let (a, b) = r.split_once('/')?;
                         let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
-                        (b > 0.0 && a > 0.0).then(|| a / b)
+                        (b > 0.0 && a > 0.0).then_some(a / b)
                     });
                     let codec = s["codec_name"].as_str().unwrap_or("?").to_uppercase();
                     set(

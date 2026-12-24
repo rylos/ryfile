@@ -115,7 +115,7 @@ pub fn stats(p: &Progress, op: &Op, verify: bool) -> Stats {
     }
     let rate = if smooth != 0.0 { smooth } else { avg };
     let remaining = (total_work - done_work).max(0.0);
-    let eta = (run && rate > 0.0 && p.status != Status::Scanning).then(|| remaining / rate * 1000.0);
+    let eta = (run && rate > 0.0 && p.status != Status::Scanning).then_some(remaining / rate * 1000.0);
     Stats { pct, now, avg, peak, eta, elapsed, by_bytes, verify, verified, total_work, done_work }
 }
 
