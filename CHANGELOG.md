@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.31 (2026-12-24)
+
+- A transfer that is paused, or waits for an answer, leaves its disks to the ones after it: a question asked while nobody is there no longer stops the whole queue. It goes on at once when resumed or answered; what needs its files still waits for it
+- Updated the libraries, with the security fixes of serde_json, url, curve25519-dalek and p521
+
 ## 0.8.30 (2026-12-22)
 
 - A transfer waits for the ones before it that are still writing, moving or removing what it uses, whatever the disks and also through links: a copy of a copy is never taken halfway, and a file is not replaced while another transfer reads it. "Start now" and dragging do not put it before them

@@ -1,6 +1,6 @@
 [package]
 name = "ryfile"
-version = "0.8.30"
+version = "0.8.31"
 edition = "2024"
 authors = ["Marco Ziliani"]
 license = "AGPL-3.0-or-later"
@@ -63,6 +63,16 @@ x11rb = { version = "0.13", default-features = false }
 [patch.crates-io]
 smb = { path = "vendor/smb" }
 smb-transport = { path = "vendor/smb-transport" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+rc_mutex = "warn"
+large_futures = "warn"
 
 [profile.release]
 lto = "fat"
