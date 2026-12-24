@@ -129,7 +129,7 @@ next file.
 | **Find** | fuzzy filter as you type, search in the subfolders, advanced search with regular expressions, text inside files, size and dates, saved searches |
 | **Organize** | colour labels, tags, ratings and comments kept with the file, columns and grouping by them; select by pattern, select the differences between panes |
 | **Servers** | SMB 2/3 with signing and encryption, SFTP (agent, keys, password, host keys pinned), MTP phones; saved connections sealed with AES-256-GCM; F4 opens ssh in an SFTP folder; files open where they are |
-| **Transfers** | copy and move with reflink and `copy_file_range`, conflicts (ask, overwrite, skip, keep both, newer), pause, speed limit, xxh3 verification, two at a time and a queue |
+| **Transfers** | copy and move with reflink and `copy_file_range`, conflicts (ask, overwrite, skip, keep both, newer), pause, speed limit, xxh3 verification, a queue per disk and server that can be reordered |
 | **Sync** | update, mirror or both ways between two folders, with the plan shown first; duplicate finder |
 | **Rename** | in place, or many at once with a mask, EXIF and song tags, regex find and replace, case, presets, live preview; swaps and chains work |
 | **Preview** | video and audio (libmpv), PDF pages (poppler), photos, text and code with syntax colours; a built-in editor |

@@ -2,7 +2,8 @@
 //! disk, server or USB drive, so that two copies do not slow each other down; jobs with
 //! nothing in common run together. The order can be changed and a job started at once, but
 //! never before what it needs: a copy of what another job is still writing, or the removal
-//! of what one still reads, waits for it whatever the disks.
+//! of what one still reads, waits for it whatever the disks. A job that is paused, or waits
+//! for an answer, leaves its disks to the others; it goes on at once when told to.
 
 use crate::jobs::{Op, Spec};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -26,6 +27,8 @@ struct Item {
     since: Instant,
     /// started by hand: waits for no disk
     now: bool,
+    /// paused or waiting for an answer: its disks are free
+    idle: bool,
 }
 
 /// What a job reads, takes away and writes.
@@ -134,7 +137,7 @@ impl Item {
             return true;
         }
         match (&self.keys, &before.keys) {
-            _ if self.now => false,
+            _ if self.now || before.idle => false,
             (Some(a), Some(b)) => a.iter().any(|k| b.contains(k)),
             _ => before.since.elapsed() < UNKNOWN_HOLDS,
         }
@@ -177,7 +180,7 @@ impl Queue {
         let uses = Uses::of(spec, targets);
         let mut s = self.state.lock().unwrap();
         let after = s.running.iter().chain(&s.waiting).filter(|b| uses.needs(&b.uses)).map(|b| b.id).collect();
-        s.waiting.push(Item { id, keys: None, uses, after, since: Instant::now(), now: false });
+        s.waiting.push(Item { id, keys: None, uses, after, since: Instant::now(), now: false, idle: false });
     }
 
     /// What the job uses, found out by its own thread, and its places with the links in them
@@ -262,6 +265,19 @@ impl Queue {
         }
         drop(s);
         self.cv.notify_all();
+    }
+
+    /// A running job stops for a pause or a question, or goes on.
+    pub fn set_idle(&self, id: u64, idle: bool) {
+        if let Some(r) = self.state.lock().unwrap().running.iter_mut().find(|r| r.id == id) {
+            r.idle = idle;
+        }
+        self.cv.notify_all();
+    }
+
+    #[cfg(test)]
+    pub fn idle(&self, id: u64) -> bool {
+        self.state.lock().unwrap().running.iter().any(|r| r.id == id && r.idle)
     }
 
     pub fn start_now(&self, id: u64) {
@@ -429,6 +445,28 @@ mod tests {
         let _four = q.turn(4, &go, || {}).unwrap();
         q.start_now(2);
         assert!(q.turn(2, &go, || {}).is_some());
+    }
+
+    /// Its disks only: who needs what it writes still waits.
+    #[test]
+    fn a_job_that_stands_still_frees_its_disks() {
+        let q = Queue::default();
+        let go = AtomicBool::new(false);
+        put(&q, 1, Op::Copy, "/a", &["net:nas"]);
+        put(&q, 2, Op::Copy, "/b", &["net:nas"]);
+        put(&q, 3, Op::Copy, "/dest/1/a", &["net:nas"]);
+        put(&q, 4, Op::Copy, "/d", &["net:nas"]);
+        let one = q.turn(1, &go, || {}).unwrap();
+        assert_eq!(q.waiting(), [(2, Some(1)), (3, Some(1)), (4, Some(1))]);
+        q.set_idle(1, true);
+        assert_eq!(q.waiting()[0], (2, None));
+        let two = q.turn(2, &go, || panic!("the disk is free")).unwrap();
+        assert_eq!(q.waiting(), [(3, Some(1)), (4, Some(2))]);
+        q.set_idle(1, false);
+        drop(two);
+        assert_eq!(q.waiting(), [(3, Some(1)), (4, Some(1))], "it goes on: its disk is taken again");
+        drop(one);
+        assert_eq!(q.waiting()[0], (3, None));
     }
 
     #[test]

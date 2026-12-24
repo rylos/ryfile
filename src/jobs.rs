@@ -277,6 +277,7 @@ pub struct Job {
     pub unattended: AtomicBool,
     /// a second try of what failed
     retry: Option<Retry>,
+    queue: Arc<Queue>,
 }
 
 impl Job {
@@ -403,6 +404,7 @@ impl Manager {
             files: Mutex::new(Files::default()),
             unattended: AtomicBool::new(unattended),
             retry,
+            queue: self.queue.clone(),
         });
         self.next += 1;
         self.jobs.push(job.clone());
@@ -527,12 +529,14 @@ impl Ctx<'_> {
                 p.paused = true;
                 p.halted_since = Some(Instant::now());
             }
+            self.job.queue.set_idle(self.job.id, true);
             self.job.repaint();
             let mut g = self.job.answer.lock().unwrap();
             while self.job.pause.load(Ordering::SeqCst) && !self.job.cancel.load(Ordering::SeqCst) {
                 g = self.job.cv.wait_timeout(g, Duration::from_millis(200)).unwrap().0;
             }
             drop(g);
+            self.job.queue.set_idle(self.job.id, false);
             let mut p = self.p();
             p.paused = false;
             p.resume();
@@ -713,6 +717,7 @@ impl Ctx<'_> {
             p.conflict = Some(info);
             p.halted_since = Some(Instant::now());
         }
+        self.job.queue.set_idle(self.job.id, true);
         self.job.ctx.request_repaint();
         let mut g = self.job.answer.lock().unwrap();
         while g.is_none() && !self.job.cancel.load(Ordering::SeqCst) && !self.job.unattended.load(Ordering::SeqCst) {
@@ -720,6 +725,7 @@ impl Ctx<'_> {
         }
         let got = g.take();
         drop(g);
+        self.job.queue.set_idle(self.job.id, false);
         {
             let mut p = self.p();
             p.conflict = None;
@@ -2520,6 +2526,41 @@ mod tests {
         assert_eq!(states, [FileState::Exists, FileState::Done, FileState::Skipped]);
         assert_eq!(fs::read(base.join("dst/a")).unwrap(), b"old");
         assert!(base.join("dst/b").exists() && !base.join("dst/c").exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A question and a pause free the disks, and the job takes them again when it goes on.
+    #[test]
+    fn a_question_and_a_pause_free_the_disks() {
+        let base = std::env::temp_dir().join(format!("ryfile-idle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::create_dir_all(base.join("dst")).unwrap();
+        for n in 0..200 {
+            fs::write(base.join(format!("src/{n:03}")), vec![1u8; 10_000]).unwrap();
+        }
+        fs::write(base.join("dst/000"), b"old").unwrap();
+        let sources = (0..200).map(|n| base.join(format!("src/{n:03}"))).collect();
+        let mut m = Manager::new(egui::Context::default());
+        // slow enough to be paused halfway
+        let j = m.start(Spec { op: Op::Copy, sources, dest: base.join("dst"), verify: false, policy: Conflict::Ask }, 1_000_000);
+        let until = |what: &str, f: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !f() {
+                assert!(t.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until("asked", &|| m.queue.idle(j.id));
+        assert_eq!(j.snapshot().status, Status::Waiting);
+        j.set_paused(true);
+        j.answer(Answer::Overwrite, false);
+        until("paused", &|| j.snapshot().status == Status::Running && m.queue.idle(j.id));
+        j.set_paused(false);
+        until("goes on", &|| !m.queue.idle(j.id));
+        j.limit.store(0, Ordering::Relaxed);
+        let p = wait(&j);
+        assert_eq!((p.status, p.done_files), (Status::Done, 200));
         fs::remove_dir_all(&base).unwrap();
     }
 
