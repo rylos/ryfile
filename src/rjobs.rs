@@ -393,7 +393,19 @@ fn remove_original(cx: &mut Ctx, sides: &Sides, c: &super::Copied, check: bool) 
     // a link by itself or by what it leads to, as it was seen when copied
     let followed = |p: &Path| sides.meta(p).ok().map(|m| super::Seen { size: m.size, mtime: m.mtime, dir: m.dir });
     let there = |d: Option<super::Seen>| d.is_some_and(|d| !d.dir && d.size == c.was.size);
-    if src != c.was && followed(&c.src) != Some(c.was) {
+    // some servers list a file being written as it was before: the file itself is asked
+    let opened = match crate::vfs::split(&c.src) {
+        Some((id, parts)) => sides.get(&id).and_then(|fs| fs.opened(&parts)),
+        None => Ok(None),
+    };
+    let opened = match opened {
+        Ok(o) => o,
+        Err(e) => {
+            cx.error(&c.src, trf("Copied, but the original could not be removed: {}", &[&describe(&e)]));
+            return;
+        }
+    };
+    if src != c.was && followed(&c.src) != Some(c.was) || opened.is_some_and(|o| o != (c.was.size, c.was.mtime)) {
         cx.error(&c.src, tr("Changed since it was copied: the original stays").into());
     } else if check && !there(sides.seen(&c.dst)) && !there(followed(&c.dst)) {
         cx.error(&c.src, tr("Its copy is no longer there: the original stays").into());

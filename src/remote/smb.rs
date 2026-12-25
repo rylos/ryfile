@@ -479,6 +479,14 @@ impl Fs for Smb {
         }
     }
 
+    fn opened(&self, path: &[String]) -> io::Result<Option<(u64, i64)>> {
+        let args = FileCreateArgs { options: CreateOptions::new().with_non_directory_file(true), ..read_only() };
+        self.with(path, args, |r| {
+            let Resource::File(f) = r else { return Err(errno(libc::EISDIR)) };
+            Ok(Some((f.get_len().map_err(map)?, unix(FileTime::from(f.times().0)))))
+        })
+    }
+
     fn reader(&self, path: &[String]) -> io::Result<Box<dyn Reader>> {
         let unc = self.unc(path)?;
         let file = match self.client.create_file(&unc, &read_only()).map_err(map)? {

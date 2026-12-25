@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.33 (2026-12-26)
+
+- A move from a Windows share opens each file again before removing it: one that another program is still writing stays, also when the server lists it as it was before
+
 ## 0.8.32 (2026-12-25)
 
 - A move to another disk or to a server removes the originals only once their copies are written on the disk, and only the files it copied: what was changed or added meanwhile stays, and is said

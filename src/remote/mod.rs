@@ -102,6 +102,13 @@ pub trait Writer: Write + Send {
 pub trait Fs: Send {
     fn list(&self, dir: &[String]) -> io::Result<Vec<Entry>>;
     fn stat(&self, path: &[String]) -> io::Result<Entry>;
+    /// Size and date (seconds) of a file as opening it tells them, where [`Fs::stat`] may
+    /// lag behind: Windows brings the listing of a folder up to date only once the program
+    /// writing the file has closed it. `None`: `stat` asks the file itself.
+    fn opened(&self, path: &[String]) -> io::Result<Option<(u64, i64)>> {
+        let _ = path;
+        Ok(None)
+    }
     fn reader(&self, path: &[String]) -> io::Result<Box<dyn Reader>>;
     /// `None`: a new file, replacing any; `Some(n)`: an existing file,
     /// written from byte n on (an upload that resumes).
