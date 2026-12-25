@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.32 (2026-12-25)
+
+- A move to another disk or to a server removes the originals only once their copies are written on the disk, and only the files it copied: what was changed or added meanwhile stays, and is said
+- An item that cannot be read (a folder without permission, a broken link towards a server) is an error, and its folder is not removed after a move
+- A move into the same folder reached by another path (mounted twice, two connections to one server) leaves the file alone
+- A file that appears at the destination during the copy is asked about, never replaced unasked
+- A server that no longer answers stops the transfer with one error, and "Try again" covers all that was left; before, ryfile could close
+- A write to a Windows share that failed could wait forever, and a share whose server went away held the transfer for a minute at each try: now it is told at once
+- The saved connections: a damaged file is no longer taken for an empty list and overwritten, and two ryfile open together no longer undo each other's changes. Another host or port asks for the server's key again
+- Copies keep tags, stars and comments, and the holes of sparse files; the text editor keeps tags and access lists, and saves through links
+- The git badges run nothing that a repository names (monitors, hooks, filters); a repository with its own filters has no badges
+- Moving into a folder already there on the same server renames the files instead of copying them
+- The queue goes on past a transfer that waits for a paused one
+- A drive that a transfer uses is not unmounted
+- "Reset to defaults" keeps the icons of the folders, the saved searches, the presets, the layouts and the descriptions
+- Icons follow the folders in a batch rename, and its undo
+- An archive with a name that is not valid text is listed whole
+- The player takes the audio and the subtitles in the language of the interface first
+
 ## 0.8.31 (2026-12-24)
 
 - A transfer that is paused, or waits for an answer, leaves its disks to the ones after it: a question asked while nobody is there no longer stops the whole queue. It goes on at once when resumed or answered; what needs its files still waits for it

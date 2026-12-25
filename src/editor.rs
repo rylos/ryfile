@@ -886,6 +886,9 @@ pub fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
         });
     }
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // the file a link leads to, the link stays
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = real.as_path();
     let mode = std::fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.ryfile-save-{}", std::process::id()));
@@ -893,6 +896,7 @@ pub fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(data)?;
         f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        crate::marks::copy_attrs(path, &tmp, true);
         f.sync_all()?;
         std::fs::rename(&tmp, path)
     })();
@@ -952,5 +956,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
         std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn saves_through_a_link_and_keeps_the_marks() {
+        let d = std::env::temp_dir().join(format!("ryfile-edl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (file, link) = (d.join("real"), d.join("link"));
+        std::fs::write(&file, "old").unwrap();
+        std::os::unix::fs::symlink("real", &link).unwrap();
+        let marks = crate::marks::Marks { rating: 6, ..Default::default() };
+        let kept = crate::marks::write(&file, &Default::default(), &marks).is_ok();
+        write_file(&link, b"new").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert!(!kept || crate::marks::read(&file).unwrap() == Some(marks));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

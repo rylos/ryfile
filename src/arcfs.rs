@@ -212,6 +212,8 @@ pub fn spawn(cmd: &mut Command, pw: Option<&str>) -> io::Result<Child> {
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
+            // gone with the thread that waits for it, never left behind
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
             Ok(())
         });
     }
@@ -496,7 +498,8 @@ fn read_members(archive: &Path, fmt: Format, pw: Option<&str>) -> Result<Vec<Mem
     let mut child = spawn(&mut cmd, pw).map_err(|_| Unread::Other(tool_missing(&program)))?;
     let stdout = BufReader::new(child.stdout.take().unwrap());
     let errors = read_errors(&mut child);
-    let lines = stdout.lines().map_while(Result::ok);
+    // a name that is not valid text does not end the list
+    let lines = stdout.split(b'\n').map_while(Result::ok).map(|l| String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(&l)).into_owned());
     let list = match fmt {
         Format::SevenZip => parse_7z(lines),
         Format::Rar => parse_rar(lines),

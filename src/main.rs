@@ -220,9 +220,7 @@ fn run() -> eframe::Result {
                 if let Some(name) = std::env::args().skip_while(|a| a != "--save").nth(1) {
                     c.name = name;
                     c.id = conns::new_id();
-                    let mut all = conns::load();
-                    all.push(c.clone());
-                    if let Err(e) = conns::store(&all) {
+                    if let Err(e) = conns::change(|all| all.push(c.clone())) {
                         eprintln!("cannot save: {e}");
                     }
                 }

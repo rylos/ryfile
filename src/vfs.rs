@@ -62,10 +62,13 @@ pub fn refresh_devices() {
     }
 }
 
-/// Saves the connections; those that changed are reconnected on next use.
-pub fn set_connections(list: Vec<Conn>) -> io::Result<()> {
-    let list: Vec<Conn> = list.into_iter().filter(|c| c.kind != conns::Kind::Mtp).collect();
-    conns::store(&list)?;
+/// Changes the saved connections, on the list as it is on the disk now; those that changed
+/// are reconnected on next use.
+pub fn change_connections(f: impl FnOnce(&mut Vec<Conn>)) -> io::Result<()> {
+    let list = conns::change(|all| {
+        f(all);
+        all.retain(|c| c.kind != conns::Kind::Mtp);
+    })?;
     let old = std::mem::replace(&mut *pool().conns.write().unwrap(), list.clone());
     let mut live = pool().live.lock().unwrap();
     for o in old {
@@ -386,12 +389,13 @@ pub fn start_of(id: &str) -> io::Result<PathBuf> {
     }
     let home = with(id, |fs| Ok(fs.home()))?;
     if !home.is_empty() {
-        let mut all = connections();
-        if let Some(x) = all.iter_mut().find(|x| x.id == id) {
-            x.path = home.join("/");
-        }
-        let _ = conns::store(&all);
-        *pool().conns.write().unwrap() = all;
+        let put = |all: &mut Vec<Conn>| {
+            if let Some(x) = all.iter_mut().find(|x| x.id == id) {
+                x.path = home.join("/");
+            }
+        };
+        let _ = conns::change(put);
+        put(&mut pool().conns.write().unwrap());
     }
     Ok(crate::conns::join(id, &home))
 }

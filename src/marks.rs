@@ -182,6 +182,23 @@ pub fn write(path: &Path, old: &Marks, new: &Marks) -> io::Result<()> {
     Ok(())
 }
 
+/// Gives `to` the user's attributes of `from`: tags, stars, comment and what other programs
+/// keep there; with `acl` its access list too. A file system without them is no error.
+pub fn copy_attrs(from: &Path, to: &Path, acl: bool) {
+    let (Ok(a), Ok(b)) = (cpath(from), cpath(to)) else { return };
+    let Ok(list) = names(&a) else { return };
+    for n in list.split(|&c| c == 0) {
+        let Ok(name) = std::str::from_utf8(n) else { continue };
+        if !(name.starts_with("user.") || acl && name == "system.posix_acl_access") {
+            continue;
+        }
+        if let Ok(Some(v)) = get(&a, name) {
+            // SAFETY: valid C strings and a buffer with its length
+            unsafe { libc::setxattr(b.as_ptr(), cname(name).as_ptr(), v.as_ptr().cast(), v.len(), 0) };
+        }
+    }
+}
+
 /// Whether a listing of `dir` reads the marks: on the local file systems that keep them,
 /// never on a network one (a call more for each file would go to the server).
 pub fn kept_here(dir: &Path) -> bool {

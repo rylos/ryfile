@@ -395,12 +395,23 @@ impl App {
         }
     }
 
+    /// Whether a transfer that is not over, waiting or paused included, reads or writes the
+    /// drive `dev`.
+    fn drive_in_use(&self, dev: &str) -> bool {
+        let Some(at) = self.devices.iter().find(|d| d.dev.as_deref() == Some(dev)).and_then(|d| d.mount.clone()) else { return false };
+        self.jobs
+            .jobs
+            .iter()
+            .any(|j| !j.prog.lock().unwrap().status.finished() && std::iter::once(&j.spec.dest).chain(&j.spec.sources).any(|p| p.starts_with(&at)))
+    }
+
     pub fn rename_conn(&mut self, id: &str, name: &str) {
-        let mut all = crate::vfs::connections();
-        if let Some(c) = all.iter_mut().find(|c| c.id == id) {
-            c.name = name.trim().to_string();
-        }
-        if let Err(e) = crate::vfs::set_connections(all) {
+        let put = |all: &mut Vec<crate::conns::Conn>| {
+            if let Some(c) = all.iter_mut().find(|c| c.id == id) {
+                c.name = name.trim().to_string();
+            }
+        };
+        if let Err(e) = crate::vfs::change_connections(put) {
             self.toast(e.to_string(), true);
         }
     }
@@ -408,8 +419,7 @@ impl App {
     pub fn delete_conn(&mut self, id: &str) {
         self.leave_conn(id);
         crate::vfs::disconnect(id);
-        let all: Vec<_> = crate::vfs::connections().into_iter().filter(|c| c.id != id).collect();
-        if let Err(e) = crate::vfs::set_connections(all) {
+        if let Err(e) = crate::vfs::change_connections(|all| all.retain(|c| c.id != id)) {
             self.toast(e.to_string(), true);
         }
         // its icon chosen by hand goes with it
@@ -842,6 +852,9 @@ impl App {
                         Err(e) => vec![crate::app::BgDone::Toast(trf("Cannot mount {}: {}", &[&dev, &e]), true)],
                     });
                 }
+                Click::Unmount(dev, _) if self.drive_in_use(&dev) => {
+                    self.toast(tr("A transfer uses this drive: wait for it or cancel it").to_string(), true);
+                }
                 Click::Unmount(dev, power) => {
                     // leave the drive first, or it stays busy
                     if let Some(m) = self.devices.iter().find(|d| d.dev.as_deref() == Some(&dev)).and_then(|d| d.mount.clone()) {
@@ -952,9 +965,11 @@ impl App {
                             }
                         }
                         Group::Conn => {
-                            let mut all = crate::vfs::connections();
-                            if crate::sideorder::move_in(&mut all, from, to)
-                                && let Err(e) = crate::vfs::set_connections(all)
+                            // the places are those of the list shown
+                            let mut shown: Vec<String> = crate::vfs::connections().into_iter().map(|c| c.id).collect();
+                            if crate::sideorder::move_in(&mut shown, from, to)
+                                && let Err(e) =
+                                    crate::vfs::change_connections(|all| all.sort_by_key(|c| shown.iter().position(|id| *id == c.id).unwrap_or(usize::MAX)))
                             {
                                 self.toast(e.to_string(), true);
                             }

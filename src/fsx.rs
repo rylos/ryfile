@@ -403,7 +403,7 @@ pub fn local_time(t: i64) -> LocalTime {
         tm
     };
     LocalTime {
-        year: tm.tm_year + 1900,
+        year: tm.tm_year.saturating_add(1900),
         month: (tm.tm_mon + 1) as u32,
         day: tm.tm_mday as u32,
         hour: tm.tm_hour as u32,
@@ -429,7 +429,7 @@ pub fn eza_date(t: i64, full: bool) -> String {
     if full {
         return format!("{:>2} {} {} {:02}:{:02}", lt.day, m, lt.year, lt.hour, lt.min);
     }
-    if (now() - t).abs() < 180 * 86400 { format!("{:>2} {} {:02}:{:02}", lt.day, m, lt.hour, lt.min) } else { format!("{:>2} {} {:>5}", lt.day, m, lt.year) }
+    if now().abs_diff(t) < 180 * 86400 { format!("{:>2} {} {:02}:{:02}", lt.day, m, lt.hour, lt.min) } else { format!("{:>2} {} {:>5}", lt.day, m, lt.year) }
 }
 
 pub fn iso_date(t: i64) -> String {

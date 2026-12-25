@@ -1202,7 +1202,7 @@ impl App {
             Ok(()) => {
                 self.pane_mut().renamed(&edit.path, &to);
                 self.undo.push(Undo::Renamed(vec![(edit.path.clone(), to.clone())]));
-                self.folder_moved(&edit.path, &to);
+                self.folders_moved(&[(edit.path.clone(), to.clone())]);
                 self.thumbs.forget(&edit.path);
                 self.pane_mut().select_after = Some(vec![to]);
                 self.reload_remote();
@@ -1375,11 +1375,15 @@ impl App {
         let mut errors = 0;
         let what = match u {
             Undo::Renamed(pairs) => {
+                let mut back = Vec::new();
                 for (from, to) in pairs.iter().rev() {
                     if crate::vfs::rename(to, from).is_err() {
                         errors += 1;
+                    } else {
+                        back.push((to.clone(), from.clone()));
                     }
                 }
+                self.folders_moved(&back);
                 tr("rename")
             }
             Undo::Moved(pairs) => {

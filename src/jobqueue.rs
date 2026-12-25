@@ -154,7 +154,23 @@ impl State {
     /// The job the waiting one at `i` waits for: a running one, or one before it.
     fn blocker(&self, i: usize) -> Option<u64> {
         let w = &self.waiting[i];
-        self.running.iter().chain(&self.waiting[..i]).find(|b| w.waits_for(b)).map(|b| b.id)
+        let stuck = self.stuck();
+        let before = self.running.iter().chain(self.waiting[..i].iter());
+        before.into_iter().find(|b| if stuck.contains(&b.id) { w.after.contains(&b.id) } else { w.waits_for(b) }).map(|b| b.id)
+    }
+
+    /// The waiting jobs that need one standing still, or that need such a one: they hold no
+    /// disk, those after them go on.
+    fn stuck(&self) -> HashSet<u64> {
+        let mut still: HashSet<u64> = self.running.iter().filter(|r| r.idle).map(|r| r.id).collect();
+        let mut stuck = HashSet::new();
+        for w in &self.waiting {
+            if w.after.iter().any(|a| still.contains(a)) {
+                still.insert(w.id);
+                stuck.insert(w.id);
+            }
+        }
+        stuck
     }
 }
 
@@ -459,6 +475,9 @@ mod tests {
         let one = q.turn(1, &go, || {}).unwrap();
         assert_eq!(q.waiting(), [(2, Some(1)), (3, Some(1)), (4, Some(1))]);
         q.set_idle(1, true);
+        q.move_to(2, 2);
+        assert_eq!(q.waiting(), [(3, Some(1)), (4, None), (2, Some(4))], "3 waits for the one that stands still: it holds no disk");
+        q.move_to(2, 0);
         assert_eq!(q.waiting()[0], (2, None));
         let two = q.turn(2, &go, || panic!("the disk is free")).unwrap();
         assert_eq!(q.waiting(), [(3, Some(1)), (4, Some(2))]);

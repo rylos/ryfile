@@ -203,6 +203,14 @@ impl App {
                 sidebar_width: keep.sidebar_width,
                 commands: keep.commands,
                 keys: keep.keys,
+                // what the user has made, not chosen
+                folder_icons: keep.folder_icons,
+                rename_presets: keep.rename_presets,
+                saved_searches: keep.saved_searches,
+                layouts: keep.layouts,
+                layout_before: keep.layout_before,
+                section_labels: keep.section_labels,
+                descriptions: keep.descriptions,
                 ..Config::default()
             };
             self.limit = self.cfg.speed_limit;

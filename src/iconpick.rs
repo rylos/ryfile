@@ -43,16 +43,16 @@ impl FolderIcons {
         self.paths.get(&key(path)).or_else(|| self.names.get(name))
     }
 
-    /// A folder renamed or moved: the icons given to it, and below it, follow.
-    pub fn moved(&mut self, from: &Path, to: &Path) -> bool {
-        let from = key(from);
-        let to = key(to);
-        let hit: Vec<String> = self.paths.keys().filter(|p| **p == from || p.starts_with(&format!("{from}/"))).cloned().collect();
-        for p in &hit {
-            if let Some(v) = self.paths.remove(p) {
-                self.paths.insert(format!("{to}{}", &p[from.len()..]), v);
-            }
-        }
+    /// Folders renamed or moved: the icons given to them, and below them, follow. All at
+    /// once: two of them may have swapped their names.
+    pub fn moved(&mut self, pairs: &[(PathBuf, PathBuf)]) -> bool {
+        let pairs: Vec<(String, String)> = pairs.iter().map(|(a, b)| (key(a), key(b))).collect();
+        let new = |p: &str| {
+            pairs.iter().find_map(|(from, to)| p.strip_prefix(from.as_str()).filter(|r| r.is_empty() || r.starts_with('/')).map(|r| format!("{to}{r}")))
+        };
+        let hit: Vec<(String, String)> = self.paths.keys().filter_map(|p| Some((p.clone(), new(p)?))).collect();
+        let icons: Vec<_> = hit.iter().filter_map(|(p, to)| Some((to.clone(), self.paths.remove(p)?))).collect();
+        self.paths.extend(icons);
         !hit.is_empty()
     }
 }
@@ -495,9 +495,9 @@ impl crate::app::App {
         }
     }
 
-    /// A folder renamed or moved by ryfile: the icons given to it follow.
-    pub fn folder_moved(&mut self, from: &Path, to: &Path) {
-        if self.cfg.folder_icons.moved(from, to) {
+    /// Folders renamed or moved by ryfile: the icons given to them follow.
+    pub fn folders_moved(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        if self.cfg.folder_icons.moved(pairs) {
             set(&self.cfg.folder_icons);
             self.cfg.save();
         }
@@ -536,9 +536,14 @@ mod tests {
         r.paths.insert("/a/x".into(), FolderIcon::default());
         r.paths.insert("/a/x/y".into(), FolderIcon::default());
         r.paths.insert("/a/xy".into(), FolderIcon::default());
-        assert!(r.moved(Path::new("/a/x"), Path::new("/b/z")));
+        assert!(r.moved(&[("/a/x".into(), "/b/z".into())]));
         let keys: Vec<&str> = r.paths.keys().map(String::as_str).collect();
         assert_eq!(keys, ["/a/xy", "/b/z", "/b/z/y"]);
+        // two folders that swap their names swap their icons
+        r.paths.get_mut("/a/xy").unwrap().c = "red".into();
+        assert!(r.moved(&[("/a/xy".into(), "/b/z".into()), ("/b/z".into(), "/a/xy".into())]));
+        assert_eq!((r.paths["/b/z"].c.as_str(), r.paths["/a/xy"].c.as_str()), ("red", ""));
+        assert!(r.paths.contains_key("/a/xy/y"));
     }
 
     #[test]

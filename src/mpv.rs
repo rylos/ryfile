@@ -222,6 +222,10 @@ impl Player {
                 return None;
             }
             let vol = volume.clamp(0.0, 130.0).to_string();
+            let langs = match crate::i18n::current() {
+                crate::i18n::Lang::It => "ita,it,eng,en",
+                crate::i18n::Lang::En => "eng,en",
+            };
             for (k, v) in [
                 ("vo", "libmpv"),
                 ("config", "no"),
@@ -235,9 +239,9 @@ impl Player {
                 ("idle", "yes"),
                 ("audio-display", "embedded-first"),
                 ("volume", vol.as_str()),
-                // Italian first, then English; subtitles only when forced or marked default
-                ("alang", "ita,it,eng,en"),
-                ("slang", "ita,it,eng,en"),
+                // the interface's language first, then English; subtitles only when forced or marked default
+                ("alang", langs),
+                ("slang", langs),
                 ("subs-fallback", "default"),
             ] {
                 let (k, v) = (CString::new(k).ok()?, CString::new(v).ok()?);

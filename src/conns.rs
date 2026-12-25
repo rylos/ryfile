@@ -206,11 +206,25 @@ struct Stored {
     key_secret: String,
 }
 
+/// The saved connections; none when their file cannot be read (it is left as it is).
 pub fn load() -> Vec<Conn> {
-    let Ok(bytes) = std::fs::read(store_file()) else { return Vec::new() };
-    let stored: Vec<Stored> = serde_json::from_slice(&bytes).unwrap_or_default();
-    let key = key_at(&key_file(), false).ok().flatten();
-    stored
+    read_at(&store_file(), &key_file()).unwrap_or_else(|e| {
+        eprintln!("ryfile: {e}");
+        Vec::new()
+    })
+}
+
+/// An unreadable file is an error, never an empty list: saved again it would lose them all.
+fn read_at(file: &Path, key: &Path) -> io::Result<Vec<Conn>> {
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let stored: Vec<Stored> =
+        serde_json::from_slice(&bytes).map_err(|e| io::Error::other(trf("The file of the connections is damaged, it was left as it is: {}", &[&e])))?;
+    let key = key_at(key, false)?;
+    Ok(stored
         .into_iter()
         .map(|s| {
             let mut c = s.conn;
@@ -220,10 +234,29 @@ pub fn load() -> Vec<Conn> {
             }
             c
         })
-        .collect()
+        .collect())
 }
 
-pub fn store(conns: &[Conn]) -> io::Result<()> {
+/// One change at a time, across all the ryfile running, made on the list as it is on the
+/// disk now. Returns the new list.
+pub fn change(f: impl FnOnce(&mut Vec<Conn>)) -> io::Result<Vec<Conn>> {
+    use std::os::fd::AsRawFd;
+    let file = store_file();
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(file.with_extension("lock"))?;
+    // SAFETY: an open descriptor; the lock goes with it
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut all = read_at(&file, &key_file())?;
+    f(&mut all);
+    store(&all)?;
+    Ok(all)
+}
+
+fn store(conns: &[Conn]) -> io::Result<()> {
     let needs_key = conns.iter().any(|c| !c.password.is_empty() || (c.auth == "own" && !c.ssh_key.is_empty()));
     let key = if needs_key { key_at(&key_file(), true)? } else { key_at(&key_file(), false)? };
     let stored: Vec<Stored> = conns
@@ -243,13 +276,13 @@ pub fn store(conns: &[Conn]) -> io::Result<()> {
 
 /// Saves the server key an SFTP connection learnt on its first visit.
 pub fn pin_host_key(id: &str, key: &str) {
-    let mut all = load();
-    if let Some(c) = all.iter_mut().find(|c| c.id == id)
-        && c.host_key.is_empty()
-    {
-        c.host_key = key.to_string();
-        let _ = store(&all);
-    }
+    let _ = change(|all| {
+        if let Some(c) = all.iter_mut().find(|c| c.id == id)
+            && c.host_key.is_empty()
+        {
+            c.host_key = key.to_string();
+        }
+    });
 }
 
 /// This process keeps the connections, so it may remember a server's key on the first
@@ -366,6 +399,17 @@ mod tests {
         assert_eq!(join("ab12", &parts), PathBuf::from("/:ab12/Share/a b"));
         assert!(is_remote(Path::new("/:x/y")));
         assert!(!is_remote(Path::new("/srv/x")));
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_an_empty_list() {
+        let d = std::env::temp_dir().join(format!("ryfile-conns-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (file, key) = (d.join("c.json"), d.join("key"));
+        assert!(read_at(&file, &key).unwrap().is_empty());
+        std::fs::write(&file, b"[{\"id\": ").unwrap();
+        assert!(read_at(&file, &key).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

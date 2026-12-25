@@ -480,7 +480,25 @@ struct Ctx<'a> {
     exists: bool,
     /// where the last file went: another name than asked when both were kept
     landed: PathBuf,
+    /// a move that copies: the originals to take away once the copies are on the disk
+    pending: Vec<Pending>,
+    settled: Instant,
+    /// a server no longer answers: what is left is not tried, only noted for another try
+    lost: bool,
+    /// the server does not rename between these two places
+    no_renames: bool,
 }
+
+/// An item that a move has copied, its originals still there.
+struct Pending {
+    root: PathBuf,
+    copied: Vec<Copied>,
+    /// a folder that may keep something on purpose: nothing is said of it
+    quiet: bool,
+}
+
+/// The originals of a move are taken away this often, the copies written out first.
+const SETTLE_EVERY: Duration = Duration::from_secs(5);
 
 /// How things stood before an item, to tell afterwards what it has come to.
 struct Before {
@@ -642,14 +660,56 @@ impl Ctx<'_> {
         }
     }
 
-    /// How many files of a move still have their original; [`Ctx::gone`] goes back to it once
-    /// those after it have lost theirs.
+    /// How many files of a move still have their original, to give to [`Ctx::arrived`].
     fn copied(&self) -> usize {
         self.job.files.lock().unwrap().copied.len()
     }
 
-    fn gone(&self, mark: usize) {
-        self.job.files.lock().unwrap().copied.truncate(mark);
+    /// `root` has been copied whole, with what was noted from `mark` on: its originals go at
+    /// the next [`rjobs::settle`].
+    fn arrived(&mut self, root: &Path, mark: usize) {
+        let copied = {
+            let mut f = self.job.files.lock().unwrap();
+            let mark = mark.min(f.copied.len());
+            f.copied.split_off(mark)
+        };
+        self.pending.push(Pending { root: root.to_path_buf(), copied, quiet: false });
+    }
+
+    /// Nothing could be done: every item is noted, to be tried again.
+    fn none_done(&mut self) {
+        let spec = &self.job.spec;
+        if !matches!(spec.op, Op::Copy | Op::Move) {
+            return;
+        }
+        let all = spec.sources.iter().filter(|s| s.parent() != Some(spec.dest.as_path()));
+        let pairs: Vec<_> = all.filter_map(|s| Some((s.clone(), self.target(s).unwrap_or(spec.dest.join(s.file_name()?))))).collect();
+        self.job.files.lock().unwrap().failed = pairs;
+    }
+
+    /// The items of a folder; one that cannot be read is an error (then the folder is not
+    /// whole: `false`).
+    fn kids(&mut self, dir: &Path) -> (Vec<PathBuf>, bool) {
+        let (mut kids, mut whole) = (Vec::new(), true);
+        match fs::read_dir(dir) {
+            Ok(rd) => {
+                for e in rd {
+                    match e {
+                        Ok(e) => kids.push(e.path()),
+                        Err(e) => {
+                            self.error(dir, fsx::describe(&e));
+                            whole = false;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                self.error(dir, fsx::describe(&e));
+                whole = false;
+            }
+        }
+        by_name(&mut kids);
+        (kids, whole)
     }
 
     fn step(&mut self, s: Step) {
@@ -864,6 +924,10 @@ fn run(job: &Job) {
         window_bytes: 0,
         exists: false,
         landed: PathBuf::new(),
+        pending: Vec::new(),
+        settled: Instant::now(),
+        lost: false,
+        no_renames: false,
     };
     // the first sample, where the job starts
     cx.sample(true);
@@ -988,6 +1052,21 @@ fn transfer(cx: &mut Ctx) -> R<()> {
     if elsewhere {
         note_room(cx, fsx::space(&spec.dest).map(|(free, _)| free));
     }
+    let r = transfer_each(cx, &spec, dest_dev);
+    // also after a cancel: what has arrived whole leaves its original
+    if moving {
+        rjobs::settle(cx, &mut rjobs::Sides::default());
+    }
+    r?;
+    if moving {
+        rjobs::finish_move(cx);
+    }
+    Ok(())
+}
+
+fn transfer_each(cx: &mut Ctx, spec: &Spec, dest_dev: Option<u64>) -> R<()> {
+    let moving = spec.op == Op::Move;
+    let mut places = rjobs::Places::default();
     for src in &spec.sources {
         let Ok(sm) = fs::symlink_metadata(src) else {
             cx.error(src, tr("No longer exists").into());
@@ -995,7 +1074,11 @@ fn transfer(cx: &mut Ctx) -> R<()> {
         };
         let name = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let again = cx.target(src);
-        let same_dir = again.is_none() && src.parent() == Some(spec.dest.as_path());
+        let same_dir = match &again {
+            None => src.parent() == Some(spec.dest.as_path()) || places.same(&rjobs::Sides::default(), src, &spec.dest.join(&name)),
+            // on a second try only a move onto itself matters
+            Some(t) => moving && places.same(&rjobs::Sides::default(), src, t),
+        };
         if same_dir {
             if moving {
                 continue;
@@ -1019,15 +1102,11 @@ fn transfer(cx: &mut Ctx) -> R<()> {
         let mark = cx.copied();
         let ok = copy_tree(cx, src, &target, &sm, true)?;
         if moving && ok {
-            cx.step(Step::Remove);
-            match crate::trash::remove_tree(src) {
-                Ok(()) => cx.gone(mark),
-                Err(e) => cx.error(src, trf("Copied, but the original could not be removed: {}", &[&fsx::describe(&e)])),
+            cx.arrived(src, mark);
+            if cx.settled.elapsed() > SETTLE_EVERY {
+                rjobs::settle(cx, &mut rjobs::Sides::default());
             }
         }
-    }
-    if moving {
-        rjobs::finish_move(cx);
     }
     Ok(())
 }
@@ -1041,7 +1120,14 @@ fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
         // something in it stays: item by item into a folder of its own
         let _ = fs::set_permissions(dst, fs::Permissions::from_mode(sm.mode() & 0o7777));
     }
-    rename_item(cx, src, dst, sm)?;
+    if !rename_item(cx, src, dst, sm)? {
+        // one file system mounted twice: no rename from one mount to the other
+        let mark = cx.copied();
+        if copy_tree(cx, src, dst, sm, false)? {
+            cx.arrived(src, mark);
+        }
+        return Ok(());
+    }
     let ok = {
         let p = cx.p();
         p.errors.len() == errors && p.skipped == skipped
@@ -1053,7 +1139,8 @@ fn move_rename(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
     Ok(())
 }
 
-fn rename_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()> {
+/// False: nothing done, the two are not on one mount.
+fn rename_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool> {
     cx.checkpoint(0)?;
     cx.step(Step::Rename);
     cx.p().current = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1064,27 +1151,43 @@ fn rename_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
             let mut p = cx.p();
             p.moved.push((src.to_path_buf(), dst.to_path_buf()));
             p.done_files += size.1;
-            return Ok(());
+            return Ok(true);
         }
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) || e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => return Ok(false),
         Err(e) => {
             cx.error(src, fsx::describe(&e));
-            return Ok(());
+            return Ok(true);
         }
     }
     let dm = fs::symlink_metadata(dst).ok();
     if sm.is_dir() && dm.as_ref().map(|m| m.is_dir()).unwrap_or(false) {
         // merge: move each child, then drop the emptied folder
-        let Ok(rd) = fs::read_dir(src) else { return Ok(()) };
-        let children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        for c in children {
-            let Ok(cm) = fs::symlink_metadata(&c) else { continue };
+        for c in cx.kids(src).0 {
+            let cm = match fs::symlink_metadata(&c) {
+                Ok(m) => m,
+                Err(e) => {
+                    cx.error(&c, fsx::describe(&e));
+                    continue;
+                }
+            };
             let t = dst.join(c.file_name().unwrap_or_default());
             move_rename(cx, &c, &t, &cm)?;
         }
-        let _ = fs::remove_dir(src);
+        if fs::remove_dir(src).is_err() && !cx.pending.is_empty() {
+            // empty once the originals below it are gone
+            cx.pending.push(Pending { root: src.to_path_buf(), copied: Vec::new(), quiet: true });
+        }
         cx.p().done_files += 1;
-        return Ok(());
+        return Ok(true);
+    }
+    if dm.as_ref().is_some_and(|d| d.dev() != sm.dev()) {
+        return Ok(false);
+    }
+    if dm.as_ref().is_some_and(|d| d.ino() == sm.ino()) {
+        // another name of the same file: renamed over it, nothing would move
+        cx.skip_bytes(size.0, size.1);
+        return Ok(true);
     }
     match cx.resolve(src, dst, sm)? {
         None => cx.skip_bytes(size.0, size.1),
@@ -1093,7 +1196,7 @@ fn rename_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
                 // a folder replaced, or a folder over a file: the old one to the trash first
                 if (dm.as_ref().is_some_and(|m| m.is_dir()) || sm.is_dir()) && !clear_target(cx, src, dst) {
                     cx.skip_bytes(size.0, size.1);
-                    return Ok(());
+                    return Ok(true);
                 }
                 match fs::rename(src, &target) {
                     Ok(()) => {
@@ -1117,7 +1220,7 @@ fn rename_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<()>
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Makes room for an overwrite that replaces a folder (or puts a folder over a file):
@@ -1204,23 +1307,22 @@ fn copy_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
                 cx.error(dst, fsx::describe(&e));
                 return Ok(false);
             }
+            crate::marks::copy_attrs(src, dst, false);
             if top {
                 cx.p().created.push(dst.to_path_buf());
             }
         }
-        let mut all = true;
-        let mut entries: Vec<PathBuf> = match fs::read_dir(src) {
-            Ok(rd) => rd.flatten().map(|e| e.path()).collect(),
-            Err(e) => {
-                cx.error(src, fsx::describe(&e));
-                return Ok(false);
-            }
-        };
-        by_name(&mut entries);
+        let (entries, mut all) = cx.kids(src);
         for c in entries {
-            let Ok(cm) = fs::symlink_metadata(&c) else { continue };
             let t = dst.join(c.file_name().unwrap_or_default());
-            all &= copy_tree(cx, &c, &t, &cm, false)?;
+            match fs::symlink_metadata(&c) {
+                Ok(cm) => all &= copy_tree(cx, &c, &t, &cm, false)?,
+                Err(e) => {
+                    // left out of a move without a word, it would go with its folder
+                    cx.error(&c, fsx::describe(&e));
+                    all = false;
+                }
+            }
         }
         let _ = fs::set_permissions(dst, fs::Permissions::from_mode(sm.mode() & 0o7777));
         set_times(dst, sm);
@@ -1252,7 +1354,8 @@ fn copy_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
         },
         Err(_) => dst.to_path_buf(),
     };
-    cx.landed.clone_from(&target);
+    // what is replaced with the user's word; a folder has gone to the trash
+    let over = existed_before && target == dst && fs::symlink_metadata(dst).is_ok();
     if ft.is_symlink() {
         let link = match fs::read_link(src) {
             Ok(l) => l,
@@ -1261,15 +1364,19 @@ fn copy_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
                 return Ok(false);
             }
         };
-        let _ = fs::remove_file(&target);
-        if let Err(e) = std::os::unix::fs::symlink(&link, &target) {
+        // beside it first: a file system without links keeps the file that was there
+        let part = part_file(&target);
+        let _ = fs::remove_file(&part);
+        if let Err(e) = std::os::unix::fs::symlink(&link, &part) {
             cx.error(src, fsx::describe(&e));
             return Ok(false);
         }
+        let Some(over) = put_in_place(cx, &part, src, &target, sm, over)? else { return Ok(false) };
+        let landed = cx.landed.clone();
         let mut p = cx.p();
         p.done_files += 1;
-        if top && !(existed_before && target == dst) {
-            p.created.push(target);
+        if top && !over {
+            p.created.push(landed);
         }
         return Ok(true);
     }
@@ -1278,11 +1385,50 @@ fn copy_item(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, top: bool)
         cx.p().done_files += 1;
         return Ok(false);
     }
-    let ok = copy_file(cx, src, &target, sm)?;
-    if ok && top && !(existed_before && target == dst) {
-        cx.p().created.push(target);
+    let done = copy_file(cx, src, &target, sm, over)?;
+    if done == Some(false) && top {
+        let landed = cx.landed.clone();
+        cx.p().created.push(landed);
     }
-    Ok(ok)
+    Ok(done.is_some())
+}
+
+/// Gives a finished `part` its name. Something that has come there meanwhile is asked about,
+/// never replaced unasked (`over`: the user has said to replace it). Whether something was
+/// replaced; none when the item was skipped or failed, `part` gone.
+fn put_in_place(cx: &mut Ctx, part: &Path, src: &Path, dst: &Path, sm: &fs::Metadata, mut over: bool) -> R<Option<bool>> {
+    let mut target = dst.to_path_buf();
+    loop {
+        let r = if over { fs::rename(part, &target) } else { fsx::rename_noreplace(part, &target) };
+        match r {
+            Ok(()) => {
+                cx.landed = target;
+                return Ok(Some(over));
+            }
+            Err(e) if !over && e.raw_os_error() == Some(libc::EEXIST) => match cx.resolve(src, &target, sm) {
+                Ok(Some(t)) => {
+                    over = t == target;
+                    target = t;
+                }
+                Ok(None) => {
+                    let _ = fs::remove_file(part);
+                    let mut p = cx.p();
+                    p.done_files += 1;
+                    p.skipped += 1;
+                    return Ok(None);
+                }
+                Err(stop) => {
+                    let _ = fs::remove_file(part);
+                    return Err(stop);
+                }
+            },
+            Err(e) => {
+                let _ = fs::remove_file(part);
+                cx.error(&target, fsx::describe(&e));
+                return Ok(None);
+            }
+        }
+    }
 }
 
 /// Where a file is written until complete (Dolphin's `<name>.part`).
@@ -1302,7 +1448,8 @@ fn part_name(dst: &Path) -> PathBuf {
     dst.with_file_name(p)
 }
 
-fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool> {
+/// Whether it replaced something; none when it was not copied.
+fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata, over: bool) -> R<Option<bool>> {
     let name = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
     {
         let mut p = cx.p();
@@ -1316,7 +1463,7 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
         Err(e) => {
             cx.error(src, fsx::describe(&e));
             cx.skip_bytes(sm.len(), 1);
-            return Ok(false);
+            return Ok(None);
         }
     };
     let part = part_file(dst);
@@ -1326,7 +1473,7 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
         Err(e) => {
             cx.error(dst, fsx::describe(&e));
             cx.skip_bytes(sm.len(), 1);
-            return Ok(false);
+            return Ok(None);
         }
     };
     let res = copy_data(cx, &input, &output, sm.len());
@@ -1349,8 +1496,10 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
             cx.p().verify_skip += copied;
         }
         cx.free(sm.len() - copied, false);
-        return Ok(false);
+        return Ok(None);
     }
+    // before the mode: a read-only file takes no attributes
+    crate::marks::copy_attrs(src, &part, false);
     let _ = output.set_permissions(fs::Permissions::from_mode(sm.mode() & 0o7777));
     set_file_times(&output, sm);
     // a move deletes the original next: the copy must be on disk first
@@ -1366,7 +1515,7 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
         if cx.job.spec.verify {
             cx.p().verify_skip += sm.len();
         }
-        return Ok(false);
+        return Ok(None);
     }
     drop(output);
     if cx.job.spec.verify {
@@ -1389,16 +1538,14 @@ fn copy_file(cx: &mut Ctx, src: &Path, dst: &Path, sm: &fs::Metadata) -> R<bool>
         if !same {
             let _ = fs::remove_file(&part);
             cx.error(src, tr("Verification failed: the copy differs from the original").into());
-            return Ok(false);
+            return Ok(None);
         }
     }
-    if let Err(e) = fs::rename(&part, dst) {
-        let _ = fs::remove_file(&part);
-        cx.error(dst, fsx::describe(&e));
-        return Ok(false);
+    let done = put_in_place(cx, &part, src, dst, sm, over)?;
+    if done.is_some() {
+        cx.p().done_files += 1;
     }
-    cx.p().done_files += 1;
-    Ok(true)
+    Ok(done)
 }
 
 /// The xxh3 of a file, read for a verification: its pause and samples as the copy's. `from`:
@@ -1432,6 +1579,9 @@ fn copy_data(cx: &mut Ctx, input: &File, output: &File, size: u64) -> R<io::Resu
         cx.free(size, true);
         cx.p().cur_done = size;
         return Ok(Ok(()));
+    }
+    if let Some(r) = copy_sparse(cx, input, output)? {
+        return Ok(r);
     }
     let mut done = 0u64;
     let mut use_cfr = true;
@@ -1485,6 +1635,72 @@ fn copy_data(cx: &mut Ctx, input: &File, output: &File, size: u64) -> R<io::Resu
         cx.free(size - done, false);
     }
     Ok(Ok(()))
+}
+
+/// A file with holes (a virtual machine's disk): only its data is copied, the holes stay
+/// holes. None: it has none, or the file system does not tell; nothing was written.
+fn copy_sparse(cx: &mut Ctx, input: &File, output: &File) -> R<Option<io::Result<()>>> {
+    use std::os::unix::fs::FileExt;
+    let Ok(m) = input.metadata() else { return Ok(None) };
+    let len = m.len();
+    if m.blocks() * 512 >= len {
+        return Ok(None);
+    }
+    // SAFETY: an open descriptor
+    let seek = |from: u64, what: i32| match unsafe { libc::lseek(input.as_raw_fd(), from as libc::off_t, what) } {
+        n if n >= 0 => Ok(n as u64),
+        _ => Err(io::Error::last_os_error()),
+    };
+    let mut buf = vec![0u8; 1 << 20];
+    let mut at = 0u64;
+    while at < len {
+        let data = match seek(at, libc::SEEK_DATA) {
+            Ok(d) => d.min(len),
+            // only a hole is left
+            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => len,
+            Err(_) if at == 0 => {
+                let _ = seek(0, libc::SEEK_SET);
+                return Ok(None);
+            }
+            Err(e) => return Ok(Some(Err(e))),
+        };
+        if data > at {
+            // the verification reads the holes too
+            cx.free(data - at, true);
+            cx.p().cur_done = data;
+            at = data;
+            continue;
+        }
+        let end = match seek(at, libc::SEEK_HOLE) {
+            Ok(h) => h.min(len),
+            Err(e) => return Ok(Some(Err(e))),
+        };
+        while at < end {
+            let want = buf.len().min((end - at) as usize);
+            let n = match input.read_at(&mut buf[..want], at) {
+                Ok(0) => {
+                    // it got shorter meanwhile
+                    cx.free(len - at, false);
+                    return Ok(Some(output.set_len(at)));
+                }
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Ok(Some(Err(e))),
+            };
+            if let Err(e) = output.write_all_at(&buf[..n], at) {
+                return Ok(Some(Err(e)));
+            }
+            at += n as u64;
+            {
+                let mut p = cx.p();
+                p.done_bytes += n as u64;
+                p.cur_done = at;
+            }
+            cx.checkpoint(n as u64)?;
+        }
+    }
+    // the hole at the end
+    Ok(Some(output.set_len(len)))
 }
 
 fn timespec(sec: i64, nsec: i64) -> libc::timespec {
@@ -1683,15 +1899,19 @@ fn compress(cx: &mut Ctx, name: String, format: crate::archive::Format, level: c
             let mut stack = vec![src.clone()];
             while let Some(p) = stack.pop() {
                 cx.checkpoint(0)?;
-                let Ok(m) = fs::symlink_metadata(&p) else { continue };
+                let m = match fs::symlink_metadata(&p) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        cx.error(&p, fsx::describe(&e));
+                        continue;
+                    }
+                };
                 let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().into_owned();
                 let r = if m.is_dir() {
-                    if let Ok(rd) = fs::read_dir(&p) {
-                        let mut kids: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                        kids.sort();
-                        kids.reverse();
-                        stack.extend(kids);
-                    }
+                    let mut kids = cx.kids(&p).0;
+                    kids.sort();
+                    kids.reverse();
+                    stack.extend(kids);
                     zip.add_dir(&rel, &m)
                 } else if m.file_type().is_symlink() {
                     let t = fs::read_link(&p).unwrap_or_default();
@@ -2377,6 +2597,114 @@ mod tests {
         let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
     }
 
+    fn two_disks(name: &str) -> Option<(PathBuf, PathBuf)> {
+        let id = std::process::id();
+        let (a, b) = (std::env::temp_dir().join(format!("ryfile-{name}-{id}")), PathBuf::from(format!("/dev/shm/ryfile-{name}-{id}")));
+        if !fsx::writable(Path::new("/dev/shm")) {
+            return None;
+        }
+        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        (fs::metadata(&a).unwrap().dev() != fs::metadata(&b).unwrap().dev()).then_some((a, b))
+    }
+
+    /// What is changed or added in the folder while it is moved to another disk stays.
+    #[test]
+    fn a_move_leaves_what_changed_meanwhile() {
+        let Some((a, b)) = two_disks("meanwhile") else { return };
+        let src = b.join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("1"), "one").unwrap();
+        fs::write(src.join("2"), vec![7u8; 3_000_000]).unwrap();
+        std::os::unix::fs::symlink("nowhere", src.join("3")).unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        let j = m.start(Spec { op: Op::Move, sources: vec![src.clone()], dest: a.clone(), verify: false, policy: Conflict::Ask }, 2_000_000);
+        for _ in 0..3000 {
+            if a.join("src/1").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        fs::write(src.join("1"), "changed").unwrap();
+        fs::write(src.join("4"), "added").unwrap();
+        // listed before it was added
+        let p = wait(&j);
+        assert_eq!(fs::read(a.join("src/1")).unwrap(), b"one");
+        assert_eq!(fs::read(a.join("src/2")).unwrap().len(), 3_000_000);
+        assert_eq!(fs::read_link(a.join("src/3")).unwrap(), Path::new("nowhere"));
+        assert_eq!(fs::read(src.join("1")).unwrap(), b"changed");
+        assert_eq!(fs::read(src.join("4")).unwrap(), b"added");
+        assert!(!src.join("2").exists() && fs::symlink_metadata(src.join("3")).is_err());
+        assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    /// A folder that cannot be read whole is not removed after the copy.
+    #[test]
+    fn a_move_keeps_what_it_could_not_read() {
+        let Some((a, b)) = two_disks("unread") else { return };
+        let shut = b.join("src/shut");
+        fs::create_dir_all(&shut).unwrap();
+        fs::write(shut.join("x"), "x").unwrap();
+        fs::write(b.join("src/y"), "y").unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        // root reads everything
+        if fs::read_dir(&shut).is_err() {
+            let mut m = Manager::new(egui::Context::default());
+            let p = wait(&m.start(Spec { op: Op::Move, sources: vec![b.join("src")], dest: a.clone(), verify: false, policy: Conflict::Ask }, 0));
+            assert!(!p.errors.is_empty());
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(fs::read(shut.join("x")).unwrap(), b"x");
+        }
+        let _ = fs::set_permissions(&shut, fs::Permissions::from_mode(0o755));
+        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    /// The folder it is in, reached by another path: a move there does nothing.
+    #[test]
+    fn a_move_onto_itself_does_nothing() {
+        let d = std::env::temp_dir().join(format!("ryfile-self-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", d.join("other")).unwrap();
+        fs::write(d.join("real/f"), "f").unwrap();
+        let mut m = Manager::new(egui::Context::default());
+        for policy in [Conflict::Overwrite, Conflict::Rename] {
+            let p = wait(&m.start(Spec { op: Op::Move, sources: vec![d.join("real/f")], dest: d.join("other"), verify: false, policy }, 0));
+            assert!(p.errors.is_empty(), "{:?}", p.errors);
+            assert_eq!(fs::read(d.join("real/f")).unwrap(), b"f");
+            assert_eq!(fs::read_dir(d.join("real")).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The holes of a file stay holes, its data and the user's attributes arrive.
+    #[test]
+    fn a_copy_keeps_holes_and_marks() {
+        use std::os::unix::fs::FileExt;
+        let Some((a, b)) = two_disks("holes") else { return };
+        let from = b.join("disk");
+        let f = File::create(&from).unwrap();
+        f.write_all_at(b"start", 0).unwrap();
+        f.write_all_at(b"middle", 20 << 20).unwrap();
+        f.set_len(40 << 20).unwrap();
+        drop(f);
+        let marks = crate::marks::Marks { rating: 6, ..Default::default() };
+        let marked = crate::marks::write(&from, &Default::default(), &marks).is_ok();
+        let mut m = Manager::new(egui::Context::default());
+        let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![from.clone()], dest: a.clone(), verify: true, policy: Conflict::Ask }, 0));
+        assert_eq!(p.status, Status::Done, "{:?}", p.errors);
+        assert_eq!(p.done_bytes, 40 << 20);
+        let to = a.join("disk");
+        assert!(fs::read(&to).unwrap() == fs::read(&from).unwrap());
+        assert!(fs::metadata(&to).unwrap().blocks() * 512 < 4 << 20);
+        if marked && crate::marks::write(&to, &marks, &marks).is_ok() {
+            assert_eq!(crate::marks::read(&to).unwrap(), Some(marks));
+        }
+        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
     /// The times with 20,000 files (and as many errors), of the copy and of the window:
     /// `cargo test --release bench_many_files -- --ignored --nocapture`.
     #[test]
@@ -2453,7 +2781,7 @@ mod tests {
                 password: password.into(),
                 ..Default::default()
             };
-            crate::vfs::set_connections(vec![c]).unwrap();
+            crate::vfs::change_connections(|all| *all = vec![c]).unwrap();
         }
         let c = crate::vfs::connections().into_iter().find(|c| c.name == name).expect("no such connection");
         let parts: Vec<String> = dir.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
@@ -2499,6 +2827,73 @@ mod tests {
         let p = wait(&m.start(Spec { op: Op::Copy, sources: vec![pipe], dest: there.join("in"), verify: false, policy: Conflict::Ask }, 0));
         assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
         fs::remove_dir_all(&here).unwrap();
+    }
+
+    /// One server through two connections, a folder merged on it, and the server gone halfway.
+    /// The connection and the folders as for [`remote_second_try`], run first;
+    /// RYFILE_TEST_STOP and RYFILE_TEST_START are commands that stop and start the server.
+    #[test]
+    #[ignore]
+    fn remote_odd_cases() {
+        let var = |n: &str| std::env::var(n).unwrap_or_default();
+        let (name, dir, local) = (var("RYFILE_TEST_CONN"), var("RYFILE_TEST_DIR"), PathBuf::from(var("RYFILE_TEST_LOCAL")));
+        let c = crate::vfs::connections().into_iter().find(|c| c.name == name).expect("no such connection");
+        let twin = crate::conns::Conn { id: crate::conns::new_id(), name: format!("{name}-twin"), ..c.clone() };
+        crate::vfs::change_connections(|all| all.push(twin.clone())).unwrap();
+        let parts: Vec<String> = dir.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
+        let (one, two) = (crate::conns::join(&c.id, &parts), crate::conns::join(&twin.id, &parts));
+        let mut m = Manager::new(egui::Context::default());
+        let mut go =
+            |op, from: PathBuf, to: PathBuf, limit| m.start(Spec { op, sources: vec![from], dest: to, verify: false, policy: Conflict::Overwrite }, limit);
+        // the same folder through the other connection
+        fs::create_dir_all(local.join("odd/a/d")).unwrap();
+        fs::write(local.join("odd/f"), "f").unwrap();
+        let p = wait(&go(Op::Move, one.join("odd/f"), two.join("odd"), 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(fs::read(local.join("odd/f")).unwrap(), b"f", "the original stays");
+        assert_eq!(fs::read_dir(local.join("odd")).unwrap().count(), 2, "no probe left");
+        // into a folder that is there: renamed, one by one
+        fs::create_dir_all(local.join("odd/b/d")).unwrap();
+        fs::write(local.join("odd/a/d/x"), "new").unwrap();
+        fs::write(local.join("odd/a/d/y"), "new").unwrap();
+        fs::write(local.join("odd/b/d/y"), "old").unwrap();
+        let ino = fs::metadata(local.join("odd/a/d/x")).unwrap().ino();
+        let p = wait(&go(Op::Move, one.join("odd/a/d"), one.join("odd/b"), 0));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(fs::metadata(local.join("odd/b/d/x")).unwrap().ino(), ino, "renamed, not copied");
+        assert_eq!(fs::read(local.join("odd/b/d/y")).unwrap(), b"new");
+        assert!(!local.join("odd/a/d").exists());
+        // the server goes halfway
+        let here = std::env::temp_dir().join(format!("ryfile-odd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&here);
+        for i in 0..6 {
+            let d = here.join(format!("t/{i}"));
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("f"), vec![i as u8; 400_000]).unwrap();
+        }
+        let sh = |v: &str| assert!(std::process::Command::new("sh").arg("-c").arg(var(v)).status().unwrap().success());
+        let j = go(Op::Move, here.join("t"), one.join("odd"), 800_000);
+        while !local.join("odd/t/1/f").exists() && !j.snapshot().status.finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sh("RYFILE_TEST_STOP");
+        let t = Instant::now();
+        let p = wait(&j);
+        println!("gone: {:?} after {:?}, {:?}", p.errors, t.elapsed(), j.files.lock().unwrap().failed);
+        assert!(!p.errors.is_empty());
+        for i in 0..6 {
+            assert!(here.join(format!("t/{i}/f")).exists(), "the originals stay");
+        }
+        sh("RYFILE_TEST_START");
+        let p = wait(&m.retry_failed(j.id).unwrap());
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        for i in 0..6 {
+            assert_eq!(fs::read(local.join(format!("odd/t/{i}/f"))).unwrap(), vec![i as u8; 400_000]);
+        }
+        assert!(!here.join("t").exists(), "the originals are gone");
+        fs::remove_dir_all(&here).unwrap();
+        fs::remove_dir_all(local.join("odd")).unwrap();
+        crate::vfs::change_connections(|all| all.retain(|x| x.id != twin.id)).unwrap();
     }
 
     /// The first file asks; meanwhile the third is taken out; with "no questions" turned on

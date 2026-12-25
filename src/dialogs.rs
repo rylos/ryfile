@@ -123,7 +123,9 @@ impl ConnForm {
         if c.kind == crate::conns::Kind::Sftp && c.auth == "own" && c.ssh_key.is_empty() {
             return Err(tr("Choose the private key file").into());
         }
-        if self.forget_key {
+        // another server has another key
+        let moved = crate::vfs::connection(&c.id).is_some_and(|o| (&o.host, o.port) != (&c.host, c.port));
+        if self.forget_key || moved {
             c.host_key.clear();
         }
         if c.kind == crate::conns::Kind::Smb {
@@ -1133,6 +1135,7 @@ impl App {
                                     Ok(pairs) => {
                                         let n = pairs.len();
                                         let sel: Vec<PathBuf> = pairs.iter().map(|(_, t)| t.clone()).collect();
+                                        self.folders_moved(&pairs);
                                         self.undo.push(crate::app::Undo::Renamed(pairs));
                                         self.pane_mut().select_after = Some(sel);
                                         self.toast(trf("Renamed {}", &[&plural(n, "item", "items")]), false);
@@ -1534,12 +1537,8 @@ impl App {
                     if widgets::link(ui, &pal, &trf("Import {} from the bookmarks of the other file managers", &[&plural(imp.len(), "server", "servers")]))
                         .clicked()
                     {
-                        let mut all = crate::vfs::connections();
-                        for (mut c, _) in imp {
-                            c.id = crate::conns::new_id();
-                            all.push(c);
-                        }
-                        match crate::vfs::set_connections(all) {
+                        let new = imp.into_iter().map(|(c, _)| crate::conns::Conn { id: crate::conns::new_id(), ..c });
+                        match crate::vfs::change_connections(|all| all.extend(new)) {
                             Ok(()) => close = true,
                             Err(e) => f.error = Some(crate::fsx::describe(&e)),
                         }
@@ -1595,8 +1594,7 @@ impl App {
         if really {
             let id = f.conn.id.clone();
             crate::vfs::disconnect(&id);
-            let all: Vec<_> = crate::vfs::connections().into_iter().filter(|x| x.id != id).collect();
-            match crate::vfs::set_connections(all) {
+            match crate::vfs::change_connections(|all| all.retain(|x| x.id != id)) {
                 Ok(()) => close = true,
                 Err(e) => f.error = Some(crate::fsx::describe(&e)),
             }
@@ -1605,12 +1603,12 @@ impl App {
             f.spread();
             match f.built() {
                 Ok(c) => {
-                    let mut all = crate::vfs::connections();
-                    match all.iter_mut().find(|x| x.id == c.id) {
-                        Some(x) => *x = c.clone(),
-                        None => all.push(c.clone()),
-                    }
-                    match crate::vfs::set_connections(all) {
+                    let new = c.clone();
+                    let put = |all: &mut Vec<crate::conns::Conn>| match all.iter_mut().find(|x| x.id == new.id) {
+                        Some(x) => *x = new,
+                        None => all.push(new),
+                    };
+                    match crate::vfs::change_connections(put) {
                         Ok(()) => {
                             if !f.editing {
                                 self.navigate(crate::pane::Loc::Dir(c.start()));

@@ -121,6 +121,13 @@ where
         self.stopped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// rynas patch: the connection is gone, found by one of the loops: what is asked from now
+    /// on is refused at once, instead of waiting out the timeout for an answer nobody reads.
+    /// Called before the waiters are drained (see [`Self::fail_connection`]).
+    pub(super) fn connection_gone(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
     /// rynas patch: what a caller gets once the worker stopped: the reason, when an encrypted
     /// frame failed authentication, so it is the same for a waiter woken by the failure and
     /// for a request that comes after it.

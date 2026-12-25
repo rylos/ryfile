@@ -98,6 +98,28 @@ pub fn parse(out: &[u8], top: &Path, dir: &Path) -> Status {
     st
 }
 
+/// Git in `dir`, told to run nothing the repository names: no file system monitor, no hooks,
+/// no fetching of the objects missing in a partial clone.
+fn git(dir: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new("git");
+    c.args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C"])
+        .arg(dir)
+        // a status in the background takes no lock on the index
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    c
+}
+
+/// Whether some filter comes from the repository, not from the user's or the system's
+/// configuration (`git config --show-scope`: scope, tab, name).
+fn own_filters(out: &[u8]) -> bool {
+    out.split(|&b| b == b'\n').any(|l| !l.is_empty() && !l.starts_with(b"global\t") && !l.starts_with(b"system\t"))
+}
+
 /// The states of what is in `dir` and below; None outside a work tree or without git.
 pub fn status(dir: &Path) -> Option<Status> {
     if crate::vfs::is_remote(dir) || crate::arcfs::in_archive(dir) {
@@ -107,16 +129,14 @@ pub fn status(dir: &Path) -> Option<Status> {
     if !crate::open::has("git") {
         return None;
     }
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["status", "--porcelain=v1", "-z", "--ignored", "--", "."])
-        // a status in the background takes no lock on the index
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    // a status runs the filters of the changed files: those a repository brings along are
+    // programs of whoever prepared the folder. Git itself says where each comes from
+    let filters = git(dir).args(["config", "--show-scope", "--includes", "--name-only", "--get-regexp", r"^filter\."]).output().ok()?;
+    // 1: there are none
+    if !matches!(filters.status.code(), Some(0 | 1)) || own_filters(&filters.stdout) {
+        return None;
+    }
+    let out = git(dir).args(["status", "--porcelain=v1", "-z", "--ignored", "--ignore-submodules=dirty", "--", "."]).output().ok()?;
     out.status.success().then(|| parse(&out.stdout, top, dir))
 }
 
@@ -145,6 +165,40 @@ mod tests {
         assert_eq!(of("/r/doc"), Some(State::Conflict));
         assert_eq!(of("/r/src/x.log"), Some(State::Ignored));
         assert_eq!(of("/r/README.md"), None);
+    }
+
+    /// Neither a monitor nor a filter named by the repository runs, also through `commondir`.
+    #[test]
+    fn a_prepared_repository_runs_nothing() {
+        if !crate::open::has("git") {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("ryfile-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let run = |args: &[&str]| {
+            assert!(std::process::Command::new("git").arg("-C").arg(&d).args(args).output().unwrap().status.success(), "{args:?}");
+        };
+        run(&["init", "-q"]);
+        std::fs::write(d.join("f"), "one").unwrap();
+        run(&["add", "f"]);
+        std::fs::write(d.join("f"), "two").unwrap();
+        let trap = d.join("ran");
+        run(&["config", "core.fsmonitor", &format!("touch {}", trap.display())]);
+        assert_eq!(status(&d).unwrap().of(&d.join("f")), Some(State::Added));
+        run(&["config", "filter.x.clean", &format!("touch {}; cat", trap.display())]);
+        std::fs::write(d.join(".gitattributes"), "f filter=x\n").unwrap();
+        std::fs::write(d.join("f"), "six").unwrap();
+        assert!(status(&d).is_none());
+        std::fs::rename(d.join(".git"), d.join("common")).unwrap();
+        std::fs::create_dir(d.join(".git")).unwrap();
+        for f in ["HEAD", "index"] {
+            std::fs::copy(d.join("common").join(f), d.join(".git").join(f)).unwrap();
+        }
+        std::fs::write(d.join(".git/commondir"), "../common\n").unwrap();
+        assert!(status(&d).is_none());
+        assert!(!trap.exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
